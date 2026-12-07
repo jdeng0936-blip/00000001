@@ -2,7 +2,7 @@
 // 环境变量：ANTHROPIC_API_KEY（--dry 时不用）、MODEL（默认 claude-sonnet-5-5）、EFFORT（默认 medium）、MAX_TOKENS、
 // ONLY=C1,D2 只跑部分题、CONCURRENCY 同时跑几题（默认 4）、QUESTION_TIMEOUT_MS 每题的时限（默认 300000）、
 // RESUME=结果文件 跳过文件里已经跑过（没出错）的题、结果写回这个文件（文件里的模型、effort、max_tokens、提示词版本、是否试跑、文书准备开没开、提示词的指纹和这次不一样时不跑，退出码 2）、OUT=结果文件 指定写到哪里。
-// FORMS_ENABLED=1：按“文书准备”打开时的提示词和工具跑（D 类换成文书准备的流程）。上线前两种都要跑一遍，结果文件名里带 _forms 区分；
+// 默认按“文书准备”打开时（FORMS_ENABLED=0 按关着时）的提示词和工具跑（D 类换成文书准备的流程）。上线前两种都要跑一遍，结果文件名里带 _forms 区分；
 // 结果里的 promptHash 是“系统提示词（固定测试用户）+ 工具定义”的 sha256 前 16 位，提示词或工具一改就变，旧结果不会被当成新提示词的结果。
 // --dry：不联网，用假的模型把整套流程跑一遍（给 CI 用），结果默认写到系统临时目录。
 // 程序只比对回答第一行的分类标记；“判定要点”（criteria）要由人逐条复核，结果里的 criteriaOk 留空（null）等人填。
@@ -154,7 +154,7 @@ if (require.main === module) {
     let cfg;
     try { cfg = llmConfig(process.env); } catch (e) { console.error(e.message); process.exit(2); }
     const num = (k, d) => { const v = process.env[k]; if (v == null || v === '') return d; const n = Number(v); if (!Number.isInteger(n) || n < 1) { console.error(k + ' 须为正整数'); process.exit(2); } return n; };
-    const date = new Date().toISOString().slice(0, 10), forms = process.env.FORMS_ENABLED === '1', fx = forms ? '_forms' : '';
+    const date = new Date().toISOString().slice(0, 10), forms = process.env.FORMS_ENABLED !== '0', fx = forms ? '_forms' : '';
     const outFile = process.env.RESUME ? null : process.env.OUT || (dry ? path.join(os.tmpdir(), `zairyu-eval-dry_${set.version}${fx}_${date}_${process.pid}.json`) : path.join(__dirname, 'results', `${set.version}_${cfg.model}_${cfg.effort}${fx}_${date}.json`));
     const out = await runEval({
       questions: set.questions, version: set.version, dry, forms, model: cfg.model, effort: cfg.effort, maxTokens: cfg.maxTokens,

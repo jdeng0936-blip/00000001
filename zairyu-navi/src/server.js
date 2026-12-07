@@ -222,9 +222,9 @@ function createApp(opts) {
   const cooldownMs = opts.emailCooldownMs != null ? opts.emailCooldownMs : EMAIL_COOLDOWN_MS;
   const trustProxy = opts.trustProxy != null ? !!opts.trustProxy : process.env.TRUST_PROXY === '1';
   const wl = Object.assign({}, WRITE_LIMITS, opts.writeLimits || {});
-  // 文书准备（README“文书准备”）：默认关着，环境变量 FORMS_ENABLED=1 或 opts.forms 打开。关着时相关接口一律 404，助手看不到相关工具，用旧的 D 类口径。
+  // 文书准备（README“文书准备”）：默认打开（2026-12-07 负责人决定），环境变量 FORMS_ENABLED=0 或 opts.forms=false 关掉。关着时相关接口一律 404，助手看不到相关工具，用旧的 D 类口径。
   // formPolicy：覆盖 forms.FORM_POLICY（测试用）；allowDirectConfirm：允许管理员直接入驻的服务商（source direct，只在测试和 e2e 里有）确认文书准备
-  const formsOn = opts.forms != null ? !!opts.forms : process.env.FORMS_ENABLED === '1';
+  const formsOn = opts.forms != null ? !!opts.forms : process.env.FORMS_ENABLED !== '0';
   const formPolicy = opts.formPolicy || forms.FORM_POLICY;
   const allowDirectConfirm = !!opts.allowDirectConfirm;
   // 旧的参数名（测试在用）：chatLimit、chatDailyLimit 是每个账号的两档，signupLimit 是每个来源地址
@@ -1374,6 +1374,11 @@ if (require.main === module) {
   try { sender = createSender(process.env); rem = reminderConfig(process.env, sender); } catch (e) { console.error('邮件发送没有配置好：' + e.message); process.exit(1); }
   try { bc = billingConfig(process.env, sender); nc = notifyConfig(process.env); adminTokens(process.env.ADMIN_TOKENS); } catch (e) { console.error('服务商相关的设置不对，没有启动：' + e.message); process.exit(1); }
   if (bc.chargeBlocked) console.error('提示：' + NO_REG_NO);
+  if (process.env.FORMS_ENABLED !== '0') {
+    const jst = new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
+    const late = forms.loadForms().list.filter((f) => f.nextReviewOn < jst).map((f) => f.id);
+    if (late.length) console.error('提示：文书准备的表格栏目已过复核日，请找行政书士重新核对：' + late.join('、'));
+  }
   // 助手的模型、EFFORT、MAX_TOKENS 写错就不启动
   try { assistant.llmConfig(process.env); chatDailyMaxOf(process.env); } catch (e) { console.error('助手的设置不对，没有启动：' + e.message); process.exit(1); }
   // 运维相关：请求日志（默认开，LOG_REQUESTS=0 关）、停机收尾最多等几秒（SHUTDOWN_TIMEOUT_MS）。写错了不启动

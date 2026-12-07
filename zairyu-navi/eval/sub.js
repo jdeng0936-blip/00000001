@@ -4,13 +4,13 @@
 //   node eval/sub.js tool <目录> <题号> <工具名> '<JSON 参数>'
 //                                                 用这道题自己的库执行一次工具，打印工具结果（和真实跑题时模型看到的一样）
 // 每道题一个库文件（<目录>/<题号>.db），题与题之间互不影响。
-// FORMS_ENABLED=1：按“文书准备”打开时的提示词和工具（setup 和 tool 都要带上同样的设置）。
+// 默认按“文书准备”打开时（FORMS_ENABLED=0 按关着时）的提示词和工具（setup 和 tool 都要带上同样的设置）。
 const fs = require('node:fs');
 const path = require('node:path');
 const { createStore } = require('../src/store');
 const { engineFor } = require('../src/state');
 const { toolDefsFor, systemPrompt, execTool, prepareWrite, WRITE_TOOLS, THIRD_PARTY_TOOLS } = require('../src/assistant');
-const FORMS = process.env.FORMS_ENABLED === '1';
+const FORMS = process.env.FORMS_ENABLED !== '0';
 
 const set = JSON.parse(fs.readFileSync(path.join(__dirname, 'questions.json'), 'utf8'));
 const NOW = set.version;

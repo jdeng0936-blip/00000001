@@ -1,6 +1,6 @@
 // data/forms.json：格式检查、和闯关节点对得上、敏感栏和判断栏齐全。
 // 复核日（nextReviewOn）：FORMS_REVIEW_ON=YYYY-MM-DD 时按那一天查（想提前看哪些快到期：FORMS_REVIEW_ON=2027-01-01 npm test）；
-// 没给日期时，FORMS_ENABLED=1（文书准备打开着）按日本时间的今天查，关着时不查（关着的功能不因为日期过了让测试变红）。
+// 没给日期时，显式设了 FORMS_ENABLED=1 才按日本时间的今天查，否则不查（测试不因为日期过了变红；运行时过了复核日由 server.js 启动时提示）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const forms = require('../src/forms');

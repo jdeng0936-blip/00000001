@@ -33,9 +33,15 @@ const opt = (ja, zh, relies, approach) => ({ approach: approach || '突出工作
 const FIRST = { formId: 'zairyu-renewal', field: 'reason', facts: FACTS, gaps: ['年收入'], option: opt(S1, '我在大阪的公司做软件开发已经3年。', [0]) };
 const SECOND = { formId: 'zairyu-renewal', field: 'reason', option: opt(S2, '今后也打算在同一家公司继续做开发。', [1], '突出今后的计划') };
 
-test('文书准备默认关着：接口 404，助手看不到工具，发咨询不收 formDraftId', async () => {
+test('文书准备默认打开；FORMS_ENABLED=0 关掉：接口 404，助手看不到工具，发咨询不收 formDraftId', async () => {
+  const prev = process.env.FORMS_ENABLED;
+  delete process.env.FORMS_ENABLED;
+  const on = await start({ forms: undefined });
+  try { assert.equal((await on.call('GET', '/api/forms')).status, 200, '没设 FORMS_ENABLED 时默认打开'); } finally { on.stop(); }
   const seen = [];
-  const s = await start({ forms: undefined, llm: async (b) => { seen.push(b); return say('【A】好的。'); } });
+  process.env.FORMS_ENABLED = '0';
+  let s;
+  try { s = await start({ forms: undefined, llm: async (b) => { seen.push(b); return say('【A】好的。'); } }); } finally { if (prev === undefined) delete process.env.FORMS_ENABLED; else process.env.FORMS_ENABLED = prev; }
   try {
     const u = await s.newUser(), p = await s.newProvider('关着测试事务所');
     assert.equal((await s.call('GET', '/api/forms')).status, 404);

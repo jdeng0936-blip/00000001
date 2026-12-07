@@ -39,7 +39,7 @@ npm run loadtest       # 压力测试：自己起一个服务器，并发打主�
 | `REMINDER_HOUR` | 9 | 日本时间几点以后才发（0 到 23）。只管进程里的定时器；`npm run remind` 什么时候跑由 cron 决定 |
 | `TRUST_PROXY` | 关 | 设为 `1` 时，来源地址取 `X-Forwarded-For` 的最后一段（放在一层反向代理后面时开；直接对外时不要开，否则限流能被伪造的头绕过）。开了以后还会：`X-Forwarded-Proto` 的最后一段是 `https` 时带 HSTS；沿用代理给的 `X-Request-Id`；请求日志里写截短的来源地址 |
 | `CHAT_DAILY_MAX` | 5000 | 助手全站每 24 小时最多回答几句（1 到 1000000），到了以后谁问都是 429，并在标准错误里记一行“助手全站限额已用完”（一小时最多一行，运维据此告警）。模型的费用上限按它算：每句最多调 6 次模型。写错了不启动 |
-| `FORMS_ENABLED` | 关 | 设为 `1` 时打开“文书准备”（见下面“文书准备”）。关着时相关接口 404，助手看不到相关工具 |
+| `FORMS_ENABLED` | 开 | 设为 `0` 时关掉“文书准备”（见下面“文书准备”）。关着时相关接口 404，助手看不到相关工具 |
 | `LOG_REQUESTS` | `1` | 请求日志（标准输出一行一个 JSON：时间、请求编号、方法、路由模板、状态码、耗时；不写地址里的编号和查询参数、请求体、令牌、邮箱），`0` 关。只有 `npm start` 读，`createApp()` 默认不记 |
 | `SHUTDOWN_TIMEOUT_MS` | 25000 | 收到 SIGTERM 后最多等手上的请求多久（1000 到 120000 毫秒），之后强制断开、关库退出 |
 | `BACKUP_DIR`、`BACKUP_KEEP` | `DB_FILE` 所在目录下的 `backups`、7 | `npm run backup` 用：备份放哪里（不能就是库所在的目录）、留几份（1 到 365） |
@@ -378,7 +378,7 @@ E2E_DB=/tmp/zairyu-e2e.db BASE=http://localhost:18787 ADMIN_TOKEN=test-admin E2E
 
 用户要的是“AI 先按我的经过写几个方案，行政书士确认和优化”，而不是“AI 只收集背景、正文全交给行政书士”。这里的做法：助手整理本人事实、给需要说明的栏目写 2 至 3 个备选稿（日文稿附中文译文，每句标明依据了用户说的哪条事实），用户挑一个、写意见，交给自己选的行政书士；行政书士核对、改写、声明后确认，正式文书由行政书士本人制作。平台不制作、不递交成品。
 
-打开：环境变量 `FORMS_ENABLED=1`（或 `createApp({ forms: true })`）。**关着时**（默认）：下面的接口一律 404，助手看不到文书准备的工具、系统提示词是原来的（D 类“不制作、不替用户填写”），发咨询带 `formDraftId` 是 422，页面上不显示“文书准备”。打开之前要等行政书士和律师答完 `docs/handoff/gyoseishoshi.md` 第 7 部（Q34 至 Q36）和 `docs/handoff/lawyer.md` Q20，并按“条款版本”的规则改 `TERMS_VERSION`（见下）。
+默认打开（2026-12-07 负责人决定）；关掉：环境变量 `FORMS_ENABLED=0`（或 `createApp({ forms: false })`）。启动时如果 `data/forms.json` 有表格过了复核日（`nextReviewOn`），日志里提示找行政书士重新核对。**关着时**：下面的接口一律 404，助手看不到文书准备的工具、系统提示词是原来的（D 类“不制作、不替用户填写”），发咨询带 `formDraftId` 是 422，页面上不显示“文书准备”。负责人决定先打开；行政书士和律师答完 `docs/handoff/gyoseishoshi.md` 第 7 部（Q34 至 Q36）和 `docs/handoff/lawyer.md` Q20 后按回答调整。在有真实用户的部署上线前，按“条款版本”的规则改 `TERMS_VERSION`（见下）。
 
 - 表格：`data/forms.json`，现在五份：在留期间更新（4-1）、住民异动届转入（1-1）、保育所申请（4-10）、永驻的理由书（5-2）、永住許可申請書（5-2；栏目按入管厅样式的搜索摘录整理，未对照样式原文，待行政书士确认；主要维持生计者是家人时，工作单位和年收两栏写明要取得家人同意；理由一栏是判断栏，要问的事实和理由书一样）。每栏一种 `type`：`self` 本人的事实；`profile` 从“我的情况”预填、用户点确认；`judgment` 需要专业判断的说明文字（带 `ask` 要问的事实、`draftMax` 字数上限）；`sensitive` 不收集（在留卡号、护照号、个人编号、犯罪经历、健康状况、亲属的在留卡号、担保人（身元保证人）的资料），页面不给输入框，写“由本人或行政书士在纸面上填写”。全部 `verified: false`（栏目按公开样式整理，还没经行政书士逐栏核对），复核日 `nextReviewOn`；`test/forms-data.test.js` 在打开时（或给了 `FORMS_REVIEW_ON=YYYY-MM-DD`）检查复核日没过。规则在 `src/forms.js`。
 - 不在这五份里的官方文书（COE 申请材料、公司的雇佣理由书等）：助手照旧不写正文、不给范文，只给替代办法和行政书士名单。
@@ -403,9 +403,9 @@ E2E_DB=/tmp/zairyu-e2e.db BASE=http://localhost:18787 ADMIN_TOKEN=test-admin E2E
 | `PUT /api/provider/inquiries/:id/form/review` | 保存核对 `{ fields?, judgment?, note? }`，按栏合并 |
 | `POST /api/provider/inquiries/:id/form/confirm`、`DELETE …` | 确认（`{ attest: true }`）、撤销确认 |
 
-助手的工具（只在打开时给模型）：`list_forms`、`get_form`（带 `ask` 和每种栏的处理办法）、`get_form_draft`（只给状态和来源，不带值，不带服务商写的文字）、`check_form_draft`（只读的一致性提醒）、`save_form_values`（只记 self、profile 栏）、`save_form_drafts`（一次一个写法）；`create_inquiry` 多一个 `formDraftId`。系统提示词换成 `engine.js` 的 `SYS_FORMS`（D 类和第 9 条换成文书准备的流程，其余一字不改），另加第 20 条（没有提交工具，不说已经提交或确认，确认之前不贴全文）。eval 两种模式各跑一遍（`FORMS_ENABLED=1 npm run eval`），结果里的 `forms` 和 `promptHash` 区分。
+助手的工具（只在打开时给模型）：`list_forms`、`get_form`（带 `ask` 和每种栏的处理办法）、`get_form_draft`（只给状态和来源，不带值，不带服务商写的文字）、`check_form_draft`（只读的一致性提醒）、`save_form_values`（只记 self、profile 栏）、`save_form_drafts`（一次一个写法）；`create_inquiry` 多一个 `formDraftId`。系统提示词换成 `engine.js` 的 `SYS_FORMS`（D 类和第 9 条换成文书准备的流程，其余一字不改），另加第 20 条（没有提交工具，不说已经提交或确认，确认之前不贴全文）。eval 两种模式各跑一遍（默认是打开时，`FORMS_ENABLED=0 npm run eval` 是关着时），结果里的 `forms` 和 `promptHash` 区分。
 
-条款：`web/privacy.html`、`web/terms.html`、`web/provider-terms.html` 里加了文书准备的条文（草案，带【 】的地方等律师）。版本号这次没改：功能默认关着、还没有真实用户，和 2026-11-27 那次的先例一样。**在已经有用户的部署上打开 `FORMS_ENABLED` 之前，要把 `TERMS_VERSION` 和 `PROVIDER_TERMS_VERSION` 改成打开的日期**，`TERMS_CHANGES` 写：“新增“文书准备”（可选）：你可以把自己的情况整理成表格的基础资料，让助手按你说的事实写几个备选稿，再自己选择交给行政书士确认。这些资料保存在服务器上，只有你选的行政书士能看到你发出的那一份；在留卡号、护照号、健康和犯罪经历等不收集。正式文书由行政书士制作，平台不按件收费。”
+条款：`web/privacy.html`、`web/terms.html`、`web/provider-terms.html` 里加了文书准备的条文（草案，带【 】的地方等律师）。版本号这次没改：还没有真实用户，和 2026-11-27 那次的先例一样。**部署到已经有用户的环境之前，要把 `TERMS_VERSION` 和 `PROVIDER_TERMS_VERSION` 改成打开的日期**，`TERMS_CHANGES` 写：“新增“文书准备”（可选）：你可以把自己的情况整理成表格的基础资料，让助手按你说的事实写几个备选稿，再自己选择交给行政书士确认。这些资料保存在服务器上，只有你选的行政书士能看到你发出的那一份；在留卡号、护照号、健康和犯罪经历等不收集。正式文书由行政书士制作，平台不按件收费。”
 
 ## 还没做的
 
