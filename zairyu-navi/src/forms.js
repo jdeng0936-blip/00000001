@@ -21,6 +21,7 @@ const CARE_TEXT = '这类信息（健康、犯罪等）这里不记录，请直�
 const DRAFT_HIDDEN_TEXT = '稿子已经存进“文书准备”。在行政书士确认之前，这里不显示稿子的全文：你可以在“文书准备”页看每个写法的思路和要点，挑一个更喜欢的、写下意见，然后交给行政书士确认。正式文书由行政书士确认和制作。';
 const SNAPSHOT_NOTICE = '以下是用户本人提供的基础资料和助手按用户所说事实写的备选稿，尚未经行政书士确认；不是申请书。敏感栏未收集，由本人或行政书士在纸面上填写。';
 const FORM_DRAFTS_MAX = 20, VALUE_MAX = 300, TEXTAREA_MAX = 600, REASON_MAX = 100, SNAPSHOT_MAX_BYTES = 64000;
+const KANA_MAX = 15; // 思路、要点里假名到这个数就当成日文句子
 const OPTIONS_MIN = 2, OPTIONS_MAX = 3, FACTS_MAX = 20, GAPS_MAX = 10, SENTENCES_MAX = 40, COMMENT_MAX = 300;
 const LABEL = { src: { page: '自己填写', assistant: '助手记录', profile: '来自我的情况' }, status: { provided: '已提供', profile_unconfirmed: '待你确认', blank: '空着', paper: '纸面填写', pro: '待行政书士', empty: '还没填' }, review: { confirmed: '确认', corrected: '更正', todo: '待补全' } };
 // “我的情况”的身份 → 在留卡上的写法。配偶分不清是“日本人の配偶者等”还是“永住者の配偶者等”，不预填。
@@ -193,7 +194,31 @@ function validateAsks(form, asks, at) {
 // 每个写法是 { approach, strengths, risks, points[], sentences: [{ ja, zh, relies: [事实下标] }] }：每句至少依据一条事实，
 // 句子里的数字（年份、金额、年数、人数）都要在它依据的事实原文里出现。ja、zh 全文由这里拼接。
 // from：'chat'（用户在对话里说的）、'value:<key>'（那一栏必须是已提供）或 'ask:<n>'（页面上自己回答的第 n 题，从 0 数）。
-const nums = (s) => (nfkc(s).match(/\d+(?:[.,]\d+)*/g) || []).map((x) => x.replace(/,/g, ''));
+// 句子和事实里的数字。汉字数字（二〇一九、十年、三人、一千万円、令和五年、两年）也换成阿拉伯数字再比对，正式的日文文书常用汉字数字；
+// 数字后面接的“十、百、千、万、億”一并算进去（300万 → 3000000，和“三百万”一样），写法不同也能对上。
+// 不当成数字的：单独的“一”（同一家、一日も早く、一般……），后面接“年”“か月”“个月”时除外；“十分”“万全”“万一”。“元年”当成 1 年；“半”（半年、一年半）不换算。
+const KD = { '〇': 0, '零': 0, '一': 1, '二': 2, '两': 2, '兩': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9 };
+const KM = { '十': 10, '百': 100, '千': 1000 }, KB = { '万': 1e4, '萬': 1e4, '億': 1e8, '亿': 1e8 };
+function numValue(lead, run) {
+  if (lead == null && ![...run].some((c) => KM[c] || KB[c])) return [...run].map((c) => KD[c]).join('');
+  let total = 0, sec = 0, cur = lead;
+  for (const c of run) {
+    if (c in KD) cur = KD[c];
+    else if (KM[c]) { sec += (cur == null ? 1 : cur) * KM[c]; cur = null; }
+    else { const v = sec + (cur || 0); total += (v || 1) * KB[c]; sec = 0; cur = null; }
+  }
+  return String(Math.round((total + sec + (cur || 0)) * 1000) / 1000);
+}
+const nums = (s) => {
+  const t = nfkc(s).replace(/元年/g, '1年').replace(/十分|万全|万一|万が一/g, ' '), out = [];
+  for (const m of t.matchAll(/(\d+(?:[.,]\d+)*)([十百千万萬億亿]*)|[〇零一二两兩三四五六七八九十百千万萬億亿]+/g)) {
+    if (m[1] != null) { const n = m[1].replace(/,/g, ''); out.push(m[2] ? numValue(Number(n), m[2]) : n); continue; }
+    const run = m[0];
+    if (run === '一' && !/^(?:年|か月|ヶ月|ケ月|カ月|个月|個月)/.test(t.slice(m.index + 1, m.index + 3))) continue;
+    out.push(numValue(null, run));
+  }
+  return out;
+};
 function factsOf(list, min, form, field, vals) {
   if (!Array.isArray(list) || list.length < min) throw bad('facts 须为' + min + '至' + FACTS_MAX + '条');
   return list.map((x, i) => {
@@ -241,6 +266,12 @@ function optionOf(o, facts, max) {
   out.ja = out.sentences.map((s) => s.ja).join('');
   out.zh = out.sentences.map((s) => s.zh).join('');
   if (out.ja.length > max || out.zh.length > max) throw bad('日文和中文各须在' + max + '字以内（这一栏的上限）');
+  // 思路、长处、风险、要点在行政书士确认之前也给用户看：不能照抄稿的句子，也不能是日文句子（用中文写），免得全文从这里漏给用户
+  const self = [{ options: [{ ja: out.ja, zh: out.zh }] }];
+  for (const [t, label] of [[out.approach, '思路'], [out.strengths, '长处'], [out.risks, '风险']].concat(out.points.map((p) => [p, '要点']))) {
+    if (leaksDraftText(t, self)) throw bad(label + '不能照抄稿的句子：只写思路和要点，全文由行政书士确认后才给用户看');
+    if ((squash(t).match(/[぀-ヿ]/g) || []).length >= KANA_MAX) throw bad(label + '请用中文写，不要写日文的句子（日文的稿只放在 sentences 里）');
+  }
   out.relies = [...relied].sort((a, b) => a - b);
   return out;
 }
@@ -428,11 +459,15 @@ function userView(form, draft, reviews, policy, opts) {
     if (!conf) return out;
     // 确认之后用户又改过的栏：这一栏的确认不算数
     const changed = snap.fields.filter((f) => f.type !== 'sensitive' && JSON.stringify([f.value || '', f.status]) !== JSON.stringify([(vals[f.key] && vals[f.key].v) || '', vals[f.key] ? vals[f.key].status : 'empty'])).map((f) => f.key);
-    return Object.assign(out, { confirmedAt: r.confirmedAt, by: r.confirmedBy, note: r.note || '', stale: draft.version > snap.draftVersion, changed, fields: r.fields, judgment: r.judgment });
+    return Object.assign(out, { confirmedAt: r.confirmedAt, by: r.confirmedBy, note: r.note || '', stale: draft.version > snap.draftVersion, changed, fields: r.fields, judgment: confirmedJudgment(r.judgment) });
   });
   const view = { id: draft.id, formId: form.id, version: draft.version, updatedAt: draft.updatedAt, values, asks, judgment, reviews: rv, policy: policy.draftTextToUser, checks: checksOf(form, draft, opts.profile, opts.today || new Date().toISOString().slice(0, 10)) };
   view.sheet = sheetText(form, view);
   return view;
+}
+// 行政书士的判断栏核对给用户看的部分：只有 confirmed 的带文字；todo（待补全）只给状态和备注，工作中的文字（可能是贴进去还没改完的 AI 稿）不给
+function confirmedJudgment(j) {
+  return Object.fromEntries(Object.entries(j || {}).map(([k, x]) => [k, x && x.status === 'confirmed' ? x : Object.assign({ status: x ? x.status : 'todo', basedOn: x ? x.basedOn : null }, x && x.note ? { note: x.note } : {})]));
 }
 // 基础资料表：纯文本，中日对照，不排版成官方样式。第一行是 SHEET_LABEL。
 function sheetText(form, view) {
@@ -453,7 +488,11 @@ function sheetText(form, view) {
   for (const r of view.reviews || []) {
     if (!r.confirmed) continue;
     L.push('', '经行政书士【' + r.by.name + '】确认（' + String(r.confirmedAt).slice(0, 10) + '）' + (r.changed && r.changed.length ? '。确认之后你又改过：' + r.changed.map((k) => (fieldOf(form, k) || {}).ja || k).join('、') + '，这几栏未经确认' : ''));
-    for (const [k, x] of Object.entries(r.judgment || {})) if (x.text) L.push((fieldOf(form, k) || {}).ja + '（确认后的全文）：', x.text);
+    for (const [k, x] of Object.entries(r.judgment || {})) {
+      const ja = (fieldOf(form, k) || {}).ja || k;
+      if (x.status === 'confirmed' && x.text) L.push(ja + '（确认后的全文）：', x.text);
+      else if (x.status === 'todo') L.push(ja + '：行政书士标为待补全，还没有确认后的文字' + (x.note ? '（备注：' + x.note + '）' : ''));
+    }
   }
   L.push('', '正式文书由行政书士确认和制作。');
   return L.join('\n');

@@ -144,3 +144,42 @@ test('基础资料表：第一行写明不是申请书，敏感栏写纸面填�
   assert.ok(lines.some((l) => l.includes(forms.PAPER_TEXT)));
   assert.match(v.sheet, /正式文书由行政书士确认和制作。$/);
 });
+
+// ---- 回归（2026-12-07 复查） ----
+const one = (fact, ja, zh) => forms.applyDraft(F, {}, {}, { field: 'reason', facts: [{ text: fact, from: 'chat' }], option: opt(ja, zh, [0]) }, AT);
+test('回归：汉字数字也要在事实里：十年、三人、一千万円、令和五年、二〇一九年', () => {
+  const no = (fact, ja, zh, re) => assert.throws(() => one(fact, ja, zh), re);
+  no('在大阪的公司做软件开发', '大阪の会社で十年間ソフトウェア開発をしています。', '我在大阪的公司做了软件开发。', /（10）/);
+  no('在大阪的公司做软件开发', '大阪の会社で、年収一千万円で働いています。', '我在大阪的公司工作。', /（10000000）/);
+  no('团队一起做开发', '三人のチームで開発しています。', '我们团队一起做开发。', /（3）/);
+  no('令和入职', '令和五年に入社しました。', '令和入职。', /（5）/);
+  no('我在测试公司做系统工程师', '私は二〇一九年から勤務しております。', '我从二〇一九年起工作。', /（2019）/);
+  no('入职很久了', '令和元年に入社しました。', '入职很久了。', /（1）/);
+  // 写法不同但数一样：对得上
+  const j = one('在大阪的公司做软件开发 10 年，年收 1000万，团队 3 人，令和5年入职', '大阪の会社で十年間、年収一千万円、三人のチームで、令和五年に入社しました。', '在大阪的公司做了10年，年收1000万日元，团队三人，令和5年入职。');
+  const v = forms.userView(F, { id: 'd', version: 1, vals: {}, judgment: { reason: j } }, [], null, { today: '2026-12-07' });
+  assert.deepEqual(v.judgment.reason.options[0].numbersUsed.sort(), ['10', '10000000', '3', '5'].sort());
+  // 不是数字的“一”“十分”：不算
+  assert.doesNotThrow(() => one('打算继续在同一家公司工作', '今後も同一の会社で十分な経験を積み、一日も早く貢献したいと考えています。', '今后也打算在同一家公司工作。'));
+});
+
+test('回归：思路、要点不能照抄稿的句子，也不能写日文句子', () => {
+  const o = (patch) => Object.assign(opt(S1, '我在大阪的公司做软件开发已经3年。', [0]), patch);
+  const run = (option) => forms.applyDraft(F, {}, {}, { field: 'reason', facts: FACTS, option }, AT);
+  assert.throws(() => run(o({ points: ['正文：' + S1] })), /要点不能照抄稿的句子/);
+  assert.throws(() => run(o({ points: ['我在大阪的公司做软件开发已经3年。'] })), /要点不能照抄/);
+  assert.throws(() => run(o({ approach: '今後も同じ会社で開発の仕事を続けていきたいと考えております' })), /思路请用中文写/);
+  assert.doesNotThrow(() => run(o({ points: ['突出“技術・人文知識・国際業務”的工作连续性'] })));
+});
+
+test('回归：待补全（todo）的判断栏：基础资料表不写“确认后的全文”，用户这边不带文字', () => {
+  const j = first();
+  const snap = forms.buildSnapshot(F, { version: 1, vals: {}, judgment: { reason: j } }, Date.parse(AT));
+  const d = { id: 'd', version: 1, vals: {}, judgment: { reason: j } };
+  const mk = (x) => forms.userView(F, d, [{ inquiryId: 'i', providerName: 'P', status: 'sent', snapshot: snap, review: { fields: {}, judgment: { reason: x }, note: '', confirmedAt: '2026-12-08T01:00:00Z', confirmedBy: { name: '某事务所' } } }], null, { today: '2026-12-07' });
+  const todo = mk({ status: 'todo', basedOn: 1, text: S1, note: '还要补收入' });
+  assert.deepEqual(todo.reviews[0].judgment.reason, { status: 'todo', basedOn: 1, note: '还要补收入' });
+  assert.doesNotMatch(todo.sheet, /确认后的全文/); assert.ok(!todo.sheet.includes(S1)); assert.match(todo.sheet, /待补全/);
+  const ok = mk({ status: 'confirmed', basedOn: 1, text: S1 });
+  assert.equal(ok.reviews[0].judgment.reason.text, S1); assert.match(ok.sheet, /确认后的全文/);
+});

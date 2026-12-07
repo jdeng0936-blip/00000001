@@ -924,11 +924,21 @@ function createStore(file, opts) {
       db.prepare('INSERT INTO form_pending (id,user_id,draft_id,field,payload,created_at) VALUES (?,?,?,?,?,?)').run(id, userId, draftId || null, field, JSON.stringify(payload), now());
       return id;
     },
-    takeFormPending(userId, id) {
+    // 只读出来，不删：写库成功之后再用 dropFormPending 删（写失败时这份稿还在，用户可以再确认）
+    getFormPending(userId, id) {
       const r = db.prepare('SELECT * FROM form_pending WHERE id=? AND user_id=? AND created_at>=?').get(String(id), userId, isoOf(clock() - DAY));
-      if (!r) return null;
-      db.prepare('DELETE FROM form_pending WHERE id=?').run(r.id);
-      return JSON.parse(r.payload);
+      return r ? JSON.parse(r.payload) : null;
+    },
+    dropFormPending(userId, id) { return db.prepare('DELETE FROM form_pending WHERE id=? AND user_id=?').run(String(id), userId).changes > 0; },
+    // 这个用户还没过期的、等确认的稿，按存进来的先后：[{ id, draftId, field, payload }]
+    listFormPending(userId) {
+      return db.prepare('SELECT * FROM form_pending WHERE user_id=? AND created_at>=? ORDER BY created_at, rowid').all(userId, isoOf(clock() - DAY))
+        .map((r) => ({ id: r.id, draftId: r.draft_id, field: r.field, payload: JSON.parse(r.payload) }));
+    },
+    takeFormPending(userId, id) {
+      const p = this.getFormPending(userId, id);
+      if (p) this.dropFormPending(userId, id);
+      return p;
     },
     // 这份草稿发出的咨询（含快照和行政书士的核对），给用户看
     formReviewsOfDraft(userId, draftId) {

@@ -290,3 +290,108 @@ test('旧库升级：没有文书准备的表和列的库，打开后补上，�
     } finally { st.close(); }
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// ---- 回归：泄露兜底和等确认的稿（2026-12-07 复查） ----
+test('回归：和 save_form_drafts 一起来的文字块里贴了稿，不进对话记录（GET /chat 看不到），hidden 为 true', async () => {
+  let n = 0;
+  const llm = async () => { n++;
+    if (n === 1) return { stop_reason: 'tool_use', content: [{ type: 'text', text: '第1个写法全文：' + S1 }, { type: 'tool_use', id: 'k1', name: 'save_form_drafts', input: FIRST }] };
+    if (n === 2) return { stop_reason: 'tool_use', content: [{ type: 'text', text: '接着写第2个。' }, { type: 'tool_use', id: 'k2', name: 'save_form_drafts', input: SECOND }] };
+    return say('【D】已存好两个写法。'); };
+  const s = await start({ llm });
+  try {
+    const u = await s.newUser();
+    const r = await s.call('POST', `/api/users/${u.id}/chat`, { message: '帮我写更新的理由' }, u.token);
+    assert.equal(r.status, 200, r.raw);
+    assert.equal(r.body.hidden, true); assert.equal(r.body.text, '已存好两个写法。');
+    assert.ok(r.body.toolCalls.every((t) => t.ok && t.hidden));
+    const h = await s.call('GET', `/api/users/${u.id}/chat`, null, u.token);
+    assert.ok(!h.raw.includes('ソフトウェア'), '对话记录里没有稿的句子');
+    assert.ok(h.body.messages.some((x) => x.text === '接着写第2个。'), '没泄露的文字块照常留着');
+    assert.ok(!JSON.stringify(s.app.store.getChat(u.id)).includes('ソフトウェア'));
+    assert.equal(s.app.store.latestFormDraft(u.id, 'zairyu-renewal').judgment.reason.options.length, 2, '稿照常存上');
+  } finally { s.stop(); }
+});
+
+test('回归：没存上的稿贴在文字块里也拦（比对这一轮送来的稿）；长段日文的文字块也拦', async () => {
+  let n = 0;
+  const badNum = Object.assign({}, FIRST, { option: opt('私は大阪の会社で5年間働いております。', '我在大阪的公司工作了5年。', [0]) });
+  const llm = async () => { n++;
+    if (n === 1) return { stop_reason: 'tool_use', content: [{ type: 'text', text: '稿：私は大阪の会社で5年間働いております。' }, { type: 'tool_use', id: 'k1', name: 'save_form_drafts', input: badNum }] };
+    if (n === 2) return { stop_reason: 'tool_use', content: [{ type: 'text', text: 'わたしはおおさかのかいしゃではたらいています。'.repeat(10) }, { type: 'tool_use', id: 'k2', name: 'get_form', input: { formId: 'zairyu-renewal' } }] };
+    return say('【D】数字要用你说过的。'); };
+  const s = await start({ llm });
+  try {
+    const u = await s.newUser();
+    const r = await s.call('POST', `/api/users/${u.id}/chat`, { message: '帮我写' }, u.token);
+    assert.equal(r.status, 200, r.raw); assert.equal(r.body.toolCalls[0].ok, false); assert.equal(r.body.hidden, true);
+    const h = await s.call('GET', `/api/users/${u.id}/chat`, null, u.token);
+    assert.ok(!h.raw.includes('5年間') && !h.raw.includes('おおさか'), h.raw);
+  } finally { s.stop(); }
+});
+
+test('回归：create_inquiry 的摘要里贴了稿的句子是工具错误，草稿不给页面；不写摘要用自动生成的', async () => {
+  let n = 0, pid;
+  const llm = async (b) => { n++;
+    if (n === 1) return use('c1', 'create_inquiry', { category: 'gyosei', providerIds: [pid], formDraftId: s.app.store.latestFormDraft(uid, 'zairyu-renewal').id, summary: '理由书第1稿：' + S1 + S2 });
+    if (n === 2) { const last = b.messages[b.messages.length - 1].content[0]; assert.equal(last.is_error, true, last.content); assert.match(last.content, /摘要里不能贴稿子/);
+      return use('c2', 'create_inquiry', { category: 'gyosei', providerIds: [pid], formDraftId: s.app.store.latestFormDraft(uid, 'zairyu-renewal').id }); }
+    return say('【D】草稿已经准备好，请在页面上核对后确认发送。'); };
+  let uid;
+  const s = await start({ llm });
+  try {
+    const u = await s.newUser(); uid = u.id; pid = (await s.newProvider('摘要测试事务所')).id;
+    seedDraft(s.app.store, u.id);
+    const r = await s.call('POST', `/api/users/${u.id}/chat`, { message: '交给行政书士' }, u.token);
+    assert.equal(r.status, 200, r.raw);
+    assert.deepEqual(r.body.toolCalls.map((t) => t.ok), [false, true]);
+    assert.ok(!r.raw.includes('ソフトウェア'), '页面拿到的草稿里没有稿的句子');
+    assert.match(r.body.draft.summary, /^文书准备：/);
+  } finally { s.stop(); }
+});
+
+test('回归：等确认的稿：同一轮写第 2 个写法不用再带 facts；按先后确认都能存上；写不进去时等确认的稿还在', async () => {
+  let n = 0;
+  const llm = async () => { n++;
+    if (n === 1) return use('s1', 'suggest_providers', { category: 'gyosei' });
+    if (n === 2) return use('s2', 'save_form_drafts', FIRST);
+    if (n === 3) return use('s3', 'save_form_drafts', SECOND);
+    return say('【D】请在页面上确认。'); };
+  const s = await start({ llm });
+  try {
+    const u = await s.newUser(); await s.newProvider('等确认测试事务所');
+    const r = await s.call('POST', `/api/users/${u.id}/chat`, { message: '找行政书士，再帮我写理由' }, u.token);
+    assert.equal(r.status, 200, r.raw);
+    assert.deepEqual(r.body.toolCalls.map((t) => [t.name, t.ok]), [['suggest_providers', true], ['save_form_drafts', true], ['save_form_drafts', true]]);
+    assert.equal(r.body.pending.length, 2); assert.match(r.body.pending[1].text, /第 2 个/);
+    const C = (input) => s.call('POST', `/api/users/${u.id}/chat/confirm`, { tool: 'save_form_drafts', input }, u.token);
+    // 先确认第 2 份：前面那份还没确认，写不进去，但这份还在
+    const early = await C(r.body.pending[1].input);
+    assert.equal(early.status, 422); assert.match(early.body.error, /请先确认同一栏前面那份稿/);
+    assert.equal((await C(r.body.pending[0].input)).status, 200);
+    const ok2 = await C(r.body.pending[1].input);
+    assert.equal(ok2.status, 200, ok2.raw);
+    assert.equal(s.app.store.latestFormDraft(u.id, 'zairyu-renewal').judgment.reason.options.length, 2);
+    assert.equal((await C(r.body.pending[1].input)).status, 422, '确认过的不能再确认');
+  } finally { s.stop(); }
+});
+
+test('回归：行政书士标为待补全（todo）的判断栏，用户这边不给文字，也不标“确认后的全文”', async () => {
+  const s = await start();
+  try {
+    const u = await s.newUser(), p = await s.newProvider('待补全测试事务所');
+    const d = seedDraft(s.app.store, u.id);
+    const r = await s.call('POST', `/api/users/${u.id}/inquiries`, { consent: true, category: 'gyosei', providerIds: [p.id], formDraftId: d.id, formDraftVersion: d.version }, u.token);
+    const W = (m, sub, body) => s.call(m, `/api/provider/inquiries/${r.body.ids[0]}/form${sub}`, body, p.token);
+    const g = await W('GET', '');
+    const fields = Object.fromEntries(g.body.snapshot.fields.filter((x) => x.type !== 'sensitive').map((x) => [x.key, { status: 'confirmed' }]));
+    const judgment = Object.fromEntries(g.body.snapshot.judgment.map((x) => [x.key, x.key === 'reason' ? { status: 'todo', basedOn: 1, text: S1 + S2, note: '收入还要补' } : { status: 'todo', note: '面谈时问' }]));
+    assert.equal((await W('PUT', '/review', { fields, judgment })).status, 200);
+    assert.equal((await W('POST', '/confirm', { attest: true })).status, 200);
+    const v = await s.call('GET', `/api/users/${u.id}/form-drafts/${d.id}`, null, u.token);
+    assert.equal(v.body.reviews[0].confirmed, true);
+    assert.equal(v.body.reviews[0].judgment.reason.text, undefined); assert.equal(v.body.reviews[0].judgment.reason.status, 'todo');
+    assert.ok(!v.raw.includes('ソフトウェア'), '待补全的文字不给用户');
+    assert.doesNotMatch(v.body.sheet, /确认后的全文/); assert.match(v.body.sheet, /行政书士标为待补全.*收入还要补/);
+  } finally { s.stop(); }
+});

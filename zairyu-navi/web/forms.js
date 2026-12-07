@@ -99,7 +99,7 @@ var FORMS=(function(){
       c.appendChild(E("b",null,"经行政书士【"+r.by.name+"】确认（"+String(r.confirmedAt).slice(0,10)+"）"));
       if(r.changed.length)c.appendChild(E("p","notice","确认之后你又改过："+r.changed.map(fja).join("、")+"，这几栏未经确认。"));
       if(r.note)c.appendChild(E("small",null,"备注："+r.note));
-      Object.keys(r.judgment||{}).forEach(function(k){var x=r.judgment[k];if(x.text){c.appendChild(E("small",null,fja(k)+"（确认后的全文）"));c.appendChild(E("pre","fm-txt",x.text))}});
+      Object.keys(r.judgment||{}).forEach(function(k){var x=r.judgment[k];if(x.status==="confirmed"&&x.text){c.appendChild(E("small",null,fja(k)+"（确认后的全文）"));c.appendChild(E("pre","fm-txt",x.text))}else if(x.status==="todo")c.appendChild(E("small",null,fja(k)+"：行政书士标为待补全，还没有确认后的文字"+(x.note?"（备注："+x.note+"）":"")))});
       box.appendChild(c)});
     F.sections.forEach(function(s){box.appendChild(E("h3",null,s.ja+"（"+s.zh+"）"));F.fields.filter(function(f){return f.section===s.id}).forEach(function(f){box.appendChild(fieldRow(f))})});
     var r=E("div","row");
