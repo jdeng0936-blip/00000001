@@ -246,30 +246,4 @@ a.rem-src{display:flex;font-size:12px}
 @media (max-width:640px){
   .gl-nodes li a,.gl-cmp td a{min-height:44px}
 }
-/* 多方案比较（web/compare.js）：手机上一张张卡片；900px 以上排成一张表（subgrid 让各卡片的行对齐），选项多时在 .tw 里横向滚动 */
-.cmp-grid{display:grid;gap:10px}
-.cmp-opt{border:1px solid var(--line);border-radius:8px;padding:12px}
-.cmp-opt.cur{border-color:var(--accent)}
-.cmp-opt h4{margin:0 0 4px}
-.cmp-opt dl{margin:6px 0}
-.cmp-row{border-top:1px solid var(--line);padding:6px 0}
-.cmp-row dt{font-weight:600;font-size:13px}
-.cmp-row dd{margin:2px 0 0;font-size:14px}
-.cmp-flag,.cmp-sub{margin:0;font-size:13px;color:var(--mute)}
-.cmp-note,.basis{display:block;font-size:12px;color:var(--mute)}
-.basis{font-weight:600}
-.basis-verified{color:var(--done)}
-.basis-unverified{color:var(--gold)}
-.cmp-foot{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:13px}
-.cmp-order{font-weight:600}
-.cmp-legend{font-size:12px;color:var(--mute)}
-.cmp-by button{min-height:44px}
-@media (min-width:900px){
-  .cmp-grid{grid-template-columns:repeat(var(--n),minmax(0,1fr));row-gap:0}
-  .cmp-grid.many{grid-template-columns:repeat(var(--n),minmax(220px,1fr))}
-  .cmp-opt{display:grid;grid-template-rows:subgrid;align-content:start}
-  .cmp-opt dl{display:grid;grid-template-rows:subgrid}
-}
-.cmp-foot a,.cmp-row a{display:inline-flex;align-items:center;min-height:24px}
 #pl-list>p,#pl-list>.panel{grid-column:1/-1}
-@media (max-width:640px){.cmp-foot a,.cmp-row a{min-height:44px}.cmp-by button{min-width:44px}}

@@ -372,8 +372,12 @@ function withLedger(fn){
   var s=document.createElement("script");s.src="/ledger.js";s.onload=function(){var w=lgWait;lgWait=[];if(LGH)ZLedger.init(LGH);if(LGH)w.forEach(function(f){f()})};s.onerror=function(){lgWait=[];toast("缴费记录的页面没有加载出来，请刷新")};document.body.appendChild(s);
 }
 // 多方案比较（web/compare.js）：点了才加载和读取（首页的大小有预算）。by：这次临时按哪几项重点排（不保存）；focus：重画后焦点放回的按钮
-var cmpWait=[];
-function withCompare(fn){if(window.ZNCompare){fn();return}cmpWait.push(fn);if(cmpWait.length>1)return;var s=document.createElement("script");s.src="/compare.js";s.onload=function(){var w=cmpWait;cmpWait=[];w.forEach(function(f){f()})};s.onerror=function(){cmpWait=[];toast("比较的页面没有加载出来，请刷新")};document.body.appendChild(s)}
+var cmpWait=[],cmpCss=false;
+function withCompare(fn){if(window.ZNCompare&&cmpCss){fn();return}cmpWait.push(fn);if(cmpWait.length>1)return;
+  // 样式和脚本一起加载，两样都到了才画（不闪一下没样式的卡片）
+  var n=0,bad=function(){cmpWait=[];toast("比较的页面没有加载出来，请刷新")},ok=function(){if(++n<2)return;cmpCss=true;var w=cmpWait;cmpWait=[];w.forEach(function(f){f()})};
+  var l=document.createElement("link");l.rel="stylesheet";l.href="/compare.css";l.onload=ok;l.onerror=bad;document.head.appendChild(l);
+  var s=document.createElement("script");s.src="/compare.js";s.onload=ok;s.onerror=bad;document.body.appendChild(s)}
 function openCompare(box,kind,qs,by,focus){
   if(!SRV){toast("连上服务器后才能比较");return}
   if(!focus){box.textContent="";box.appendChild(el("p","lead","正在读取比较…"))}

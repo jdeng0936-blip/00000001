@@ -85,6 +85,10 @@ test('“要自己确认的事项”只列要确认什么，不对中国法律�
     assert.doesNotMatch(t, /会|必须|可以|不能/, '只写要确认的事，不写结论：' + t);
   }
   assert.match(sc.tail, /中国驻日本使领馆/, '不只写一个总领事馆');
+  // 链接指向 5-5 里中国一侧的官方页面（C2 的人工抽查对象）
+  assert.ok(RAW.find((n) => n.id === sc.node).src.some((x) => x[1].includes(sc.srcMatch)), '5-5 的 src 里有 ' + sc.srcMatch);
+  const v = compare.compare(engOf(PERSONAS.work, '2026-11-27'), 'goals', {}, []);
+  assert.ok(v.options[0].cells.china.links.every((l) => l[1].includes(sc.srcMatch)));
   for (const k of ['子女的国籍和户口', '往国内或从国内汇款的额度和手续', '入籍后回中国的签证', '国内社保和医保断缴怎么办']) assert.ok(sc.items.includes(k), k);
 });
 

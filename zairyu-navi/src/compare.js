@@ -140,7 +140,9 @@ function proCell(eng, ids) {
 }
 function selfCheckCell(eng, sc) {
   const n = sc.node ? eng.nodeOf(sc.node) : null;
-  return appCell(sc.lead + '：' + sc.items.join('；') + '。' + sc.tail + '。', { selfCheck: true, node: sc.node || undefined, links: srcOf(n) });
+  // 链接用节点里中国一侧的官方页面（srcMatch），找不到时用节点的前两个官方链接
+  const own = sc.srcMatch && n ? n.src.filter((x) => https(x) && x[1].includes(sc.srcMatch)) : [];
+  return appCell(sc.lead + '：' + sc.items.join('；') + '。' + sc.tail + '。', { selfCheck: true, node: sc.node || undefined, links: own.length ? own : srcOf(n) });
 }
 
 // ---- 各种比较 ----

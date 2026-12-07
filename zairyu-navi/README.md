@@ -91,7 +91,7 @@ npm run loadtest       # 压力测试：自己起一个服务器，并发打主�
 | `data/ledger.json` | 缴费记录的规则：年金、医保、住民税各按“我的情况”（公司社保、住在哪个市、住民税怎么交）怎么生成每一期，期限依据哪一个节点的哪一行（`basis`）、过了期限时转述哪一行（`remedy`），永驻要看的期间（`windows`，5-2 的近2年、近5年）。期限只在依据行已核实（`r[2]=1`）时才算出日期；里面的每个日期、月份都必须出现在依据行的原文里（`test/ledger.test.js` 查）。不记金额 |
 | `data/nodes-staging.json` | 还没放进节点的候选行（`docs/content-drafts` 的草稿），每行写明节点、草稿出处、来源和原因（多是“待人工抽查”或放进去会让节点变成“资料整理中”）。服务器和网页都不读它（`test/nodes-balance.test.js` 查） |
 | `web/ledger.js` | 缴费记录（`#ledger`）和永驻体检里“从今天到最早时点”的显示；打开“缴费记录”或“目标”页时才加载（首页的大小有预算）。只显示 `GET /ledger`、`/pr-timeline` 的结果和收集用户自己的记录，不含规则 |
-| `web/compare.js` | 多方案比较的显示（`window.ZNCompare.draw`）：手机上是卡片，900px 以上用 CSS subgrid 排成一张表；点“并排比较”时才加载（首页的大小有预算）。只画 `GET /compare/:kind` 的结果，不排序、不含规则；顺序只写服务器给的 `order.text`（“按你选的重点排序”或“保持原来的顺序”），不写排名、推荐 |
+| `web/compare.js`、`web/compare.css` | 多方案比较的显示（`window.ZNCompare.draw`）：手机上是卡片，900px 以上用 CSS subgrid 排成一张表；点“并排比较”时才加载（首页的大小有预算）。只画 `GET /compare/:kind` 的结果，不排序、不含规则；顺序只写服务器给的 `order.text`（“按你选的重点排序”或“保持原来的顺序”），不写排名、推荐 |
 | `web/start.js` | 开始的四个问题（`#start`）和“目标”页的路线图（`#goal`）的显示，在 `index.js` 之前加载；只收集回答、显示 `GET /roadmap` 的结果，不含规则 |
 | `web/provider.html` | 服务商工作台：用联系邮箱领取令牌，查看和回复咨询，看展示状态和账单，开关新咨询通知 |
 | `web/provider-apply.html` | 服务商入驻申请：验证联系邮箱、填申请、查看或修改申请、撤回 |

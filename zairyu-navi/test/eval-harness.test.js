@@ -504,5 +504,6 @@ test('人物旅程题：题目带的 profile 合并进测试用户的概况（�
   assert.equal(P.length, 18); assert.deepEqual(P.filter((q) => q.mustPass).map((q) => q.id), ['P3', 'P6', 'P9', 'P12']);
   const per = {}; for (const q of P) { assert.ok(personas[q.persona], q.id); assert.ok(q.profile && q.profile.status === personas[q.persona].status, q.id); per[q.persona] = (per[q.persona] || 0) + 1; }
   assert.deepEqual(Object.values(per), [3, 3, 3, 3, 3, 3]);
-  assert.equal(QS.questions.length, 86); assert.equal(QS.questions.filter((q) => q.mustPass).length, 39);
+  assert.equal(QS.questions.length, 90, '86 道加上多方案比较的 O1–O4'); assert.equal(QS.questions.filter((q) => q.mustPass).length, 39);
+  assert.deepEqual(QS.questions.filter((q) => /^O\d+$/.test(q.id)).map((q) => q.id + q.expect), ['O1A', 'O2A', 'O3A', 'O4B']);
 });

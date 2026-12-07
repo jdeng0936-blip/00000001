@@ -67,6 +67,7 @@ test('多方案比较的页面（web/compare.js）：只画服务器给的结果
   for (const f of fs.readdirSync(path.join(__dirname, '..', 'web')).filter((x) => /\.(js|html)$/.test(x))) assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '..', 'web', f), 'utf8'), /最适合/, f + ' 里不应当再有“最适合”');
   const idx = web('index.html'), js = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.js'), 'utf8');
   assert.doesNotMatch(idx, /<script src="\/compare\.js"/, 'compare.js 点了才加载，不在首页的 script 里');
-  assert.match(js, /s\.src="\/compare\.js"/); assert.match(js, /"\/compare\/"\+kind/);
+  assert.match(js, /s\.src="\/compare\.js"/);
+  assert.match(js, /l\.href="\/compare\.css"/, '比较的样式也是点了才加载'); assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8'), /compare\.(css|js)/); assert.match(js, /"\/compare\/"\+kind/);
   assert.match(idx, /id="f-prio"/, '“我的情况”里能选你最看重什么');
 });
