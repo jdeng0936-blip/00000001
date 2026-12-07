@@ -1,5 +1,5 @@
 // 在留导航 规则引擎。纯逻辑，不依赖页面和数据库。
-// 用法：const eng = createEngine({ profile, done, plan, auth, now })
+// 用法：const eng = createEngine({ profile, done, plan, auth, events, doneLog, ledger, now })；按账号建引擎请用 src/state.js 的 engineState（各处看到同一套数据）。
 // 由 tools/port_engine.py 从产品演示移植而来（2026-11-26），此后以本文件为准。
 module.exports = function createEngine(state) {
 state = state || {};
@@ -16,7 +16,11 @@ var LEGAL={"1-1":1,"1-3":1,"4-1":1,"4-2":1};
 function xpOf(id){return LEGAL[id]?30:20}
 
 var DEF={status:"work",entry:"2026-11-18",addr:"2026-11-20",exp:"2027-11-20",ins:true,age:true,lic:true,pr:true,
-  arrive:"2019-04-01",work:"2021-04-01",hsp:"0",jp:"n2",pay:true,married:"",trips:[["2024-01-10","2024-02-20"],["2025-08-01","2025-08-21"]]};
+  arrive:"2019-04-01",work:"2021-04-01",hsp:"0",jp:"n2",pay:true,married:"",trips:[["2024-01-10","2024-02-20"],["2025-08-01","2025-08-21"]],
+  // “开始的四个问题”：新加的键不放示例值
+  setup:"",lifeGoal:"",goalYears:"",spouseKind:"",kids:"",parents:"",job:"",cond:{},condOn:""};
+// 长期打算。旧数据只有“以永驻为目标”（pr）的，按永住算
+function goalOf(p){p=p||P;return p.lifeGoal||(p.pr?"pr":"")}
 function D(s){return isDate(s)?new Date(s+"T00:00:00Z"):null}
 function ymd(y,m,d){return new Date(Date.UTC(y,m,d))}
 function iso(d){return d.toISOString().slice(0,10)}
@@ -33,11 +37,16 @@ function launchView(n){
   // 1. 待核实又涉及法定期限、罚则、在留资格条件的行，不显示具体数字，只提示看官方链接；
   // 2. 待核实超过一半的节点标 pending，显示“资料整理中”，要点、费用、用时、步骤都不显示，只给官方链接（src）；概要（sum）照常显示，所以概要里不写待核实行的内容（test/engine.test.js 查）。
   var v=JSON.parse(JSON.stringify(n)),un=v.rows.filter(function(r){return !r[2]}).length;
+  // 行政书士等复核的范围按 data/nodes.json 里原始的要点行算哈希（下面会改写、清空行，不能用改写后的）；要点一改，哈希就对不上，复核标记自动失效（见 reviewOf）
+  v.rawHash=rowsHash(n.rows);v.unverified=un;
   v.rows=v.rows.map(function(r){return !r[2]&&r[3]&&/[0-9０-９]/.test(r[1])?[r[0],"待核实：涉及法定期限、罚则或在留资格条件，核实前不显示具体数字，请看官方链接",0,1]:r});
   if(un*2>v.rows.length){v.pending=1;v.rows=[];v.cost="资料整理中";v.time="资料整理中";v.steps=["资料整理中：步骤还没对照官方页面核实，请看官方链接"]}
   return v;
 }
+function rowsHash(rows){return require('node:crypto').createHash('sha256').update(JSON.stringify(rows)).digest('hex').slice(0,16)}
 function nodeOf(id){return NODES.filter(function(x){return x.id===id})[0]}
+// 按名称找节点的一行（上线规则处理后的），找不到返回 null：节点、行以后改名或还没加时跳过，不报错
+function rowOf(id,key){var n=nodeOf(id);if(!n)return null;var r=n.rows.filter(function(x){return x[0]===key})[0];return r?{node:id,key:r[0],text:r[1],verified:!!r[2]}:null}
 function compute(){
   var s=P.status, card=s!=="none"&&s!=="short", reg=!!DONE["1-1"], R={};
   function set(id,state,note,due){R[id]={state:state,note:note||"",due:due||null}}
@@ -57,15 +66,15 @@ function compute(){
     else if(id==="3-1")P.lic?need(reg,"先完成住民登记"):set(id,"na","没有符合条件的驾照");
     else if(id==="3-2")P.lic?set(id,"na","可走外免切替"):need(reg,"先完成住民登记");
     else if(id==="4-1")s==="pr"?set(id,"na","永住者无需更新在留期间"):set(id,"todo","",D(P.exp));
-    else if(id==="4-2")(s==="work"||s==="hsp"||s==="student"||s==="ssw"||s==="biz")?set(id,"todo","换工作、离职、毕业时办"):s==="spouse"?set(id,"todo","离婚或配偶去世时，14天内向入管申报"):s==="family"?set(id,"todo","如果你是以配偶身份持有家族滞在：离婚或配偶去世时，14天内向入管申报"):set(id,"na","当前身份无此申报");
-    else if(id==="4-3"||id==="5-1"||id==="5-2")(P.pr&&s!=="pr")?set(id,"todo"):set(id,"na",s==="pr"?"已是永住者":"未设永驻目标");
+    else if(id==="4-2")(s==="work"||s==="hsp"||s==="student"||s==="ssw"||s==="biz")?set(id,"todo",P.job==="none"&&s!=="student"?"你说过现在没有工作：离职后14天内要申报，看这一项":"换工作、离职、毕业时办"):s==="spouse"?set(id,"todo","离婚或配偶去世时，14天内向入管申报"):s==="family"?set(id,"todo","如果你是以配偶身份持有家族滞在：离婚或配偶去世时，14天内向入管申报"):set(id,"na","当前身份无此申报");
+    else if(id==="4-3"||id==="5-1"||id==="5-2")(goalOf()==="pr"&&s!=="pr")?set(id,"todo"):set(id,"na",s==="pr"?"已是永住者":"未设永驻目标");
     else if(id==="4-4")set(id,"todo","每年6月前后确认");
     else if(id==="4-5")set(id,"todo","每年11月至次年3月");
     else if(id==="4-6")set(id,"todo","需要汇款时办");
     else if(id==="4-7")set(id,"todo","生病时用");
-    else if(id==="4-9")set(id,"todo","回国或长期离开时办");
-    else if(id==="4-8")set(id,"todo","有孩子时办");
-    else if(id==="4-10")set(id,"todo","孩子没上小学、父母都工作时办");
+    else if(id==="4-9")set(id,"todo",goalOf()==="return"?"你打算回国"+(GOAL_YEARS[P.goalYears]?"（"+GOAL_YEARS[P.goalYears]+"）":"")+"：回国前看这一项":"回国或长期离开时办");
+    else if(id==="4-8")set(id,"todo",KIDS_HERE[P.kids]?"你说过孩子在日本：看这一项":"有孩子时办");
+    else if(id==="4-10")set(id,"todo",KIDS_HERE[P.kids]?"你说过孩子在日本：孩子没上小学、父母都工作时办":"孩子没上小学、父母都工作时办");
     else if(id==="5-3")s==="pr"?set(id,"todo"):set(id,"locked","取得永驻后适用");
   });
   Object.keys(R).forEach(function(id){if(DONE[id]&&R[id].state==="todo")R[id]={state:"done",note:"已完成",due:null}});
@@ -122,7 +131,7 @@ function reminders(){
   if(M>=10)add(t,"现在是年末调整的时期：公司发来的申告书请按期交回，12月的工资里会结算全年所得税","每年");
   var kk=ymd(Y,2,15);if(kk<t)kk=ymd(Y+1,2,15);
   add(kk,"确定申告截止（需要申告的人）：2月16日起受理，纳税期限同日","每年",null,{dl:1});
-  if(P.pr&&P.status!=="pr")add(t,"永驻目标：每次缴纳住民税和年金后拍照存档收据","习惯");
+  if(goalOf()==="pr"&&P.status!=="pr")add(t,"永驻目标：每次缴纳住民税和年金后拍照存档收据","习惯");
   if(AUTH.mail){add(addDays(t,9),"示例：邮箱里识别到国民健康保险料纳付通知，纳期限已提取"+(AUTH.cal?"，已写入日历":""),"邮箱示例");add(addDays(t,3),"示例：运营商账单邮件，本月金额已记入，待你确认是否换套餐","邮箱示例")}
   PLT.forEach(function(x){if(PL.subs[x[0]])add(t,"已订阅“"+x[1]+"”的方案变动提醒：正式版每天联网复核，价格或条件变化时推送","方案")});
   evs();
@@ -136,7 +145,7 @@ function advice(){
   if(nq0&&r0.due){var n0=days(t,r0.due);out.push(["最要紧的一件",nq0.t+"，法定期限 "+fmt(r0.due)+"（"+(n0<0?"已过 "+(-n0)+" 天":n0===0?"今天":"还有 "+n0+" 天")+"）。费用："+cny(nq0.cost)+"。","#reminders","看全部提醒"])}
   else if(nq0)out.push(["现在该办的一件",nq0.t+"，没有法定期限。费用："+cny(nq0.cost)+"。","#reminders","看全部提醒"]);
   else if(rs.length){var x=rs[0];out.push(["接下来要留意",x.txt,"#reminders","看全部提醒"])}
-  if(P.pr&&P.status!=="pr"){var pc=prCheck(),e=pc.when;
+  if(goalOf()==="pr"&&P.status!=="pr"){var pc=prCheck(),e=pc.when;
     if(!D(P.arrive))out.push(["永驻最早什么时候","填上来日日期，就能算出最早哪天满足在留年数。","#pr-check","去填写"]);
     else if(e)out.push(["永驻最早什么时候",e<=t?"年数条件已满（在留 "+pc.needY+" 年等），可以做一次完整体检，逐项确认其他条件。":"按年数条件算，最早 "+fmt(e)+" 满足（在留 "+pc.needY+" 年等），还有 "+days(t,e)+" 天。纳税、年金和出国天数从现在起就在算。","#pr-check","做永驻体检"]);
     else out.push(["永驻最早什么时候",pc.why,"#pr-check","做永驻体检"])}
@@ -164,7 +173,9 @@ function prCheck(){
   out.push(["近10年累计出国","频繁出国可能影响“继续在留”的判断，官方没有公布天数标准；累计"+total+"天",total<913?"ok":"warn",null,1]);
   var jp={n1:["已填 N1","ok"],n2:["已填 N2","ok"],n3:["已填 N3，是否相当要确认","warn"],low:["可能不足","warn"]}[P.jp]||["还没填写","warn"];
   out.push(["日语能力","新指南把日语能力列为考虑要素之一，2027年4月1日以后的申请适用（资料整理中）；"+jp[0],jp[1],null,1]);
-  out.push(["税和社保按期缴纳","近5年住民税、近2年年金和医保",P.pay?"ok":"bad",null]);
+  // 缴费：资料写的条件和你记录的情况并列，不判“达到”“未达到”（以前的自报勾选 pay 不再用：新用户没勾过也显示达到，像是结论）。
+  // 逐期的缴费记录做好之前，这一项一律是 warn（待确认）。
+  out.push(["税和社保按期缴纳","资料写的：近5年住民税、近2年年金和医保（5-2）；你记录的：还没有逐期记录（请自己保存收据和缴纳证明）","warn",null]);
   // when 只在算得出来的时候给日期：缺日期、特定技能、长期出国时为 null；年数已满但还有不达标的项目时也为 null。原因写在 why 里。
   var when=null;
   if(!arr)why="还没填来日日期，算不出最早时点。";

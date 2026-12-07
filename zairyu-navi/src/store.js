@@ -3,8 +3,11 @@
 const { DatabaseSync } = require('node:sqlite');
 const crypto = require('node:crypto');
 
+// setup 以后的几项是“开始的四个问题”（长期打算、家庭类别、条件）。pay 只为旧的客户端保留：永驻体检不再按它判断（缴费记录逐期记）。
+// 旧账号的概况里没有新加的键：读出来时用这里的值补上（见 row）。
 const EMPTY_PROFILE = { status: 'none', entry: '', addr: '', exp: '', ins: false, age: true, lic: false, pr: false,
-  arrive: '', work: '', married: '', hsp: '0', jp: '', pay: true, trips: [] };
+  arrive: '', work: '', married: '', hsp: '0', jp: '', pay: true, trips: [],
+  setup: '', lifeGoal: '', goalYears: '', spouseKind: '', kids: '', parents: '', job: '', cond: {}, condOn: '' };
 
 // 验证码错几次作废、每个账号最多留几个找回登录、邮件发送失败后隔多久重试（分钟）
 const MAX_ATTEMPTS = 5, MAX_SESSIONS = 10, BACKOFF_MIN = [1, 5, 30, 120, 720];
@@ -91,6 +94,9 @@ function createStore(file, opts) {
     CREATE TABLE IF NOT EXISTS form_reviews (inquiry_id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, fields TEXT NOT NULL, judgment TEXT NOT NULL, note TEXT, confirmed_at TEXT, confirmed_by TEXT, attested_at TEXT, updated_at TEXT NOT NULL);
     -- form_pending：对话里出现过服务商的文字之后，助手写的稿不经过网页往返（不把全文发到浏览器），先存在这里，用户点确认时按编号取出（24 小时过期）。
     CREATE TABLE IF NOT EXISTS form_pending (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, draft_id TEXT, field TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL);
+    -- done_log：用户在本应用里把任务标成已完成的日期（done_on，用户可以改成实际办完的那天，不早于建账号的日子、不晚于今天）和当时的期限（due_on，没有期限为空）。
+    -- 只用来给“这一年帮你守住了什么”数“在期限之前标记完成”的件数；取消完成时删掉这一行。删除账号时一并删除。
+    CREATE TABLE IF NOT EXISTS done_log (user_id TEXT NOT NULL, node_id TEXT NOT NULL, done_on TEXT NOT NULL, due_on TEXT, PRIMARY KEY (user_id, node_id));
   `;
   db.exec(schemaSql);
   const SCHEMA_NAMES = [...schemaSql.matchAll(/CREATE (?:UNIQUE )?(?:TABLE|INDEX) IF NOT EXISTS (\w+)/g)].map((m) => m[1]);
@@ -103,13 +109,15 @@ function createStore(file, opts) {
   if (!icols.includes('form_draft_id')) db.exec('ALTER TABLE inquiries ADD COLUMN form_draft_id TEXT');
   if (!icols.includes('form_snapshot')) db.exec('ALTER TABLE inquiries ADD COLUMN form_snapshot TEXT');
   if (!cols('form_reviews').includes('attested_at')) db.exec('ALTER TABLE form_reviews ADD COLUMN attested_at TEXT');
-  const migrated = () => cols('users').includes('version') && ['form_draft_id', 'form_snapshot'].every((c) => cols('inquiries').includes(c)) && cols('form_reviews').includes('attested_at');
+  // 事件“我已经办了”的日期（用户自己标的）。旧库没有这一列，打开时补上（旧事件为空）。
+  if (!cols('events').includes('done_on')) db.exec('ALTER TABLE events ADD COLUMN done_on TEXT');
+  const migrated = () => cols('users').includes('version') && ['form_draft_id', 'form_snapshot'].every((c) => cols('inquiries').includes(c)) && cols('form_reviews').includes('attested_at') && cols('events').includes('done_on');
   const now = () => new Date(clock()).toISOString();
   const isoOf = (ms) => new Date(ms).toISOString();
   const hash = (t) => crypto.createHash('sha256').update(t).digest('hex');
   const newToken = () => crypto.randomBytes(32).toString('base64url');
   const same = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && crypto.timingSafeEqual(x, y); };
-  const row = (u) => u && { id: u.id, createdAt: u.created_at, consentVersion: u.consent_version, profile: JSON.parse(u.profile), done: JSON.parse(u.done), plan: JSON.parse(u.plan), auth: JSON.parse(u.auth), version: u.version || 0 };
+  const row = (u) => u && { id: u.id, createdAt: u.created_at, consentVersion: u.consent_version, profile: Object.assign({}, EMPTY_PROFILE, { cond: {} }, JSON.parse(u.profile)), done: JSON.parse(u.done), plan: JSON.parse(u.plan), auth: JSON.parse(u.auth), version: u.version || 0 };
   // 宽限天数（展示规则用），由 configureListing 设
   const listing = { graceDays: 7 };
   // 审核看到的版本：申请里会公开或会核对的内容加上状态和修改时间的哈希。批准、拒绝、要求修改都要带上它，
@@ -209,6 +217,7 @@ function createStore(file, opts) {
         db.prepare('DELETE FROM form_pending WHERE user_id=?').run(id);
         db.prepare('DELETE FROM inquiries WHERE user_id=?').run(id);
         db.prepare('DELETE FROM events WHERE user_id=?').run(id);
+        db.prepare('DELETE FROM done_log WHERE user_id=?').run(id);
         db.prepare('DELETE FROM chat_history WHERE user_id=?').run(id);
         // 邮箱、验证码、别的设备的登录、发给这个邮箱的邮件、按这个邮箱和账号记的限流次数，全部删掉
         const em = db.prepare('SELECT email FROM user_emails WHERE user_id=?').get(id);
@@ -564,13 +573,28 @@ function createStore(file, opts) {
     // ---- 事件 ----
     addEvent(userId, ev) {
       const id = crypto.randomUUID();
-      db.prepare('INSERT INTO events VALUES (?,?,?,?,?,?)').run(id, userId, ev.type, ev.date, ev.note || null, now());
+      db.prepare('INSERT INTO events (id, user_id, type, date, note, created_at) VALUES (?,?,?,?,?,?)').run(id, userId, ev.type, ev.date, ev.note || null, now());
       log(userId, 'event.create', { type: ev.type });
       return id;
     },
     countEvents(userId) { return db.prepare('SELECT COUNT(*) AS n FROM events WHERE user_id=?').get(userId).n; },
-    listEvents(userId) { return db.prepare('SELECT id, type, date, note FROM events WHERE user_id=? ORDER BY date').all(userId); },
+    // doneOn：用户标“我已经办了”的日期，没标为 null
+    listEvents(userId) { return db.prepare('SELECT id, type, date, note, done_on AS doneOn FROM events WHERE user_id=? ORDER BY date').all(userId); },
     deleteEvent(userId, id) { return db.prepare('DELETE FROM events WHERE user_id=? AND id=?').run(userId, id).changes > 0; },
+    // 标记（doneOn 为日期）或取消（null）“我已经办了”。不是这个账号的事件返回 false。
+    setEventDone(userId, id, doneOn) {
+      const ok = db.prepare('UPDATE events SET done_on=? WHERE user_id=? AND id=?').run(doneOn || null, userId, id).changes > 0;
+      if (ok) log(userId, 'event.done', { on: !!doneOn });
+      return ok;
+    },
+    // ---- 任务完成的日期（done_log） ----
+    // 留痕只记“标了或取消了哪个任务”，不记日期
+    logDone(userId, nodeId, dueOn, doneOn) {
+      db.prepare('INSERT OR REPLACE INTO done_log (user_id, node_id, done_on, due_on) VALUES (?,?,?,?)').run(userId, nodeId, doneOn, dueOn || null);
+    },
+    unlogDone(userId, nodeId) { return db.prepare('DELETE FROM done_log WHERE user_id=? AND node_id=?').run(userId, nodeId).changes > 0; },
+    listDoneLog(userId) { return db.prepare('SELECT node_id AS nodeId, done_on AS doneOn, due_on AS dueOn FROM done_log WHERE user_id=? ORDER BY node_id').all(userId); },
+    getDoneLog(userId, nodeId) { return db.prepare('SELECT node_id AS nodeId, done_on AS doneOn, due_on AS dueOn FROM done_log WHERE user_id=? AND node_id=?').get(userId, nodeId) || null; },
     // ---- 服务商 ----
     // 管理员直接入驻（只有 createApp({ allowDirectProvider: true }) 时接口才开，测试和端到端用）。会返回令牌，所以正式环境不开。
     // source 记为 direct：不收展示费、在架就展示。

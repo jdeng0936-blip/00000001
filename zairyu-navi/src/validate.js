@@ -2,7 +2,24 @@
 // 每个账号最多存几条事件（网页和助手记录的合计）
 const EVENTS_MAX = 200;
 const STATUSES = ['none', 'short', 'student', 'work', 'hsp', 'family', 'spouse', 'ssw', 'biz', 'pr'];
-const DATE_KEYS = ['entry', 'addr', 'exp', 'arrive', 'work', 'married'];
+const DATE_KEYS = ['entry', 'addr', 'exp', 'arrive', 'work', 'married', 'condOn'];
+// “开始的四个问题”的选项（只问类别：不收家人的姓名、日期、年龄和证件，结婚日期除外——日本人或永住者配偶的永驻路线要用）
+const ENUMS = {
+  setup: ['', 'done', 'skipped'],
+  lifeGoal: ['', 'return', 'work', 'pr', 'nat', 'undecided'],
+  goalYears: ['', '1-3', '3-5', '5+'],
+  spouseKind: ['', 'none', 'jp', 'pr', 'cn_jp', 'cn_cn', 'na'],
+  kids: ['', 'none', 'jp', 'cn', 'both'],
+  parents: ['', 'yes', 'no', 'maybe'],
+  job: ['', 'none', 'company', 'own', 'cn']
+};
+// 积分条件（cond）认的键和取值：就是选方案“高度人才积分规划”的那一套（引擎的 OPTION_PARAMS.points），数字另限范围
+let POINTS = null;
+const pointsSpec = () => {
+  if (!POINTS) { const e = require('./engine')(); POINTS = { spec: e.OPTION_PARAMS.points, value: e.optionValue }; }
+  return POINTS;
+};
+const COND_RANGE = { pAge: [15, 80], pInc: [0, 5000] };
 const BOOL_KEYS = ['ins', 'age', 'lic', 'pr', 'pay'];
 // 合规：这些信息平台不收集。请求里出现这些字段名时直接拒绝，而不是悄悄丢弃。
 const FORBIDDEN = /my.?number|mynumber|个人编号|個人番号|passport|护照号|bank.?account|银行账号/i;
@@ -28,10 +45,47 @@ function validateProfilePatch(body) {
     else if (BOOL_KEYS.includes(k)) { if (typeof v !== 'boolean') throw new HttpError(422, k + ' 须为 true 或 false'); out[k] = v; }
     else if (k === 'hsp') { if (!['0', '70', '80'].includes(String(v))) throw new HttpError(422, 'hsp 须为 0、70、80'); out.hsp = String(v); }
     else if (k === 'jp') { if (!['', 'low', 'n3', 'n2', 'n1'].includes(v)) throw new HttpError(422, 'jp 须为 low、n3、n2、n1'); out.jp = v; }
+    else if (Object.hasOwn(ENUMS, k)) { if (!ENUMS[k].includes(v)) throw new HttpError(422, k + ' 须为 ' + ENUMS[k].filter(Boolean).join('、') + ' 之一或空'); out[k] = v; }
+    else if (k === 'cond') out.cond = validateCond(v);
     else if (k === 'trips') {
       if (!Array.isArray(v) || v.length > 500 || !v.every((t) => Array.isArray(t) && t.length === 2 && isDate(t[0]) && isDate(t[1]) && t[0] <= t[1])) throw new HttpError(422, 'trips 须为 [出国日, 回国日] 的列表');
       out.trips = v;
     } else throw new HttpError(422, '未知字段：' + k);
+  }
+  return out;
+}
+
+// 积分条件：只认积分规划的那几个键，取值和选方案一样（数字另限范围）；空字符串表示没填（不存）。键按字母排好，两台设备合并时按整体比较不会因为顺序不同算成改动。
+function validateCond(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new HttpError(422, 'cond 须为对象');
+  const { spec, value } = pointsSpec(), out = {};
+  for (const k of Object.keys(v).sort()) {
+    if (!Object.hasOwn(spec, k)) throw new HttpError(422, 'cond 里有未知的条件：' + k);
+    if (v[k] === '' || v[k] == null) continue;
+    const x = value(spec[k], v[k]);
+    if (x === null) throw new HttpError(422, 'cond.' + k + ' 取值无效');
+    if (COND_RANGE[k] && (+x < COND_RANGE[k][0] || +x > COND_RANGE[k][1])) throw new HttpError(422, 'cond.' + k + ' 须在 ' + COND_RANGE[k].join(' 至 ') + ' 之间');
+    out[k] = x;
+  }
+  return out;
+}
+
+// 概况改动的统一后处理（PATCH /profile、PUT /state、助手的 update_profile 共用）。patch 已经过 validateProfilePatch；cur 是库里现在的概况；today 是日本时间的今天（YYYY-MM-DD）。
+// 1. 长期打算（lifeGoal）和旧的“以永驻为目标”（pr）两边对齐：哪一项和库里的不同就以哪一项为准，另一项跟着改
+//    （lifeGoal 为 pr ⇔ pr 为 true）。旧的网页只改 pr，新的网页两项都发；两台设备合并后两项不一致时，也在这里重新对齐。
+// 2. 积分条件（cond）变了，condOn 记为今天（年龄按它往后加满几年，见引擎）；客户端传来的 condOn 不用。
+function finishProfilePatch(patch, cur, today) {
+  cur = cur || {};
+  const out = Object.assign({}, patch);
+  const goalIn = Object.hasOwn(out, 'lifeGoal') && out.lifeGoal !== (cur.lifeGoal || '');
+  const prIn = Object.hasOwn(out, 'pr') && out.pr !== !!cur.pr;
+  if (goalIn || (Object.hasOwn(out, 'lifeGoal') && !Object.hasOwn(out, 'pr'))) out.pr = out.lifeGoal === 'pr';
+  else if (prIn) { const g = Object.hasOwn(out, 'lifeGoal') ? out.lifeGoal : (cur.lifeGoal || ''); out.lifeGoal = out.pr ? 'pr' : (g === 'pr' ? '' : g); }
+  else if (Object.hasOwn(out, 'pr') && Object.hasOwn(out, 'lifeGoal') && (out.lifeGoal === 'pr') !== out.pr) out.pr = out.lifeGoal === 'pr';
+  delete out.condOn;
+  if (Object.hasOwn(out, 'cond')) {
+    if (JSON.stringify(out.cond) !== JSON.stringify(cur.cond || {})) out.condOn = Object.keys(out.cond).length ? today : '';
+    else if (cur.condOn != null) out.condOn = cur.condOn;
   }
   return out;
 }
@@ -275,4 +329,4 @@ function validateApplication(b, deps) {
   return out;
 }
 
-module.exports = { EVENTS_MAX, hasInstructions, validateApplication, checkLicense, assertListingText, feeModelOf, normalizeLicense, LICENSE_RULES, assertNoClaims, hasClaims, corpNumberOk, validateProfilePatch, validateInquiry, isDate, findSensitive, sensitiveLabel, assertNoSensitive, normalizeEmail, maskEmail, HttpError, STATUSES };
+module.exports = { finishProfilePatch, validateCond, PROFILE_ENUMS: ENUMS, EVENTS_MAX, hasInstructions, validateApplication, checkLicense, assertListingText, feeModelOf, normalizeLicense, LICENSE_RULES, assertNoClaims, hasClaims, corpNumberOk, validateProfilePatch, validateInquiry, isDate, findSensitive, sensitiveLabel, assertNoSensitive, normalizeEmail, maskEmail, HttpError, STATUSES };
