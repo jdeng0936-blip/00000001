@@ -465,3 +465,28 @@ test('工作台的免费期说明：第一期从 1 日起时写整月，否则�
   const page = require('./web-source').pageSource('provider.html');
   assert.doesNotMatch(page, /14 天开出/); assert.match(page, /firstProrated/); assert.match(page, /days30/);
 });
+
+test('登记适格请求书之前不收费：真实发信又没有登记号时不批准新服务商、不开账单；开发环境和填了登记号的照常', async () => {
+  const real = { name: 'http', dev: false };
+  const base = { BILLING_PLANS: '{"regulated":11000,"other":5500}', BILLING_BANK_TEXT: '某银行 某支店' };
+  assert.equal(billingConfig(base, real).chargeBlocked, true);
+  assert.equal(billingConfig(Object.assign({ BILLING_INVOICE_REG_NO: 'T1234567890123' }, base), real).chargeBlocked, false);
+  assert.equal(billingConfig({}).chargeBlocked, false, '开发环境（outbox、console）不拦');
+  const s = await start({ billing: billingConfig(base, real) }, noon('2026-11-02'));
+  try {
+    const a = await s.apply('blocked@example.jp', MOBILE);
+    assert.equal(a.status, 201);
+    const r = await s.approve(a.body.ref, null);
+    assert.equal(r.status, 409); assert.match(r.body.error, /BILLING_INVOICE_REG_NO/);
+    assert.equal(s.appByRef(a.body.ref).status, 'pending', '被拦下的申请还在审核中，登记后可以再批准');
+  } finally { await s.stop(); }
+  // 已经在名单上的服务商（例如登记号被误删后重启）：不开新的账单
+  const s2 = await start({}, noon('2026-11-02'));
+  try {
+    const p = await s2.onboard('listed@example.jp', MOBILE);
+    let t = Date.parse(noon('2026-11-25'));
+    const b = createBilling({ store: s2.app.store, clock: () => t, config: billingConfig(base, real) });
+    assert.equal(b.runOnce().issued, 0);
+    assert.equal(s2.app.store.invoiceFor(p.providerId, '2026-12'), null);
+  } finally { await s2.stop(); }
+});

@@ -563,16 +563,16 @@
      "time": "约1至1.5年，不用辞职",
      "notes": [
       "学校有美国地区性认证，但认证机构对它的远程教育发过关注通知",
-      "入学要有受认可大学的本科学位",
-      "算分：经营管理专门职学位25分；在线学位的实际审查口径请行政书士确认"
+      "入学要有受认可大学的本科学位"
      ],
      "rank": 4,
      "src": [
       "入管厅：高度人才积分制问答",
       "https://www.moj.go.jp/isa/applications/resources/newimmiact_3_qa.html"
      ],
-     "checkedOn": "2026-11-25",
-     "nextReviewOn": "2027-05-25"
+     "checkedOn": "2026-12-07",
+     "nextReviewOn": "2027-05-25",
+     "unconfirmed": "在线取得的学位能不能算分、算多少，入管厅没有公开说明；交学费之前先请行政书士向入管确认"
     },
     {
      "id": "gatech",
@@ -586,17 +586,16 @@
      "cost": "总共约7,000至9,700美元",
      "time": "约2至3年，不用辞职",
      "notes": [
-      "全英文，要有计算机基础",
-      "算分：硕士20分，指定大学10分（该校在入管厅的加分大学名单里）",
-      "在线学位的实际审查口径请行政书士确认"
+      "全英文，要有计算机基础"
      ],
      "rank": 5,
      "src": [
       "入管厅：高度人才积分制问答",
       "https://www.moj.go.jp/isa/applications/resources/newimmiact_3_qa.html"
      ],
-     "checkedOn": "2026-11-25",
-     "nextReviewOn": "2027-05-25"
+     "checkedOn": "2026-12-07",
+     "nextReviewOn": "2027-05-25",
+     "unconfirmed": "在线取得的学位能不能算分、算多少，入管厅没有公开说明；交学费之前先请行政书士向入管确认"
     },
     {
      "id": "kwansei",
@@ -634,17 +633,16 @@
      "cost": "约2.2万美元",
      "time": "约2至3年，不用辞职",
      "notes": [
-      "全英文",
-      "算分：经营管理专门职学位25分，指定大学10分（该校在入管厅的加分大学名单里）",
-      "在线学位的实际审查口径请行政书士确认"
+      "全英文"
      ],
      "rank": 7,
      "src": [
       "入管厅：高度人才积分制问答",
       "https://www.moj.go.jp/isa/applications/resources/newimmiact_3_qa.html"
      ],
-     "checkedOn": "2026-11-25",
-     "nextReviewOn": "2027-05-25"
+     "checkedOn": "2026-12-07",
+     "nextReviewOn": "2027-05-25",
+     "unconfirmed": "在线取得的学位能不能算分、算多少，入管厅没有公开说明；交学费之前先请行政书士向入管确认"
     },
     {
      "id": "globis",
@@ -708,7 +706,7 @@
      "notes": [
       "免试入学，但拿学位要过外语和学科综合的全国统考，再写论文答辩",
       "要求拿到学士学位满3年",
-      "只发硕士学位证，没有研究生毕业证；入管是否按硕士算分请行政书士确认",
+      "只发硕士学位证，没有研究生毕业证",
       "费用出自招生媒体，以学校招生简章为准"
      ],
      "rank": 3.8,
@@ -716,8 +714,9 @@
       "入管厅：高度人才积分制问答",
       "https://www.moj.go.jp/isa/applications/resources/newimmiact_3_qa.html"
      ],
-     "checkedOn": "2026-11-25",
-     "nextReviewOn": "2027-05-25"
+     "checkedOn": "2026-12-07",
+     "nextReviewOn": "2027-05-25",
+     "unconfirmed": "只发硕士学位证、没有研究生毕业证的情况，入管是否按硕士算分没有公开说明；报名之前先请行政书士向入管确认"
     },
     {
      "id": "ritsumei",
@@ -756,17 +755,16 @@
      "cost": "总共约19,100英镑",
      "time": "在职读约3年",
      "notes": [
-      "全英文",
-      "算分：硕士20分，指定大学10分（是否在当年名单里请查入管厅名单）",
-      "在线学位的实际审查口径请行政书士确认"
+      "全英文"
      ],
      "rank": 8.5,
      "src": [
       "入管厅：高度人才积分制问答",
       "https://www.moj.go.jp/isa/applications/resources/newimmiact_3_qa.html"
      ],
-     "checkedOn": "2026-11-25",
-     "nextReviewOn": "2027-05-25"
+     "checkedOn": "2026-12-07",
+     "nextReviewOn": "2027-05-25",
+     "unconfirmed": "在线取得的学位能不能算分、算多少，入管厅没有公开说明；交学费之前先请行政书士向入管确认"
     },
     {
      "id": "ggu-dba",
@@ -779,7 +777,6 @@
      "cost": "中介报价约15万至16万元人民币",
      "time": "约2至3年",
      "notes": [
-      "专门职博士按硕士的20分算，不是博士的30分",
       "入学要有硕士学位，或本科学位加5年以上工作经验"
      ],
      "rank": 9,
@@ -787,8 +784,9 @@
       "入管厅：高度人才积分制问答",
       "https://www.moj.go.jp/isa/applications/resources/newimmiact_3_qa.html"
      ],
-     "checkedOn": "2026-11-25",
-     "nextReviewOn": "2027-05-25"
+     "checkedOn": "2026-12-07",
+     "nextReviewOn": "2027-05-25",
+     "unconfirmed": "在线取得的学位能不能算分、算多少，入管厅没有公开说明；交学费之前先请行政书士向入管确认"
     }
    ]
   },

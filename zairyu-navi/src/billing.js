@@ -48,6 +48,8 @@ function legacyIssues(p) {
   return out;
 }
 
+// 登记适格请求书之前不收费：真实发信时没有登记号，就不批准新服务商、不开账单
+const NO_REG_NO = '还没有配置适格请求书的登记号（BILLING_INVOICE_REG_NO）。按规定登记之前不收费，所以现在不批准新的服务商；登记后填上登记号、重启再批准';
 // env 是环境变量那样的对象；设置不对就抛错，不启动。sender 是真实发信（http、smtp）时，价目表和振込先必须填。
 function billingConfig(env, sender) {
   env = env || {};
@@ -73,7 +75,9 @@ function billingConfig(env, sender) {
   return {
     plans, planVersion: 'p-' + crypto.createHash('sha256').update(JSON.stringify(Object.keys(plans).sort().map((k) => [k, plans[k]]))).digest('hex').slice(0, 8),
     period: 'month', issueDays: num('BILLING_ISSUE_DAYS', 14, 1, 28), firstDueDays: num('BILLING_FIRST_DUE_DAYS', 14, 1, 60), graceDays: num('BILLING_GRACE_DAYS', 7, 0, 60),
-    bankText, regNo, method: 'manual_bank'
+    bankText, regNo, method: 'manual_bank',
+    // 真实发信（上线）但还没填适格请求书的登记号：按负责人的决定，登记之前不收费。不批准新的服务商、不开账单（启动时提示一次）
+    chargeBlocked: real && !regNo
   };
 }
 
@@ -173,6 +177,7 @@ function createBilling(opts) {
     if (!p) return null;
     const t = todayOf(at), start = billStartOf(period, freeEndOf(providerId), claimDayOf(providerId));
     if (!start) return null; // 这一期整个在免费期里（或者在领取令牌之前）
+    if (cfg.chargeBlocked) return null; // 还没登记适格请求书，不开账单（见 billingConfig 的 chargeBlocked）
     // 期限：开始收费的前一天；开得晚了（不到 7 天）就从今天起 firstDueDays 天
     const due = dueOf(start, t);
     return store.tx(() => {
@@ -270,7 +275,7 @@ function prepareFor(parts) {
   };
 }
 
-module.exports = { createBilling, billingConfig, legacyIssues, prepareFor, periodOf, nextPeriod, boundsOf, prorate, billStartOf, DEFAULT_PLANS, CHECK_METHODS, FREE, FREE_DAYS };
+module.exports = { createBilling, billingConfig, legacyIssues, prepareFor, periodOf, nextPeriod, boundsOf, prorate, billStartOf, DEFAULT_PLANS, CHECK_METHODS, FREE, FREE_DAYS, NO_REG_NO };
 
 // npm run billing：跑一轮“老服务商迁移、开账单、发提醒、发新咨询通知、发件箱”，然后退出。给 cron 用；和正在运行的服务器用同一个库也不会重复发。
 if (require.main === module) {

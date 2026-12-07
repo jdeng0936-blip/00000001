@@ -461,3 +461,21 @@ test('方案里的金额：对应节点待核实内容的，必须带“待核�
   assert.deepEqual(bad, []);
   assert.ok(checked > 0, '至少检查到一处（路线的签证费）');
 });
+
+test('积分规划：在线学位、同等学力这类能否算分还没确认的途径不显示加分数字，不当“最适合”，也不参加组合', () => {
+  const e = eng({});
+  const opts = e.options('points', { pEdu: '10', pAge: '32', pInc: '500', pExp: '5', pLang: 'both' }).options;
+  const ids = ['美国金门大学在线MBA', '美国佐治亚理工学院在线计算机硕士', '美国伊利诺伊大学香槟分校在线MBA', '英国爱丁堡大学在线数据科学硕士', '美国金门大学在线DBA', '中国高校的同等学力申硕'];
+  for (const name of ids) {
+    const c = opts.find((o) => o.name.startsWith(name));
+    assert.ok(c, name + ' 要列出来');
+    assert.equal(c.unconfirmed, true);
+    assert.doesNotMatch(c.price + c.sub + c.pts.join(''), /\d+ ?分/, name + ' 不能有加分数字');
+    assert.match(c.pts.join(''), /行政书士/);
+  }
+  // 日本的大学院照常算分
+  assert.match(opts.find((o) => o.name.startsWith('神户大学')).price, /加 \d+ 分/);
+  // 只剩待确认的途径时组合里也不出现它们
+  const low = e.options('points', { pEdu: '10', pAge: '42', pInc: '300', pExp: '3', pLang: 'zh', pJp: 'n1', pCert: '2' }).options;
+  for (const o of low) if (/^两样一起做/.test(o.name)) for (const name of ids) assert.ok(!o.name.includes(name), o.name);
+});

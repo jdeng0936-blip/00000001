@@ -178,6 +178,8 @@ test('对话历史：只接受助手自己会产生的形状', () => {
 test('工具：推荐服务类别时不点名某一家', () => {
   const r = execTool('suggest_providers', { category: 'gyosei' }, ctxOf());
   assert.equal(r.regulated, true); assert.match(r.note, /不推荐某一家/); assert.match(r.note, /还没有入驻/);
+  // 名单为空时 disclosure 不以“以下”开头（下面没有名单），意思不变：固定展示费、按入驻先后、不推荐某一家
+  assert.doesNotMatch(r.disclosure, /^以下/); assert.match(r.disclosure, /固定的展示费/); assert.match(r.disclosure, /不推荐某一家/);
 });
 
 test('提示词：带上节点资料和用户概况；工具定义齐全', () => {

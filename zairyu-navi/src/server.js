@@ -11,7 +11,7 @@ const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const { createSender, deliverOutbox, TEXTS, scrub } = require('./mailer');
 const { createScheduler, startReminderTimer } = require('./scheduler');
-const { createBilling, billingConfig, prepareFor, CHECK_METHODS, FREE } = require('./billing');
+const { createBilling, billingConfig, prepareFor, CHECK_METHODS, FREE, NO_REG_NO } = require('./billing');
 const { createNotifier, notifyConfig } = require('./notifier');
 
 // 使用条款和隐私政策的版本。文本改了就改这个版本号：老用户下次打开时要重新同意，同意之前只能读取或删除自己的数据。
@@ -535,6 +535,7 @@ function createApp(opts) {
         const check = licenseCheckOf(b.licenseCheck, a.category);
         if (a.status !== 'pending') throw new HttpError(409, '这份申请不在审核中（' + a.status + '）');
         sameVersion(a, b);
+        if (billing.config.chargeBlocked) throw new HttpError(409, NO_REG_NO);
         const inv = billing.firstInvoice(a.category);
         const r = store.approveApplication(a.id, who, check, inv, (x) => { const mm = TEXTS.applyApproved(a.ref, appUrlOf() + '/provider.html', x, billing.config.issueDays, billing.firstPaid(a.category, x.periodEnd), billing.config.graceDays); return { subject: mm.subject, body: mm.text }; }, b.reviewKey);
         if (!r) { const now2 = store.getApplication(a.id); throw new HttpError(409, now2.status !== 'pending' ? '这份申请不在审核中' : now2.reviewKey !== b.reviewKey ? CHANGED : '申请的联系邮箱已经是别家服务商的联系邮箱'); }
@@ -1076,6 +1077,7 @@ if (require.main === module) {
   // 发信、提醒、展示费、新咨询通知的设置不全就不启动，并说清楚缺什么
   try { sender = createSender(process.env); rem = reminderConfig(process.env, sender); } catch (e) { console.error('邮件发送没有配置好：' + e.message); process.exit(1); }
   try { bc = billingConfig(process.env, sender); nc = notifyConfig(process.env); adminTokens(process.env.ADMIN_TOKENS); } catch (e) { console.error('服务商相关的设置不对，没有启动：' + e.message); process.exit(1); }
+  if (bc.chargeBlocked) console.error('提示：' + NO_REG_NO);
   // 助手的模型、EFFORT、MAX_TOKENS 写错就不启动
   try { assistant.llmConfig(process.env); chatDailyMaxOf(process.env); } catch (e) { console.error('助手的设置不对，没有启动：' + e.message); process.exit(1); }
   // 运维相关：请求日志（默认开，LOG_REQUESTS=0 关）、停机收尾最多等几秒（SHUTDOWN_TIMEOUT_MS）。写错了不启动

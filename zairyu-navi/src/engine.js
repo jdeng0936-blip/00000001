@@ -364,6 +364,8 @@ function pointsOptions(){
   function tryIt(x,over,link,off){var name=over?over.name:x.name,chg=over?over.chg:x.chg,notes=x.notes==="{certNote}"?T.certNote:x.notes,rank=x.rank;
     if(x.kind==="route"&&x.lang==="ja"&&chg.pEdu==="25")notes=notes.concat([T.subsidyNote]);
     var s={};Object.keys(PL).forEach(function(k){s[k]=PL[k]});Object.keys(chg).forEach(function(k){s[k]=k==="pEdu"?String(Math.max(+PL.pEdu,+chg[k])):chg[k]});var n=hspPoints(s).total;if(n<=cur.total)return;
+    // 能否算分还没确认的途径（在线学位、同等学力）：不显示加分数字，也不参加“两样一起做”的组合（docs/compliance-review.md 第三节）
+    if(x.unconfirmed){o.push({name:name,price:"能否加分待确认",sub:"确认之前不显示加分数字",pts:["花费："+x.cost,"时间："+x.time].concat(notes,[x.unconfirmed]),src:x.src,st:"学校和媒体公开信息；算分口径待行政书士确认",score:rank+(off?20:10),off:off||"",unconfirmed:true,link:link,checkedOn:x.checkedOn});return}
     if(off){o.push({name:name,price:"加 "+(n-cur.total)+" 分，合计 "+n+" 分",sub:lvl(n),pts:["花费："+x.cost,"时间："+x.time].concat(notes),src:x.src,st:"入管厅积分表推算＋学校和媒体公开信息",score:rank+20,off:off,checkedOn:x.checkedOn});return}
     cand.push({name:name,chg:chg,rank:rank,n:n});
     o.push({name:name,price:"加 "+(n-cur.total)+" 分，合计 "+n+" 分",sub:lvl(n),pts:["花费："+x.cost,"时间："+x.time].concat(notes),src:x.src,st:"入管厅积分表推算",score:rank,link:link,checkedOn:x.checkedOn})}

@@ -243,8 +243,8 @@ function drawPlans(){
   else sel("pq-v","要靠这家公司申请经营·管理签证吗","visa",[["no","不需要，我已有其他在留资格"],["yes","需要"]]);
   if(!ready){$("pl-note").textContent="正在按你的情况排方案…";return}
   var first=true;
-  OPTS.options.forEach(function(o){var c=el("div","card"+(first&&!o.off?" best":""));
-    if(first&&!o.off){c.appendChild(el("span","tag info","最适合你现在的情况"));first=false}
+  OPTS.options.forEach(function(o){var c=el("div","card"+(first&&!o.off&&!o.unconfirmed?" best":""));
+    if(first&&!o.off&&!o.unconfirmed){c.appendChild(el("span","tag info","最适合你现在的情况"));first=false}
     c.appendChild(el("h3",null,o.name));c.appendChild(el("div","price",o.price));c.appendChild(el("small",null,o.sub));
     var ul=el("ul");o.pts.forEach(function(p){ul.appendChild(el("li",null,p))});c.appendChild(ul);
     if(o.off)c.appendChild(el("span","tag bad",o.off));
