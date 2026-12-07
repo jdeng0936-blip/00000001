@@ -43,3 +43,17 @@ test('首页的服务商名单：上方写明展示费；显示所属会和事�
   assert.match(adm, /noindex/);
   assert.ok(!idx.includes('/admin.html'), '首页不链接管理后台');
 });
+
+test('文书准备的页面：导航默认藏着（服务器打开才显示）；写明不是申请书；不拼 HTML；报酬说明；服务商确认要勾声明', () => {
+  const idx = web('index.html'), fm = fs.readFileSync(path.join(__dirname, '..', 'web', 'forms.js'), 'utf8');
+  assert.match(idx, /<a href="#forms" id="nav-forms" hidden>文书准备<\/a>/);
+  assert.match(idx, /<script src="\/forms\.js"><\/script>\s*<script src="\/index\.js"><\/script>/, 'forms.js 在 index.js 之前');
+  assert.match(idx, /role="note" id="fm-label">这是你的基础资料整理，不是可以直接递交的申请书；正式文书由行政书士确认和制作。/);
+  assert.match(idx, /行政书士的报酬由你和行政书士直接约定，平台不按件收费/);
+  assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|style=/.test(fm), 'forms.js 不拼 HTML、不写内联样式');
+  assert.match(fm, /官方文书只帮你整理资料和写备选稿，由行政书士确认和制作/);
+  assert.match(fm, /基础资料表-/);
+  assert.match(web('index.html'), /D:"需要行政书士确认"/);
+  const pv = web('provider.html');
+  assert.match(pv, /attest:true/); assert.match(pv, /以这个为底稿/);
+});

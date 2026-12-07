@@ -15,7 +15,7 @@ var PL={topic:"phone"}, PLV={};
 var PLT=[["route","来日本走哪条路"],["degree","怎么取得学历"],["points","高度人才积分规划"],["phone","电话卡套餐"],["drive","驾照怎么拿"],["company","开公司费用"],["budget","第一年要准备多少钱"]];
 var CT={tab:"job",fit:false};
 var CTT=[["job","招聘"],["house","租房"],["used","二手转让"],["life","生活服务"]];
-var CLS={A:"流程说明",B:"已帮你处理",C:"需要税理士判断",D:"需要行政书士制作",E:"需要行政书士判断",F:"不能帮这个忙",G:"不在服务范围"};
+var CLS={A:"流程说明",B:"已帮你处理",C:"需要税理士判断",D:"需要行政书士确认",E:"需要行政书士判断",F:"不能帮这个忙",G:"不在服务范围"};
 var HELLO="我在这儿。问我某个任务怎么办、要花多少钱，或者直接说“这个我办完了”。也可以让我整理一份去窗口用的清单。";
 var busy=false, SRV=null; // SRV：连上服务器后由下面接后端的部分设好（get、why）
 function clone(x){return JSON.parse(JSON.stringify(x))}
@@ -304,7 +304,7 @@ function bind(){
 }
 function renderAll(){renderLinks();renderCity();renderRoute();renderAdvice();renderInq();renderRem();renderPR();renderPV();renderDocs();renderPlans();if($("drawer").classList.contains("on"))chips()}
 function show(){
-  var v=(location.hash||"#route").slice(1);if(!$("v-"+v))v="route";
+  var v=(location.hash||"#route").slice(1);if(!$("v-"+v)||(v==="forms"&&$("nav-forms").hidden))v="route";
   Array.prototype.forEach.call(document.querySelectorAll(".view"),function(x){x.classList.toggle("on",x.id==="v-"+v)});
   Array.prototype.forEach.call(document.querySelectorAll("#nav a"),function(a){if(a.getAttribute("href")==="#"+v)a.setAttribute("aria-current","page");else a.removeAttribute("aria-current")});
 }
@@ -327,7 +327,7 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
   var AK="zairyu-account",DK="zairyu-unsaved",OK="zairyu-cache-owner";
   var acct=null,started=false,installed=false,booting=false,bootT=null,bootN=0,gone=false;
   var timer=null,retryT=null,retryN=0,sending=null,again=false,unsaved=false;
-  var PROV=[],PICK={},SINQ=[],SHOWN="";
+  var PROV=[],PICK={},SINQ=[],SHOWN="",FATT=null; // FATT：要附上的文书准备（FORMS 的“交给行政书士确认”设好）
   function lsGet(k){try{return localStorage.getItem(k)}catch(e){return null}}
   function lsSet(k,v){try{localStorage.setItem(k,v)}catch(e){}}
   function lsDel(k){try{localStorage.removeItem(k)}catch(e){}}
@@ -675,13 +675,15 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
     // 非士业的服务商标“含推广”（按类别定，和名单一样）；展示费的说明固定写在下面
     var promo=!isRegulated(d.category);ps.forEach(function(p,i){if(i)who.appendChild(document.createTextNode("、"));who.appendChild(el("span","draft-pv",p.name));if(promo||p.promoted)who.appendChild(el("span","tag bad draft-promo","含推广"))});m.appendChild(who);
     var fee=el("div","draft-fee muted","这些服务商向在留导航支付固定的展示费（不按咨询数或成交付费），排列按入驻先后，平台不推荐某一家。");fee.style.cssText="font-size:12px;margin-top:4px";m.appendChild(fee);
+    var fa=d.form&&typeof d.form.draftId==="string"?d.form:null;
+    if(fa){var at=el("div","draft-form","附上的文书准备："+fa.ja+"（"+fa.zh+"）：已提供 "+fa.provided+" 栏，需要写稿的栏 "+fa.judgmentFields+" 个。行政书士的报酬由你和行政书士直接约定，平台不按件收费。");m.appendChild(at)}
     var pre=el("pre","draft-sum",d.summary);pre.style.cssText="white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:13px;margin:6px 0;padding:8px 10px;border:1px solid var(--line);border-radius:8px";m.appendChild(pre);
     var lb=el("label","check"),cb=el("input");cb.type="checkbox";cb.className="draft-ok";lb.appendChild(cb);lb.appendChild(document.createTextNode("同意把上面的内容提供给这"+ps.length+"家服务商"));m.appendChild(lb);
     var row=el("div","row"),go=el("button","act","发送给服务商"),no=el("button","ghost","不发了"),nt=el("span","draft-note");go.type=no.type="button";go.className="act draft-send";no.className="ghost draft-drop";nt.setAttribute("role","status");
     go.onclick=function(){
       if(!cb.checked){nt.textContent="请先勾选同意。";return}
       go.disabled=no.disabled=true;nt.textContent="正在发送…";
-      api("POST","/users/"+acct.id+"/inquiries",{consent:true,category:d.category,nodeId:typeof d.nodeId==="string"&&d.nodeId?d.nodeId:undefined,summary:pre.textContent,providerIds:ps.map(function(p){return p.id})})
+      api("POST","/users/"+acct.id+"/inquiries",{consent:true,category:d.category,nodeId:typeof d.nodeId==="string"&&d.nodeId?d.nodeId:undefined,summary:pre.textContent,providerIds:ps.map(function(p){return p.id}),formDraftId:fa?fa.draftId:undefined,formDraftVersion:fa?fa.version:undefined})
       .then(function(){m.classList.add("sent");cls.textContent="咨询已发出";tip.remove();lb.remove();go.remove();no.remove();nt.textContent="已发出。对方回复后在“找人帮忙”里查看。";return loadInq().catch(function(){})})
       .catch(function(e){go.disabled=no.disabled=false;cb.checked=false;nt.textContent="没有发出去："+why(e)});
     };
@@ -701,7 +703,7 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
       go.onclick=function(){
         go.disabled=no.disabled=true;nt.textContent="正在保存…";
         flush().then(function(){return api("POST","/users/"+acct.id+"/chat/confirm",{tool:x.tool,input:x.input})})
-        .then(function(){m.classList.add("done");cls.textContent="已确认的修改";go.remove();no.remove();nt.textContent="已保存。";
+        .then(function(){m.classList.add("done");cls.textContent="已确认的修改";go.remove();no.remove();nt.textContent="已保存。";if(/^save_form/.test(x.tool)&&window.FORMS)FORMS.refresh();
           return api("GET","/users/"+acct.id).then(function(u){if(!dirty())adopt(u);return loadEvents()}).catch(function(){})})
         .catch(function(e){go.disabled=no.disabled=false;nt.textContent="没有保存："+why(e)});
       };
@@ -711,6 +713,17 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
     });
     $("chat").scrollTop=$("chat").scrollHeight;
   }
+  // 助手的回答之后：这一轮碰过文书准备就给“打开文书准备”；D、E 类（官方文书、在留判断）给“找行政书士”
+  function extraCards(r){
+    var row=el("div","row msg-act");
+    if(r.formDraft&&typeof r.formDraft.draftId==="string"&&window.FORMS&&FORMS.on()){var id=r.formDraft.draftId;row.appendChild(actBtn("打开文书准备",function(){closeDrawer();FORMS.open(id).catch(function(e){toast(why(e))})}))}
+    if(r.category==="D"||r.category==="E")row.appendChild(actBtn("找行政书士",function(){closeDrawer();$("pv-cat").value="gyosei";PVNODE=null;location.hash="#providers";loadProv().catch(function(e){toast(why(e))})}));
+    if(row.childNodes.length){$("chat").appendChild(row);$("chat").scrollTop=$("chat").scrollHeight}
+  }
+  function actBtn(t,fn){var b=el("button","ghost",t);b.type="button";b.onclick=fn;return b}
+  // 文书准备的“交给行政书士确认”：转到找人帮忙（行政书士），名单上方列出要附上的内容；附上的内容一变，同意的勾就取消
+  function attachForm(a){FATT=a;PVNODE=null;$("pv-cat").value="gyosei";location.hash="#providers";if(!$("pv-msg").value.trim())$("pv-msg").value="想请你确认我整理的“"+a.ja+"”的资料和助手写的写法，并帮我制作正式文书。";loadProv().catch(function(e){toast(why(e))})}
+  function drawAtt(){var b=$("pv-att"),ul=$("pv-att-list");b.hidden=!FATT;ul.textContent="";if(FATT)FATT.lines.forEach(function(t){ul.appendChild(el("li",null,t))})}
   // 助手走服务器。对话记录存在服务器上，页面只发新的一句（不保存、不带回历史）。
   function serverAsk(q){
     if(busy||!q)return;
@@ -720,7 +733,7 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
     // 助手可能改了概况和进度：本机没有未保存的修改就直接用服务器的；有的话下次保存时服务器回 409，合并后再存
     function after(){return api("GET","/users/"+acct.id).then(function(u){if(!dirty())adopt(u);return loadEvents()}).catch(function(){})}
     flush().then(function(){return api("POST","/users/"+acct.id+"/chat",{message:body})}).then(function(r){
-      setAns(m,(r.category?"【"+r.category+"】":"")+r.text);draftCard(r.draft);pendingCards(r.pending);
+      setAns(m,(r.category?"【"+r.category+"】":"")+r.text);draftCard(r.draft);pendingCards(r.pending);extraCards(r);
       return after();
     },function(e){
       var t;
@@ -740,7 +753,7 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
   // 咨询申请：页面上显示的就是要发出去的全文。选的服务商或文字一变，同意的勾就取消。
   function inqText(){return (PVNODE?"【"+PVNODE.title+"】":"")+$("pv-msg").value.trim()+"\n希望的方式："+$("pv-mode").value+"，"+$("pv-time").value+"\n"+packText()}
   function syncForm(reset){
-    var ids=Object.keys(PICK).sort(),t=inqText(),key=ids.join(",")+"\n"+t;
+    var ids=Object.keys(PICK).sort(),t=inqText(),key=ids.join(",")+"\n"+t+(FATT?"\n"+FATT.draftId+":"+FATT.version:"");drawAtt();
     $("pv-form").hidden=!ids.length;
     $("pv-form-h").textContent="咨询申请："+ids.map(function(k){return PICK[k]}).join("、");
     if(reset||key!==SHOWN)$("pv-ok").checked=false;
@@ -761,10 +774,11 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
         list.appendChild(card)});
       syncForm(); // 概况或资料变了，要发送的全文也跟着变，同意的勾随之取消
     };
-    $("pv-cat").onchange=function(){$("pv-note").textContent="";loadProv().catch(function(e){toast(why(e))})};
+    $("pv-att-drop").onclick=function(){FATT=null;syncForm(true)};
+    $("pv-cat").onchange=function(){$("pv-note").textContent="";if($("pv-cat").value!=="gyosei")FATT=null;loadProv().catch(function(e){toast(why(e))})};
     $("pv-msg").oninput=function(){syncForm();$("pv-note").textContent=""};
     $("pv-mode").onchange=$("pv-time").onchange=function(){syncForm();$("pv-note").textContent=""};
-    quickInquiry=function(id,cat){var lk=LINKS.filter(function(x){return x.nodeId===id&&x.category===cat})[0];PVNODE=lk||null;$("pv-cat").value=cat;location.hash="#providers";$("pv-msg").value="想咨询“"+(lk?lk.title:id)+"”：请告诉我能不能办、费用多少、要多久。";$("pv-note").textContent="";loadProv().catch(function(e){toast(why(e))})};
+    quickInquiry=function(id,cat){FATT=null;var lk=LINKS.filter(function(x){return x.nodeId===id&&x.category===cat})[0];PVNODE=lk||null;$("pv-cat").value=cat;location.hash="#providers";$("pv-msg").value="想咨询“"+(lk?lk.title:id)+"”：请告诉我能不能办、费用多少、要多久。";$("pv-note").textContent="";loadProv().catch(function(e){toast(why(e))})};
     $("pv-send").onclick=function(){
       var ids=Object.keys(PICK),nt=$("pv-note"),bt=$("pv-send");if(!ids.length){nt.textContent="请先选服务商。";return}
       if(!$("pv-msg").value.trim()){nt.textContent="请先写下想咨询的事情。";return}
@@ -772,8 +786,8 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
       if(!$("pv-ok").checked){nt.textContent="请先勾选同意。";return}
       bt.disabled=true;nt.textContent="";
       // 发出去的就是 pv-pack 里显示给用户看的那段文字
-      api("POST","/users/"+acct.id+"/inquiries",{consent:true,category:$("pv-cat").value,providerIds:ids,nodeId:PVNODE&&nodeOf(PVNODE.nodeId)?PVNODE.nodeId:undefined,summary:$("pv-pack").textContent})
-      .then(function(){bt.disabled=false;PICK={};renderPV();syncForm(true);toast("已发出，对方回复后在这里查看");return loadInq().catch(function(){})})
+      api("POST","/users/"+acct.id+"/inquiries",{consent:true,category:$("pv-cat").value,providerIds:ids,nodeId:PVNODE&&nodeOf(PVNODE.nodeId)?PVNODE.nodeId:undefined,summary:$("pv-pack").textContent,formDraftId:FATT?FATT.draftId:undefined,formDraftVersion:FATT?FATT.version:undefined})
+      .then(function(){bt.disabled=false;PICK={};if(FATT&&window.FORMS)FORMS.refresh();FATT=null;renderPV();syncForm(true);toast("已发出，对方回复后在这里查看");return loadInq().catch(function(){})})
       .catch(function(e){bt.disabled=false;$("pv-ok").checked=false;nt.textContent="没有发出去："+why(e)});
     };
     renderInq=function(){
@@ -782,6 +796,8 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
       var NAME={sent:"已发出，等对方查看",viewed:"对方已查看",replied:"对方已回复",closed:"已结束"};
       SINQ.slice().reverse().forEach(function(q){var c=el("div","card");c.style.marginBottom="10px";c.appendChild(el("b",null,q.providerName));c.appendChild(el("small",null,String(q.createdAt).slice(0,10)+"　"+(NAME[q.status]||"")));
         var pre=el("small",null,String(q.summary).split("\n")[0]);c.appendChild(pre);
+        if(q.form)c.appendChild(el("small","inq-form","附上的文书准备："+q.form.ja));
+        if(q.review)c.appendChild(el("small","inq-review","经行政书士【"+q.review.by.name+"】确认（"+String(q.review.confirmedAt).slice(0,10)+"）"));
         (q.replies||[]).forEach(function(r){var d=el("div");d.style.cssText="margin-top:8px;padding:8px 10px;border-left:3px solid var(--accent)";d.appendChild(el("small",null,"回复 "+String(r.createdAt).slice(0,10)));d.appendChild(el("div",null,r.text));c.appendChild(d)});
         box.appendChild(c)});
     };
@@ -812,7 +828,9 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
     // 先读节点资料和对照表，再读路线等（都由服务器算）；全部读完才算接好
     return loadStatic().then(function(){
       var first=resend?refresh():adopt(u);if(resend)send();
-      return Promise.all([first,loadEvents(),loadInq(),loadProv(),loadAcct(),loadChat()]);
+      // 文书准备：服务器打开了才有（GET /api/forms 是 404 时什么都不显示）
+      var fm=window.FORMS?FORMS.init({api:api,uid:function(){return acct.id},why:why,toast:toast,ask:function(t){openDrawer();$("ask-t").value=t;$("ask-t").focus()},attach:attachForm}).then(show):null;
+      return Promise.all([first,loadEvents(),loadInq(),loadProv(),loadAcct(),loadChat(),fm]);
     }).catch(function(e){toast("有些内容没有读出来："+why(e))}).then(function(){renderAll();window.ZAIRYU_API=true});
   }
   function boot(){

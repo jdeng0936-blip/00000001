@@ -33,6 +33,7 @@ async function step(name, fn) {
   const apiReady = (page) => page.waitForFunction(() => window.ZAIRYU_API === true, null, { timeout: 8000 });
   let acct, h, get, plan, provA, provB;
   const provInq = (prov) => json('/api/provider/inquiries', { headers: { authorization: 'Bearer ' + prov.token } });
+  const row2 = (pg, id) => pg.locator('.fm-f', { has: pg.locator('#' + id) });
   const NAME_A = '端到端行政书士事务所甲<img src=x onerror="window.__xss=1">', NAME_B = '端到端行政书士事务所乙';
 
   await step('同意之前不建账号；同意后建账号，新用户是空白资料', async () => {
@@ -355,6 +356,112 @@ async function step(name, fn) {
     await p.screenshot({ path: '/tmp/e2e-inquiry.png', fullPage: true });
     // 七个页面都能打开
     for (const hash of ['#route', '#plans', '#city', '#docs', '#reminders', '#pr-check', '#providers']) { await go(hash); await p.waitForTimeout(120); }
+  });
+
+  // ---- 文书准备（e2e/run.js 用 forms: true 起服务器；判断栏的写法直接写进库里，代替助手） ----
+  let formDid = null;
+  const formsLib = require('../src/forms');
+  await step('文书准备：导航里出现；开始整理一份表格，本人的栏逐栏保存，来自我的情况的栏要确认，敏感栏没有输入框；页面和下载的资料表都写明不是申请书', async () => {
+    await p.reload(); await apiReady(p);
+    await p.waitForSelector('#nav-forms:not([hidden])', { timeout: 5000 });
+    assert.match(await p.innerText('#ask-note'), /官方文书只帮你整理资料和写备选稿/);
+    await go('#forms');
+    await p.waitForSelector('#fm-forms .fm-new', { timeout: 5000 });
+    await p.locator('#fm-forms .fm-new').first().click();
+    await p.waitForSelector('#fm-h', { timeout: 5000 });
+    assert.match(await p.locator('#fm-edit [role=note]').innerText(), /不是可以直接递交的申请书/);
+    assert.equal(await p.locator('#fm-passport_no, #fm-card_no').count(), 0, '敏感栏没有输入框');
+    const row = (id) => p.locator('.fm-f', { has: p.locator('#' + id) });
+    await p.fill('#fm-name', 'WANG XIAOMING'); await row('fm-name').locator('button', { hasText: '保存' }).first().click();
+    await p.waitForFunction(() => /已提供/.test(document.querySelector('#fm-name').parentNode.querySelector('.fm-st').textContent), null, { timeout: 5000 });
+    await row('fm-current_status').locator('.fm-confirm').click();
+    await p.waitForFunction(() => /已提供（来自我的情况）/.test(document.querySelector('#fm-current_status').parentNode.querySelector('.fm-st').textContent), null, { timeout: 5000 });
+    const l = await json(`/api/users/${acct.id}/form-drafts`, { headers: h });
+    assert.equal(l.length, 1); formDid = l[0].id;
+    const v = await json(`/api/users/${acct.id}/form-drafts/${formDid}`, { headers: h });
+    assert.equal(v.values.name.v, 'WANG XIAOMING'); assert.equal(v.values.current_status.status, 'provided');
+    // 无头的 Chromium 不认中文的下载文件名（suggestedFilename 变成 download），文件名从链接的 download 属性上看
+    await p.evaluate(() => { const c = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { window.__dlName = this.download; return c.call(this); }; });
+    const [dl] = await Promise.all([p.waitForEvent('download'), p.locator('#fm-edit button', { hasText: '下载基础资料表' }).click()]);
+    assert.equal(await p.evaluate(() => window.__dlName), '基础资料表-在留期間更新許可申請書.txt');
+    const txt = require('node:fs').readFileSync(await dl.path(), 'utf8');
+    assert.equal(txt.split('\n')[0], formsLib.SHEET_LABEL);
+  });
+
+  const S1 = '私は大阪の会社でソフトウェア開発の仕事を3年間続けています。';
+  await step('文书准备：助手写的两个写法只显示思路、依据的事实和数字，不显示全文；挑一个、写意见、勾事实；另一台设备改过时读回最新内容并提示', async () => {
+    if (!process.env.E2E_DB) throw new Error('要用 npm run e2e 跑（需要 E2E_DB）');
+    const F = formsLib.formOf('zairyu-renewal');
+    const opt = (ja, zh, relies, ap) => ({ approach: ap, strengths: '事实清楚', risks: '没有写收入', points: ['工作连续'], sentences: [{ ja, zh, relies }] });
+    let j = formsLib.applyDraft(F, {}, {}, { field: 'reason', facts: [{ text: '在大阪的公司做软件开发 3 年', from: 'chat' }, { text: '打算继续在同一家公司工作', from: 'chat' }], option: opt(S1, '我在大阪的公司做软件开发已经3年。', [0], '突出工作的连续性') }, new Date().toISOString());
+    j = formsLib.applyDraft(F, { reason: j }, {}, { field: 'reason', option: opt('今後も同じ会社で開発の仕事を続ける予定です。', '今后也打算在同一家公司继续做开发。', [1], '突出今后的计划') }, new Date().toISOString());
+    { const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(process.env.E2E_DB); db.exec('PRAGMA busy_timeout=5000');
+      db.prepare('UPDATE form_drafts SET judgment=?, version=version+1 WHERE id=?').run(JSON.stringify({ reason: j }), formDid); db.close(); }
+    await p.evaluate((id) => FORMS.open(id), formDid);
+    await p.waitForFunction(() => document.querySelectorAll('#fm-edit .fm-o').length === 2, null, { timeout: 5000 });
+    const page = await p.innerText('#fm-edit');
+    assert.ok(!page.includes('ソフトウェア'), '行政书士确认之前不显示稿的全文');
+    assert.match(page, /写法1：突出工作的连续性/); assert.match(page, /用到的数字：3/); assert.match(page, /第1句依据：在大阪的公司做软件开发 3 年/);
+    // 按意见重写：打开助手，输入框里预填好（不自动发送）
+    await p.locator('#fm-edit .fm-o').nth(0).locator('button', { hasText: '按我的意见重写这个写法' }).click();
+    assert.match(await p.inputValue('#ask-t'), /第1个写法（replaceN: 1）/); await p.evaluate(() => { document.getElementById('ask-t').value = ''; }); await p.click('#d-close');
+    await p.check('input[name="fm-p-reason"][value="2"]'); await p.fill('#fm-c-reason', '更喜欢第二个');
+    await p.locator('#fm-edit button', { hasText: '保存选择' }).click();
+    await p.waitForFunction(() => /已保存/.test(document.getElementById('toast').textContent), null, { timeout: 5000 });
+    let v = await json(`/api/users/${acct.id}/form-drafts/${formDid}`, { headers: h });
+    assert.equal(v.judgment.reason.pick, 2); assert.equal(v.judgment.reason.comment, '更喜欢第二个');
+    const facts = p.locator('#fm-edit .fm-j fieldset').nth(1).locator('input[type=checkbox]');
+    await facts.nth(0).check(); await facts.nth(1).check();
+    await p.locator('#fm-edit button', { hasText: '保存勾选' }).click();
+    await p.waitForFunction(() => /已保存/.test(document.getElementById('toast').textContent), null, { timeout: 5000 });
+    // 另一台设备先改了：这台再存时读回最新的内容并提示
+    v = await json(`/api/users/${acct.id}/form-drafts/${formDid}`, { headers: h });
+    assert.deepEqual(v.judgment.reason.facts.map((x) => x.ok), [true, true]);
+    const r = await fetch(base + `/api/users/${acct.id}/form-drafts/${formDid}`, { method: 'PATCH', headers: h, body: JSON.stringify({ version: v.version, values: { phone: { value: '090-0000-0000' } } }) });
+    assert.equal(r.status, 200);
+    await p.fill('#fm-name', 'WANG XM'); await row2(p, 'fm-name').locator('button', { hasText: '保存' }).first().click();
+    await p.waitForFunction(() => /另一台设备改过，已读回最新内容/.test(document.getElementById('toast').textContent), null, { timeout: 5000 });
+    assert.equal(await p.inputValue('#fm-phone'), '090-0000-0000', '读回了另一台设备的修改');
+    assert.equal(await p.inputValue('#fm-name'), 'WANG XIAOMING', '这台的修改没有存上，要再改一次');
+  });
+
+  await step('交给行政书士确认：转到找人帮忙（行政书士），列出附上的内容和报酬说明；同意后发出，对接记录里写着附上的文书准备', async () => {
+    await p.locator('#fm-edit .fm-hand').click();
+    await p.waitForFunction(() => location.hash === '#providers' && document.getElementById('pv-cat').value === 'gyosei', null, { timeout: 5000 });
+    await p.waitForFunction(() => document.querySelectorAll('#pv-list input[type=checkbox]').length >= 2, null, { timeout: 5000 });
+    await p.locator('#pv-list .card', { hasText: NAME_B }).locator('input[type=checkbox]').check();
+    await p.waitForSelector('#pv-att:not([hidden])');
+    assert.match(await p.innerText('#pv-att'), /写的 2 个写法.*你选了第 2 个/); assert.match(await p.innerText('#pv-att'), /平台不按件收费/);
+    await p.check('#pv-ok'); await p.click('#pv-send');
+    await p.waitForFunction(() => /附上的文书准备/.test(document.getElementById('inq-list').innerText), null, { timeout: 5000 });
+    const q = (await provInq(provB)).find((x) => x.form);
+    assert.ok(q, '行政书士收到了附着文书准备的咨询'); assert.equal(q.form.formId, 'zairyu-renewal');
+  });
+
+  await step('服务商工作台：打开附上的文书准备，看得到写法全文，以一个写法为底稿；勾选声明后确认；用户这边显示经哪位行政书士确认', async () => {
+    const ph = { authorization: 'Bearer ' + provB.token, 'content-type': 'application/json' };
+    const iid = (await provInq(provB)).find((x) => x.form).id;
+    const w = await json(`/api/provider/inquiries/${iid}/form`, { headers: ph });
+    const fields = Object.fromEntries(w.snapshot.fields.filter((x) => x.type !== 'sensitive').map((x) => [x.key, { status: 'todo', note: '面谈时确认' }]));
+    const judgment = Object.fromEntries(w.snapshot.judgment.filter((x) => x.key !== 'reason').map((x) => [x.key, { status: 'todo', note: '面谈时问' }]));
+    assert.equal((await fetch(base + `/api/provider/inquiries/${iid}/form/review`, { method: 'PUT', headers: ph, body: JSON.stringify({ fields, judgment }) })).status, 200);
+    const pw = await ctx.newPage(); pw.on('pageerror', (e) => errs.push(e.message));
+    await pw.goto(base + '/provider.html'); await pw.fill('#tok', provB.token); await pw.click('#go');
+    await pw.waitForSelector('#list .fm-open', { timeout: 5000 }); await pw.locator('#list .fm-open').first().click();
+    await pw.waitForSelector('.fm-panel table', { timeout: 5000 });
+    assert.ok((await pw.innerText('.fm-panel')).includes(S1), '行政书士看得到全文');
+    await pw.locator('.fm-panel button', { hasText: '以这个为底稿' }).first().click();
+    await pw.locator('.fm-panel button', { hasText: '保存核对' }).click();
+    await pw.waitForFunction(() => !/还没核对/.test(document.querySelector('.fm-panel').innerText), null, { timeout: 5000 });
+    await pw.locator('.fm-panel label', { hasText: '确认表示你已核对这些资料和文字' }).locator('input').check();
+    await pw.locator('.fm-panel button', { hasText: /^确认$/ }).click();
+    await pw.waitForFunction(() => /已确认/.test(document.querySelector('.fm-panel').innerText), null, { timeout: 5000 });
+    await pw.close();
+    await p.evaluate((id) => FORMS.open(id), formDid);
+    await p.waitForFunction(() => /经行政书士【端到端行政书士事务所乙】确认（\d{4}-\d{2}-\d{2}）/.test(document.getElementById('fm-edit').innerText), null, { timeout: 5000 });
+    assert.ok((await p.innerText('#fm-edit')).includes(S1), '确认之后给用户看确认后的全文');
+    await go('#providers'); await p.reload(); await apiReady(p); await go('#providers');
+    await p.waitForFunction(() => /经行政书士【端到端行政书士事务所乙】确认/.test(document.getElementById('inq-list').innerText), null, { timeout: 5000 });
   });
 
   await step('另一台设备：带同一账号打开，读回同样的进度', async () => {

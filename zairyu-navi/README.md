@@ -39,6 +39,7 @@ npm run loadtest       # 压力测试：自己起一个服务器，并发打主�
 | `REMINDER_HOUR` | 9 | 日本时间几点以后才发（0 到 23）。只管进程里的定时器；`npm run remind` 什么时候跑由 cron 决定 |
 | `TRUST_PROXY` | 关 | 设为 `1` 时，来源地址取 `X-Forwarded-For` 的最后一段（放在一层反向代理后面时开；直接对外时不要开，否则限流能被伪造的头绕过）。开了以后还会：`X-Forwarded-Proto` 的最后一段是 `https` 时带 HSTS；沿用代理给的 `X-Request-Id`；请求日志里写截短的来源地址 |
 | `CHAT_DAILY_MAX` | 5000 | 助手全站每 24 小时最多回答几句（1 到 1000000），到了以后谁问都是 429，并在标准错误里记一行“助手全站限额已用完”（一小时最多一行，运维据此告警）。模型的费用上限按它算：每句最多调 6 次模型。写错了不启动 |
+| `FORMS_ENABLED` | 关 | 设为 `1` 时打开“文书准备”（见下面“文书准备”）。关着时相关接口 404，助手看不到相关工具 |
 | `LOG_REQUESTS` | `1` | 请求日志（标准输出一行一个 JSON：时间、请求编号、方法、路由模板、状态码、耗时；不写地址里的编号和查询参数、请求体、令牌、邮箱），`0` 关。只有 `npm start` 读，`createApp()` 默认不记 |
 | `SHUTDOWN_TIMEOUT_MS` | 25000 | 收到 SIGTERM 后最多等手上的请求多久（1000 到 120000 毫秒），之后强制断开、关库退出 |
 | `BACKUP_DIR`、`BACKUP_KEEP` | `DB_FILE` 所在目录下的 `backups`、7 | `npm run backup` 用：备份放哪里（不能就是库所在的目录）、留几份（1 到 365） |
@@ -67,6 +68,7 @@ npm run loadtest       # 压力测试：自己起一个服务器，并发打主�
 |---|---|
 | `data/nodes.json` | 26 个节点的资料。每条数据带核实标记（1 已对照官网，0 待核实）和来源链接；第 4 项为 1 表示涉及法定期限、罚则或在留资格条件。引擎按上线规则处理后再用（`launchView`，网页显示的是接口返回的处理后的数据：待核实的这类数据不显示数字；待核实超过一半的节点显示“资料整理中”，要点、费用、用时、步骤都不显示，只给概要和官方链接；每个节点带核对日期 `checked`，页面按节点显示，见 `docs/compliance-review.md` 第二节） |
 | `data/options.json` | 选方案的数据：七个主题（来日本走哪条路、怎么取得学历、高度人才积分规划、电话卡套餐、驾照怎么拿、开公司费用、第一年要准备多少钱）里每一项的名称、价格、条件、要点、来源 `src`（[标题, 地址]）、依据的种类 `st`、核对日期 `checkedOn` 和下次复核日期 `nextReviewOn`，以及人民币汇率（`rate`）。积分途径带 `unconfirmed`（一句说明）的，表示能否算分还没确认（在线学位、同等学力）：卡片只写“能否加分待确认”，不显示加分数字、不标“最适合”、不参加“两样一起做”的组合；行政书士确认后去掉这个字段。排序和取舍的规则留在 `src/engine.js`。改了价格或条件要同时改 `checkedOn`；复核过没变化的只改 `checkedOn` 和 `nextReviewOn`。`test/options-data.test.js` 在 `nextReviewOn` 过了时失败（按 `OPTIONS_REVIEW_ON=YYYY-MM-DD` 指定的日期，默认今天），提前看哪些快到期：`OPTIONS_REVIEW_ON=2027-01-01 npm test`。现在电话卡和汇率每月复核（下次 2026-12-25、2026-12-24），驾校、开公司、路线、预算每季度（2027-02-25），学历和积分的途径每半年（2027-05-25） |
+| `data/forms.json` | 文书准备的四份表格：每栏的日文、中文、类型（self、profile、judgment、sensitive）、说明、要问的事实；全部待行政书士核对（`verified: false`），带核对日期和下次复核日期 |
 | `tools/options-snapshot.js` | 选方案输出的快照（`test/fixtures/options-snapshot.json`，499 组条件）。数据搬进 `data/options.json` 时用它保证内容一字不差；以后有意改了方案的内容，运行 `node tools/options-snapshot.js --write` 重新生成并在提交说明里写明 |
 | `src/engine.js` | 规则引擎：路线和期限、提醒、永驻体检、七个选方案主题的排序规则（数据在 `data/options.json`）、高度人才积分、人民币折算，以及网页“闯关”页要的进度数据（`routeView`）。纯逻辑。网页不再内嵌它的副本 |
 | `src/validate.js` | 用户概况、咨询内容的校验和敏感号码过滤，接口和助手共用 |
@@ -76,6 +78,7 @@ npm run loadtest       # 压力测试：自己起一个服务器，并发打主�
 | `src/billing.js` | 服务商展示费：价目表、开账单、付款提醒、过了宽限期不再展示、可替换的收款方式；`npm run billing` 的入口 |
 | `src/notifier.js` | 新咨询通知：合成一封、发之前再核对 |
 | `src/assistant.js` | 助手的提示词、工具和对话循环 |
+| `src/forms.js` | 文书准备的规则：表格的检查、值和稿的校验、快照、给用户看的内容、泄露检查（见“文书准备”） |
 | `src/server.js` | HTTP 接口和静态网页；每个响应带安全相关的头（CSP 等，见 `docs/ops.md`），静态文件带 ETag、放在内存里并按 `Accept-Encoding` 发 gzip（读接口 1KB 以上的 GET 返回也压缩）；请求日志和请求编号；存活和就绪检查；收到 SIGTERM 后的停机收尾 |
 | `web/*.js`、`web/*.css` | 各页面的脚本和样式（`index.js`、`index.css` 等）。内容安全策略不允许内联脚本、内联样式和 `on…=` 属性，所以都放在单独的文件里；HTML 里只用 `<script src>`、`<link rel="stylesheet">`，初始隐藏的元素用 `hidden` 属性，页面内不提交的表单带 `data-nosubmit`（`test/ops.test.js` 检查） |
 | `web/index.html` | 网页端。要连着本服务器才能用（没有离线的演示模式，README 和待办都没有要求不连服务器也能用）：概况和进度存到服务器，路线、提醒、判断、永驻体检、选方案都调接口，不内嵌规则；助手走服务器接口（规则见下面“网页端的行为”） |
@@ -325,7 +328,7 @@ E2E_DB=/tmp/zairyu-e2e.db BASE=http://localhost:18787 ADMIN_TOKEN=test-admin E2E
 - 几个年份（每一组都是 19xx 或 20xx）：`需要 2023 2024 2025 三年的纳税证明`、`2023-2024-2025年度`、`2022 2023 2024 2025`。
 - 电话：`090-1234-5678`、`09012345678`、`+81 90 1234 5678`、`+8190-1234-5678`、`+819012345678`。
 - 金额：`1,200,000日元`、`12000000 日元`、`账户余额 1200000 日元`；分组写的 12 位或 16 位数字后面紧跟金额单位（日元、円、元、万等）的按价格处理：`套餐 2980/3980/4980 日元`、`月收 200000~250000日元`。
-- 邮编、13 位的法人番号、在留卡号（`AB12345678CD`）。
+- 邮编、13 位的法人番号、在留卡号（`AB12345678CD`）。文书准备打开时，文书准备的内容和助手对话另外拦在留卡号（`src/forms.js` 的 `findFormSensitive`）。
 
 已知的局限：这是按形状的拦截，不是识别。
 
@@ -336,6 +339,39 @@ E2E_DB=/tmp/zairyu-e2e.db BASE=http://localhost:18787 ADMIN_TOKEN=test-admin E2E
   - “账号”后面紧跟的电话号码。
 
 规则表在 `test/server-sensitive.test.js`（包括上面“会误拦”的例子），改规则时两处一起改；`test/assistant.test.js` 另有一条检查，保证服务器自己产生的工具结果（路线、方案、服务商名单）不会被这套规则拦下。
+
+## 文书准备（默认关着）
+
+用户要的是“AI 先按我的经过写几个方案，行政书士确认和优化”，而不是“AI 只收集背景、正文全交给行政书士”。这里的做法：助手整理本人事实、给需要说明的栏目写 2 至 3 个备选稿（日文稿附中文译文，每句标明依据了用户说的哪条事实），用户挑一个、写意见，交给自己选的行政书士；行政书士核对、改写、声明后确认，正式文书由行政书士本人制作。平台不制作、不递交成品。
+
+打开：环境变量 `FORMS_ENABLED=1`（或 `createApp({ forms: true })`）。**关着时**（默认）：下面的接口一律 404，助手看不到文书准备的工具、系统提示词是原来的（D 类“不制作、不替用户填写”），发咨询带 `formDraftId` 是 422，页面上不显示“文书准备”。打开之前要等行政书士和律师答完 `docs/handoff/gyoseishoshi.md` 第 7 部（Q34 至 Q36）和 `docs/handoff/lawyer.md` Q20，并按“条款版本”的规则改 `TERMS_VERSION`（见下）。
+
+- 表格：`data/forms.json`，现在四份：在留期间更新（4-1）、住民异动届转入（1-1）、保育所申请（4-10）、永驻的理由书（5-2）。每栏一种 `type`：`self` 本人的事实；`profile` 从“我的情况”预填、用户点确认；`judgment` 需要专业判断的说明文字（带 `ask` 要问的事实、`draftMax` 字数上限）；`sensitive` 不收集（在留卡号、护照号、个人编号、犯罪经历、健康状况、亲属的在留卡号），页面不给输入框，写“由本人或行政书士在纸面上填写”。全部 `verified: false`（栏目按公开样式整理，还没经行政书士逐栏核对），复核日 `nextReviewOn`；`test/forms-data.test.js` 在打开时（或给了 `FORMS_REVIEW_ON=YYYY-MM-DD`）检查复核日没过。规则在 `src/forms.js`。
+- 不在这四份里的官方文书（COE 申请材料、公司的雇佣理由书等）：助手照旧不写正文、不给范文，只给替代办法和行政书士名单。
+- 写稿的规则（`src/forms.js` 的 `applyDraft`，助手调 `save_form_drafts`）：每次调用写一个写法，最多 3 个，少于 2 个不能交给行政书士（“写法还没写完”）；每句至少依据一条事实（事实来自对话 `chat`、已提供的栏 `value:<栏>`、或页面上自己回答的问题 `ask:<题号>`）；句子里的数字必须在依据的事实原文里出现（汉字数字“二〇一九”“十年”“一千万”“令和五年”也换成阿拉伯数字比对，“300万”算成 3000000；单独的“一”、“十分”“万全”“万一”不算数字，“半”不换算）；思路、长处、风险、要点不能照抄稿的句子，也不能是日文句子（假名 15 个以上就拒绝）；日文和中文都不能有获批的承诺（“一定能批”“必ず許可”等），思路、长处、风险、要点不能有保证类用语；健康、犯罪等要配慮的内容（个人信息保护法的要配慮個人情報）在事实、缺的事实、稿、页面的回答和意见里一律 422（“这类信息（健康、犯罪等）这里不记录，请直接告诉你选的行政书士”）。
+- 稿的全文给不给用户看：`FORM_POLICY.draftTextToUser`，现在是 `after_confirm`——行政书士确认之前，页面上只显示每个写法的思路、长处、风险、要点、每句依据的事实和用到的数字，不显示全文；确认之后显示行政书士确认后的文字。聊天里同样：每一轮的回答都和这个用户全部草稿（含等确认的稿）的句子比对（15 字以上），D 类回答里另查 200 字以上的连续日文，命中就把回答换成固定的说明（`DRAFT_HIDDEN_TEXT`），存进对话历史的也是换过的。和工具调用一起来的文字块（会显示在对话记录里）也查：比对范围加上这一轮刚存的和这一轮 `save_form_drafts` 送来的稿，另查 200 字以上的连续日文，命中的文字块不进历史（`hidden` 为 true）。`create_inquiry` 的摘要（显示在页面上）同样查，命中就是工具错误。对话里出现过服务商资料之后的等确认的稿：同一栏的第 2、3 个写法在前面那份等确认的稿之上校验，确认时按先后写，写进去之后才删掉那份等确认的稿（写不进去时还在，提示先确认前面那份）。行政书士标为“待补全”（todo）的判断栏，用户这边只看到状态和备注，不给文字，也不标“确认后的全文”；历史里 `save_form_drafts` 的参数只留编号（全文在 `form_drafts` 表里）。
+- 对话里出现过服务商资料之后（taint），`save_form_values`、`save_form_drafts` 和别的写工具一样等用户确认；稿的全文存在服务器的 `form_pending` 表（24 小时过期），网页只拿到 `{ pendingId }` 和一句说明，`POST /chat/confirm` 对 `save_form_drafts` 只收 `{ pendingId }`（页面伪造不了“助手写的稿”）。
+- 打开时助手对话另拦在留卡号（`AB12345678CD` 的形状，或“在留卡号”“在留カード番号”后面的号码），用户的消息和存着的历史都查；全站的过滤（下面“敏感号码过滤”）仍不拦在留卡号。
+- 交给行政书士：发咨询时带 `formDraftId` 和 `formDraftVersion`，只能发给行政书士（`gyosei`），发的是这一刻的快照（不带用户 id、草稿 id；敏感栏只写“纸面填写”；每条事实标明用户有没有勾“是我说的”）；同一份草稿合计最多交给三家，同一家没结束的不重复发；版本对不上 409“发送之前文书准备又改过，请重新核对”。没写摘要时按草稿生成。报酬由用户和行政书士直接约定，平台不按件收费（页面上写明）。
+- 行政书士确认：工作台逐栏核对（确认、更正、待补全）、判断栏写确认后的文字（可以“以这个写法为底稿”），保存（每家每小时 200 次）；全部核对完、勾选声明（“确认表示你已核对这些资料和文字；正式文书仍由你本人制作。报酬由你和用户直接约定，平台不按件收费。”，body `{ attest: true }`）后确认，记下确认时间、声明时间和当时的名称、登录番号。只有类别是行政书士、登记了登录番号、经入驻申请批准（`apply`）或老服务商（`legacy`）的才能确认（403）；管理员直接入驻的（`direct`）只在 `createApp({ allowDirectConfirm: true })` 时可以（测试和端到端用）。确认后要先撤销才能再改。用户那边显示“经行政书士【名称】确认（日期）”；确认之后用户又改过的栏标出来，这几栏的确认不算数。
+- 留痕：`form.draft.create`（不写表格名，“保育”这类名字本身就透露有孩子）、`form.values.save`、`form.drafts.save`、`form.pick.save`（只记 `{ via, n }`）、`form.draft.delete`、`form.review.save/confirm/unconfirm`（只记咨询编号）；删除账号时草稿、等确认的稿、核对记录一并删掉，留痕的详情清空。删除一份草稿算“收回”，同意的还是旧版条款也能删。
+- 限流：新建草稿每个账号 1 小时 10 份、24 小时 30 份；页面上的修改（含确认助手的稿）1 小时 120 次、24 小时 600 次；每个账号最多 20 份草稿。
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/forms`、`GET /api/forms/:formId` | 表格列表（不用登录）、一份表格的全部栏目（另带 `paperText`、`judgmentText`、`sheetLabel`） |
+| `GET /api/users/:id/form-drafts`、`POST …`（`{ formId }`，201） | 我的草稿列表（不带内容）；新建（profile 栏按“我的情况”预填，待确认） |
+| `GET /api/users/:id/form-drafts/:did` | 给用户看的内容：每栏的值、来源、状态，判断栏的事实、缺的事实、写法（按 `FORM_POLICY` 带不带全文）、选择和意见、一致性提醒 `checks`、各家行政书士的核对和确认、基础资料表 `sheet`（纯文本，第一行写明不是申请书） |
+| `PATCH /api/users/:id/form-drafts/:did` | `{ version, values?, picks?, asks?, factsOk? }`：values 每栏 `{ value }`、`{ blank: true, reason }`、`{ confirm: true }`（确认预填的）或 `null`；picks `{ 栏: { pick, comment } }`；asks `{ 栏: [回答] }`；factsOk `{ 栏: [事实下标] }`。`version` 必填，过时就 409 `{ error, current }` |
+| `DELETE /api/users/:id/form-drafts/:did` | 删除（已经发给行政书士的快照不受影响） |
+| `POST /api/users/:id/inquiries` 带 `formDraftId`、`formDraftVersion` | 见上“交给行政书士” |
+| `GET /api/provider/inquiries/:id/form` | 工作台：快照、核对、还缺的栏 `missing`、不能确认的原因 `confirmBlocked`、声明文字 |
+| `PUT /api/provider/inquiries/:id/form/review` | 保存核对 `{ fields?, judgment?, note? }`，按栏合并 |
+| `POST /api/provider/inquiries/:id/form/confirm`、`DELETE …` | 确认（`{ attest: true }`）、撤销确认 |
+
+助手的工具（只在打开时给模型）：`list_forms`、`get_form`（带 `ask` 和每种栏的处理办法）、`get_form_draft`（只给状态和来源，不带值，不带服务商写的文字）、`check_form_draft`（只读的一致性提醒）、`save_form_values`（只记 self、profile 栏）、`save_form_drafts`（一次一个写法）；`create_inquiry` 多一个 `formDraftId`。系统提示词换成 `engine.js` 的 `SYS_FORMS`（D 类和第 9 条换成文书准备的流程，其余一字不改），另加第 20 条（没有提交工具，不说已经提交或确认，确认之前不贴全文）。eval 两种模式各跑一遍（`FORMS_ENABLED=1 npm run eval`），结果里的 `forms` 和 `promptHash` 区分。
+
+条款：`web/privacy.html`、`web/terms.html`、`web/provider-terms.html` 里加了文书准备的条文（草案，带【 】的地方等律师）。版本号这次没改：功能默认关着、还没有真实用户，和 2026-11-27 那次的先例一样。**在已经有用户的部署上打开 `FORMS_ENABLED` 之前，要把 `TERMS_VERSION` 和 `PROVIDER_TERMS_VERSION` 改成打开的日期**，`TERMS_CHANGES` 写：“新增“文书准备”（可选）：你可以把自己的情况整理成表格的基础资料，让助手按你说的事实写几个备选稿，再自己选择交给行政书士确认。这些资料保存在服务器上，只有你选的行政书士能看到你发出的那一份；在留卡号、护照号、健康和犯罪经历等不收集。正式文书由行政书士制作，平台不按件收费。”
 
 ## 还没做的
 

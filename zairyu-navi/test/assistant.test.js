@@ -408,3 +408,48 @@ test('工具：get_plan 带上提醒页的日期（在留更新的准备节点�
   assert.deepEqual(p.reminders.find((x) => x.text === '在留期满日'), { date: '2027年11月20日', text: '在留期满日', deadline: true });
   assert.ok(!p.reminders.some((x) => /示例|订阅/.test(x.text)));
 });
+
+// ---- 文书准备（FORMS_ENABLED） ----
+test('文书准备打开时：工具多六个，提示词换成 SYS_FORMS 并带第 20 条，只提到真有的工具；关着时一切照旧', () => {
+  const a = require('../src/assistant');
+  const e = createEngine({ now: '2026-12-07' });
+  assert.deepEqual(a.toolDefsFor(false), TOOL_DEFS);
+  assert.deepEqual(a.toolDefsFor(true).map((t) => t.name).filter((n) => !TOOL_DEFS.some((t) => t.name === n)).sort(), ['check_form_draft', 'get_form', 'get_form_draft', 'list_forms', 'save_form_drafts', 'save_form_values']);
+  assert.ok(a.toolDefsFor(true).find((t) => t.name === 'create_inquiry').input_schema.properties.formDraftId);
+  const on = systemPrompt(e, '2026-12-07', { forms: true }), off = systemPrompt(e, '2026-12-07');
+  assert.equal(off, systemPrompt(e, '2026-12-07', { forms: false }));
+  assert.match(on, /D 官方文书（申请书/); assert.doesNotMatch(on, /D 官方文书制作/);
+  assert.match(on, /20\. 文书准备里你没有提交工具/); assert.doesNotMatch(off, /20\. 文书准备/);
+  assert.match(on, /add_event、save_form_values、save_form_drafts 不会直接生效/);
+  const names = new Set(a.toolDefsFor(true).map((t) => t.name));
+  for (const n of on.match(/\b[a-z]+_[a-z_]+\b/g) || []) assert.ok(names.has(n), '提示词提到了没有的工具：' + n);
+  // SYS 原文不动（eval 的旧结果按 promptHash 区分）
+  assert.equal(e.SYS.includes('D 官方文书制作'), true);
+});
+
+test('文书准备关着：模型调了文书准备的工具也是未知工具；历史里有这些工具的调用算不合规则', async () => {
+  const ctx = ctxOf();
+  assert.throws(() => execTool('list_forms', {}, ctx), /未知工具/);
+  assert.throws(() => execTool('create_inquiry', { category: 'gyosei', providerIds: ['x'], formDraftId: 'd' }, ctx), /未知工具/);
+  const h = [{ role: 'user', content: '帮我' }, { role: 'assistant', content: [{ type: 'tool_use', id: 't', name: 'list_forms', input: {} }] }, { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: '{}' }] }, { role: 'assistant', content: [{ type: 'text', text: '好' }] }];
+  assert.throws(() => validateHistory(h, { forms: false }), /history 无效/);
+  assert.doesNotThrow(() => validateHistory(h));
+});
+
+test('文书准备的工具：get_form 带 ask 和 handling；save_form_values 只记 self/profile；get_form_draft 不带值', () => {
+  const ctx = Object.assign(ctxOf(), { forms: true });
+  const lf = execTool('list_forms', {}, ctx);
+  assert.equal(lf.forms.length, 4); assert.match(lf.note, /不写正文也不写范文/);
+  const g = execTool('get_form', { formId: 'zairyu-renewal' }, ctx);
+  assert.ok(g.fields.find((x) => x.key === 'reason').ask.length >= 3); assert.equal(g.draftId, null); assert.ok(g.handling.sensitive);
+  assert.throws(() => execTool('get_form', { formId: 'coe' }, ctx), /没有这份表格/);
+  const s = execTool('save_form_values', { formId: 'zairyu-renewal', values: [{ key: 'name', value: 'WANG XIAOMING' }, { key: 'phone', blank: true, reason: '用户还没决定' }] }, ctx);
+  assert.deepEqual(s.saved, ['name']); assert.deepEqual(s.blank, ['phone']); assert.ok(s.remaining.includes('birth_date')); assert.ok(s.judgmentPending.includes('reason'));
+  assert.throws(() => execTool('save_form_values', { formId: 'zairyu-renewal', values: [{ key: 'passport_no', value: 'TK1234567' }] }, ctx), /纸面/);
+  assert.throws(() => execTool('save_form_values', { formId: 'zairyu-renewal', values: [{ key: 'reason', value: '工作' }] }, ctx), /专业判断/);
+  const gd = execTool('get_form_draft', { formId: 'zairyu-renewal' }, ctx);
+  assert.equal(gd.draftId, s.draftId); assert.ok(!JSON.stringify(gd).includes('WANG'), '不带值');
+  assert.ok(Array.isArray(execTool('check_form_draft', { formId: 'zairyu-renewal' }, ctx).checks));
+  // 发给行政书士：类别只能是 gyosei
+  assert.throws(() => execTool('create_inquiry', { category: 'zeirishi', providerIds: ['x'], formDraftId: s.draftId }, ctx), /gyosei/);
+});

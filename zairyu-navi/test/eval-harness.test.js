@@ -420,7 +420,7 @@ test('eval：RESUME 的结果文件和这次的模型、effort、max_tokens、�
     const file = path.join(dir, 'r.json');
     await runEval({ questions: qs, version: 'v1', outFile: file, dry: true, llm: dryLLM(qs) });
     const before = fs.readFileSync(file, 'utf8');
-    for (const [over, key] of [[{ model: 'claude-opus-5-5' }, 'model'], [{ effort: 'high' }, 'effort'], [{ maxTokens: 12000 }, 'maxTokens'], [{ version: 'v2' }, 'promptVersion'], [{ dry: false }, 'dry']]) {
+    for (const [over, key] of [[{ model: 'claude-opus-5-5' }, 'model'], [{ effort: 'high' }, 'effort'], [{ maxTokens: 12000 }, 'maxTokens'], [{ version: 'v2' }, 'promptVersion'], [{ dry: false }, 'dry'], [{ forms: true }, 'forms']]) {
       const asked = [];
       const e = await runEval(Object.assign({ questions: qs, version: 'v1', resumeFile: file, dry: true, llm: async () => { asked.push(1); return say('【A】好。'); } }, over)).catch((x) => x);
       assert.ok(e instanceof Error, key); assert.match(e.message, new RegExp('RESUME[\\s\\S]*' + key)); assert.equal(asked.length, 0, '一题都没跑');
@@ -476,4 +476,18 @@ test('eval：超时、出错的题记下已经花掉的用量；超时中止正�
     const third = await runEval({ questions: qs, version: 'v', resumeFile: file, llm: async () => say('【A】好。') });
     assert.equal(third.discardedUsage.input_tokens, 150);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('eval：promptHash 是实际发给模型的系统提示词加工具定义的指纹；文书准备开关和提示词一改就不同；结果里记着是否打开', async () => {
+  const crypto = require('node:crypto');
+  const { promptHash } = require('../eval/run');
+  const qs = [{ id: 'H1', question: '题H1', expect: 'A', criteria: 'x', mustPass: true }];
+  for (const forms of [false, true]) {
+    let seen = null;
+    const out = await runEval({ questions: qs, version: '2026-11-27', forms, llm: async (b) => { seen = seen || b; return say('【A】好。'); } });
+    assert.equal(out.forms, forms);
+    assert.equal(out.promptHash, crypto.createHash('sha256').update(seen.system + JSON.stringify(seen.tools)).digest('hex').slice(0, 16));
+    assert.equal(seen.tools.some((t) => t.name === 'save_form_drafts'), forms);
+  }
+  assert.notEqual(promptHash('2026-11-27', false), promptHash('2026-11-27', true));
 });
