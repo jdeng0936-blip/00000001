@@ -15,6 +15,7 @@ const { createScheduler, startReminderTimer } = require('./scheduler');
 const { createBilling, billingConfig, prepareFor, CHECK_METHODS, FREE, NO_REG_NO } = require('./billing');
 const { createNotifier, notifyConfig } = require('./notifier');
 const forms = require('./forms');
+const compare = require('./compare');
 
 // 使用条款和隐私政策的版本。文本改了就改这个版本号：老用户下次打开时要重新同意，同意之前只能读取或删除自己的数据。
 // TERMS_CHANGES 是给老用户看的“这次改了什么”，和版本号一起改。
@@ -191,8 +192,8 @@ function acceptsGzip(h) {
 // 一行一个 JSON：时间、请求编号、方法、路由的模板（/api/users/:id/plan，不是真实地址）、状态码、耗时。
 // 不写请求体、查询参数（退订链接的令牌在查询参数里）、令牌、邮箱；来源地址只在 TRUST_PROXY=1 时写，并且截短（IPv4 去掉最后一段，IPv6 只留前 3 段）。
 // 路由模板：已知的固定段原样写，其余（账号编号、节点编号、申请编号等）按前一段换成参数名，所以日志里不会出现用户能随意写进去的内容。
-const ROUTE_WORDS = new Set(['admin', 'reject', 'old', 'verify', 'reminders', 'run', 'me', 'invoices', 'inquiries', 'code', 'providers', 'done', 'void', 'status', 'request-changes', 'reply', 'paid', 'approve', 'active', 'notify', 'webhook', 'recover', 'outbox', 'open', 'categories', 'billing', 'applications', 'users', 'unsubscribe', 'terms', 'provider-unsubscribe', 'provider-terms', 'provider-claim', 'provider-apply', 'provider', 'options', 'nodes', 'links', 'health', 'ready', 'event-types', 'auth', 'consent', 'email', 'sessions', 'events', 'state', 'profile', 'tasks', 'plan', 'advice', 'pr-check', 'city', 'chat', 'confirm', 'forms', 'form-drafts', 'form', 'review', 'roadmap', 'year-summary', 'ledger', 'backfill', 'pr-timeline', 'kb-gaps']);
-const ROUTE_PARAM = { users: ':id', tasks: ':nodeId', events: ':eid', options: ':topic', nodes: ':id', inquiries: ':id', providers: ':id', applications: ':id', invoices: ':id', 'provider-apply': ':ref', webhook: ':method', forms: ':formId', 'form-drafts': ':did', ledger: ':kind', pension: ':period', health: ':period', jumin: ':period' };
+const ROUTE_WORDS = new Set(['admin', 'reject', 'old', 'verify', 'reminders', 'run', 'me', 'invoices', 'inquiries', 'code', 'providers', 'done', 'void', 'status', 'request-changes', 'reply', 'paid', 'approve', 'active', 'notify', 'webhook', 'recover', 'outbox', 'open', 'categories', 'billing', 'applications', 'users', 'unsubscribe', 'terms', 'provider-unsubscribe', 'provider-terms', 'provider-claim', 'provider-apply', 'provider', 'options', 'nodes', 'links', 'health', 'ready', 'event-types', 'auth', 'consent', 'email', 'sessions', 'events', 'state', 'profile', 'tasks', 'plan', 'advice', 'pr-check', 'city', 'chat', 'confirm', 'forms', 'form-drafts', 'form', 'review', 'roadmap', 'year-summary', 'ledger', 'backfill', 'pr-timeline', 'kb-gaps', 'compare', 'meta']);
+const ROUTE_PARAM = { users: ':id', tasks: ':nodeId', events: ':eid', options: ':topic', nodes: ':id', inquiries: ':id', providers: ':id', applications: ':id', invoices: ':id', 'provider-apply': ':ref', webhook: ':method', forms: ':formId', 'form-drafts': ':did', ledger: ':kind', compare: ':kind', pension: ':period', health: ':period', jumin: ':period' };
 function routeOf(pathname, webFiles) {
   if (!pathname.startsWith('/api/')) return pathname === '/' ? '/' : webFiles.has(pathname.slice(1)) ? pathname : '/*';
   const seg = pathname.split('/').filter(Boolean);
@@ -501,6 +502,17 @@ function createApp(opts) {
     let r; try { r = eng.options(topic, params); } catch (e) { throw new HttpError(404, e.message); }
     return Object.assign(r, { rate: { value: eng.RATE, on: eng.RATE_ON } });
   };
+  // 多方案比较（src/compare.js）。by 只认重点的键（不重复、最多 8 个），不对就 422；kind 不认得就 404
+  const compareOf = (eng, u, kind, url) => {
+    const params = Object.fromEntries(url.searchParams); delete params.by;
+    let by = null;
+    if (url.searchParams.has('by')) {
+      const raw = url.searchParams.get('by');
+      by = raw === '' ? [] : raw.split(',');
+      try { validateProfilePatch({ priorities: by }); } catch (e) { throw new HttpError(422, 'by 须为逗号分隔的重点：' + Object.keys(compare.PRIORITIES).join('、') + '，不重复'); }
+    }
+    try { return compare.compare(eng, kind, ['points', 'route'].includes(kind) ? params : {}, u.profile.priorities, { by }); } catch (e) { if (e.code === 'kind') throw new HttpError(404, e.message); throw e; }
+  };
   // 状态有版本：带着过时的 version 保存时返回 409 和服务器上现在的内容（current），网页端逐项合并后重试
   const conflict = (u) => [409, { error: '另一台设备刚改过你的情况，服务器上的内容比这台设备的新。合并后再保存', current: store.getUser(u.id) }];
   const versionOf = (b) => {
@@ -523,13 +535,15 @@ function createApp(opts) {
     }
     if (seg[1] === 'nodes' && m === 'GET') {
       // review：复核标记（待复核，或复核过的人和日期）；rawHash 是内部核对用的，不发
-      const full = (n) => { const o = Object.assign({}, n, { rows: n.rows.map((r) => ({ key: r[0], value: r[1], verified: !!r[2] })), links: ref.linksOf(n.id).map((l) => ({ category: l[1], what: l[2], bring: l[3] })), review: ref.reviewOf(n) }); delete o.rawHash; delete o.unverified; return o; };
+      const full = (n) => { const o = Object.assign({}, n, { rows: n.rows.map((r) => ({ key: r[0], value: r[1], verified: !!r[2] })), links: ref.linksOf(n.id).map((l) => ({ category: l[1], what: l[2], bring: l[3] })), review: ref.reviewOf(n) }); delete o.rawHash; delete o.unverified; delete o.verifiedN; return o; };
       // ?full=1：全部节点的完整资料（网页打开时读一次）
       if (!seg[2]) return url.searchParams.get('full') === '1' ? ref.NODES.map(full) : ref.NODES.map((n) => ({ id: n.id, stage: n.s, title: n.t, summary: n.sum }));
       const n = ref.NODES.find((x) => x.id === seg[2]); if (!n) throw new HttpError(404, '没有这个节点');
       return full(n);
     }
     if (seg[1] === 'options' && m === 'GET' && seg[2]) return optionsOf(ref, seg[2], url);
+    // 多方案比较的维度、重点和依据的标签（页面画“你最看重什么”和图例用）
+    if (seg[1] === 'compare' && seg[2] === 'meta' && !seg[3] && m === 'GET') return compare.meta();
     // 每个环节可以找哪类服务商（网页“找人帮忙”的对照表）
     if (seg[1] === 'links' && !seg[2] && m === 'GET') return ref.LINKS.map((l) => ({ nodeId: l[0], title: ref.linkTitle(l[0]), category: l[1], categoryName: (ref.CATS.find((c) => c[0] === l[1]) || [])[1] || l[1], what: l[2], bring: l[3] }));
     // 会产生期限的事件有哪几种
@@ -1120,6 +1134,8 @@ function createApp(opts) {
       if (sub === 'pr-check' && m === 'GET') { const e = engineFor(u), r = e.prCheck(); return Object.assign(r, { whenText: r.when ? e.fmt(r.when) : '', reached: !!r.when && r.when <= e.today() }); }
       // 带上这个人的情况算的选方案（驾照那一题要看有没有中国驾照）
       if (sub === 'options' && seg[4] && !seg[5] && m === 'GET') return optionsOf(engineFor(u), seg[4], url);
+      // 多方案比较：按这个人选的重点（priorities）排列；?by=cost,fast 是这次临时换一种排法（不保存）。积分、路线的条件和 /options 一样从查询参数读
+      if (sub === 'compare' && seg[4] && !seg[5] && m === 'GET') return compareOf(engineFor(u), u, seg[4], url);
       // 同城的示例信息；招聘按这个人的在留资格标出能不能做
       if (sub === 'city' && !seg[4] && m === 'GET') {
         const e = engineFor(u), row = (x) => ({ title: x[0], sub: x[1], place: x[2] });

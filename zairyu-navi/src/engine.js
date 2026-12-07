@@ -47,7 +47,7 @@ function launchView(n){
   // 2. 待核实超过一半的节点标 pending，显示“资料整理中”，要点、费用、用时、步骤都不显示，只给官方链接（src）；概要（sum）照常显示，所以概要里不写待核实行的内容（test/engine.test.js 查）。
   var v=JSON.parse(JSON.stringify(n)),un=v.rows.filter(function(r){return !r[2]}).length;
   // 行政书士等复核的范围按 data/nodes.json 里原始的要点行算哈希（下面会改写、清空行，不能用改写后的）；要点一改，哈希就对不上，复核标记自动失效（见 reviewOf）
-  v.rawHash=rowsHash(n.rows);v.unverified=un;
+  v.rawHash=rowsHash(n.rows);v.unverified=un;v.verifiedN=n.rows.length-un;
   v.rows=v.rows.map(function(r){return !r[2]&&r[3]&&/[0-9０-９]/.test(r[1])?[r[0],"待核实：涉及法定期限、罚则或在留资格条件，核实前不显示具体数字，请看官方链接",0,1]:r});
   if(un*2>v.rows.length){v.pending=1;v.rows=[];v.cost="资料整理中";v.time="资料整理中";v.steps=["资料整理中：步骤还没对照官方页面核实，请看官方链接"]}
   return v;
@@ -374,7 +374,7 @@ function planNote(){return pick(OPT.topics[PL.topic].note,PL.topic==="company"&&
 function routeOptions(){
   var deg=PL.deg==="yes",offer=PL.offer==="yes",sp=PL.spouse==="yes",jsp=PL.jsp==="yes",fee=OPT.topics.route.fee;
   // ok：传了就带 off（满足条件时为空字符串）；prNote 是“到永驻要多少年”，放在要点的第一条
-  function r(id,score,ok){var it=optItem("route",id),x=card(it,null,{score:score,id:id});x.price=x.price.replace("{fee}",fee);if(it.prNote)x.pts=[it.prNote].concat(x.pts);if(ok!==undefined)x.off=ok?"":it.offText;return x}
+  function r(id,score,ok){var it=optItem("route",id),x=card(it,null,{score:score});x.price=x.price.replace("{fee}",fee);if(it.prNote)x.pts=[it.prNote].concat(x.pts);if(ok!==undefined)x.off=ok?"":it.offText;return x}
   var o=[
    r("work",deg&&offer?0:6,deg&&offer),
    r("hsp",deg&&offer?1:7,deg&&offer),
@@ -426,17 +426,16 @@ function hspPoints(s){
 function pointsOptions(){
   var cur=hspPoints(PL),o=[],cand=[],T=OPT.topics.points,it=function(id){return optItem("points",id)},now=it("current");
   var lvl=hspLevel;
-  o.push({id:"current",name:"你现在的分数",price:cur.total+" 分",sub:lvl(cur.total),pts:Object.keys(cur.b).map(function(k){return k+"："+cur.b[k]+" 分"}).concat(+PL.pInc<300?["专门技术类要求年收300万日元以上，你现在不满足"]:[]),src:now.src,st:now.st,score:-9,checkedOn:now.checkedOn});
+  o.push({name:"你现在的分数",price:cur.total+" 分",sub:lvl(cur.total),pts:Object.keys(cur.b).map(function(k){return k+"："+cur.b[k]+" 分"}).concat(+PL.pInc<300?["专门技术类要求年收300万日元以上，你现在不满足"]:[]),src:now.src,st:now.st,score:-9,checkedOn:now.checkedOn});
   // x：data/options.json 里的一种做法（名称、要改的条件 chg、花费、时间、说明、排序 rank）；over 换掉名称和条件（年收那一条按差多少填）
   function tryIt(x,over,link,off){var name=over?over.name:x.name,chg=over?over.chg:x.chg,notes=x.notes==="{certNote}"?T.certNote:x.notes,rank=x.rank;
     if(x.kind==="route"&&x.lang==="ja"&&chg.pEdu==="25")notes=notes.concat([T.subsidyNote]);
     var s={};Object.keys(PL).forEach(function(k){s[k]=PL[k]});Object.keys(chg).forEach(function(k){s[k]=k==="pEdu"?String(Math.max(+PL.pEdu,+chg[k])):chg[k]});var n=hspPoints(s).total;if(n<=cur.total)return;
     // 能否算分还没确认的途径（在线学位、同等学力）：不显示加分数字，也不参加“两样一起做”的组合（docs/compliance-review.md 第三节）
-    var raw={id:x.id,cost:x.cost,time:x.time,lang:x.lang||""};
-    if(x.unconfirmed){o.push({id:x.id,cost:x.cost,time:x.time,lang:x.lang||"",name:name,price:"能否加分待确认",sub:"确认之前不显示加分数字",pts:["花费："+x.cost,"时间："+x.time].concat(notes,[x.unconfirmed]),src:x.src,st:"学校和媒体公开信息；算分口径待行政书士确认",score:rank+(off?20:10),off:off||"",unconfirmed:true,link:link,checkedOn:x.checkedOn});return}
-    if(off){o.push({id:raw.id,cost:raw.cost,time:raw.time,lang:raw.lang,name:name,price:"加 "+(n-cur.total)+" 分，合计 "+n+" 分",sub:lvl(n),pts:["花费："+x.cost,"时间："+x.time].concat(notes),src:x.src,st:"入管厅积分表推算＋学校和媒体公开信息",score:rank+20,off:off,checkedOn:x.checkedOn});return}
+    if(x.unconfirmed){o.push({name:name,price:"能否加分待确认",sub:"确认之前不显示加分数字",pts:["花费："+x.cost,"时间："+x.time].concat(notes,[x.unconfirmed]),src:x.src,st:"学校和媒体公开信息；算分口径待行政书士确认",score:rank+(off?20:10),off:off||"",unconfirmed:true,link:link,checkedOn:x.checkedOn});return}
+    if(off){o.push({name:name,price:"加 "+(n-cur.total)+" 分，合计 "+n+" 分",sub:lvl(n),pts:["花费："+x.cost,"时间："+x.time].concat(notes),src:x.src,st:"入管厅积分表推算＋学校和媒体公开信息",score:rank+20,off:off,checkedOn:x.checkedOn});return}
     cand.push({name:name,chg:chg,rank:rank,n:n});
-    o.push({id:raw.id,cost:raw.cost,time:raw.time,lang:raw.lang,name:name,price:"加 "+(n-cur.total)+" 分，合计 "+n+" 分",sub:lvl(n),pts:["花费："+x.cost,"时间："+x.time].concat(notes),src:x.src,st:"入管厅积分表推算",score:rank,link:link,checkedOn:x.checkedOn})}
+    o.push({name:name,price:"加 "+(n-cur.total)+" 分，合计 "+n+" 分",sub:lvl(n),pts:["花费："+x.cost,"时间："+x.time].concat(notes),src:x.src,st:"入管厅积分表推算",score:rank,link:link,checkedOn:x.checkedOn})}
   if(PL.pJp==="none")tryIt(it("jlpt-n2"));
   if(PL.pCert==="0")tryIt(it("cert-1"),null,0,"");
   if(PL.pCert!=="2")tryIt(it("cert-2"),null,0,"");

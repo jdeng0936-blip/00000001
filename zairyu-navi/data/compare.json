@@ -1,0 +1,70 @@
+{
+  "_说明": "多方案比较（src/compare.js）用的对照表：每种比较（kind）在每个维度（dim）引用哪一个节点的哪一行（row 或 rows，节点编号和 data/nodes.json 的行名）。这里只放对照关系；正文只能是标签和 app 文字（本应用的做法、要自己确认的事项），不写条件、数字和结论。option 为 * 表示这一种比较里的每个选项都用这一行。changes 是“规则变动”要引用的行（资料里已公布的改定），只用于“资料可靠程度”一格。test/compare.test.js 查：引用的节点和行都存在、app 文字里没有法律结论、nextReviewOn 没过。",
+  "checkedOn": "2026-12-07",
+  "nextReviewOn": "2027-06-07",
+  "kinds": {
+    "pr-paths": {
+      "title": "到永住的几条路，并排比较",
+      "lead": "把到永住的几条路按同样的几个方面并排列出来：资料写的条件、你记录的情况、费用和要注意的事。只列资料，不判断哪条你能走通。",
+      "dims": ["time", "costOnce", "effort", "reliability", "language", "family", "stability", "flex", "taxSocial", "life", "china", "pro"],
+      "nodes": { "general": ["5-1", "5-2"], "hsp": ["4-3", "5-1", "5-2"], "spouse": ["5-1", "5-2"] },
+      "changes": [["5-1", "适用时期"]],
+      "cells": [
+        { "option": "*", "dim": "costOnce", "row": ["5-2", "手续费"] },
+        { "option": "*", "dim": "effort", "rows": [["5-2", "住民税"], ["5-2", "年金和医保"]] },
+        { "option": "*", "dim": "language", "row": ["5-1", "日语能力"] },
+        { "option": "hsp", "dim": "family", "row": ["4-3", "带父母来日"] },
+        { "option": "*", "dim": "stability", "row": ["5-3", "新增取消事由"] },
+        { "option": "*", "dim": "taxSocial", "rows": [["5-2", "住民税"], ["5-2", "年金和医保"]] },
+        { "option": "*", "dim": "life", "node": "6-6" },
+        { "option": "*", "dim": "china", "node": "5-5" }
+      ]
+    },
+    "goals": {
+      "title": "回国、长期工作、永住、入籍，并排比较",
+      "lead": "四个长期打算按同样的几个方面并排列出资料写的内容。一行里只要有一个打算的资料还在整理，这一行就都只给概要和官方链接，不让一边详一边略。",
+      "dims": ["time", "costOnce", "effort", "reliability", "language", "family", "stability", "flex", "taxSocial", "life", "china", "pro"],
+      "options": [["return", "4-9"], ["work", "4-1"], ["pr", "5-1"], ["nat", "5-5"]],
+      "nodes": { "return": ["4-9", "6-7"], "work": ["4-1", "4-2", "4-4", "4-5", "6-1"], "pr": ["5-1", "5-2", "5-3", "5-4", "4-3"], "nat": ["5-5"] },
+      "changes": [["5-1", "适用时期"]],
+      "cells": [
+        { "option": "pr", "dim": "time", "row": ["5-1", "在留年数"] },
+        { "option": "nat", "dim": "time", "node": "5-5" },
+        { "option": "pr", "dim": "costOnce", "row": ["5-2", "手续费"] },
+        { "option": "work", "dim": "costOnce", "row": ["4-1", "手续费（窗口）"] },
+        { "option": "nat", "dim": "costOnce", "node": "5-5" },
+        { "option": "return", "dim": "taxSocial", "row": ["4-9", "住民税"] },
+        { "option": "work", "dim": "taxSocial", "row": ["4-4", "缴纳方式"] },
+        { "option": "pr", "dim": "taxSocial", "rows": [["5-2", "住民税"], ["5-2", "年金和医保"]] },
+        { "option": "nat", "dim": "taxSocial", "node": "5-5" },
+        { "option": "pr", "dim": "stability", "row": ["5-3", "新增取消事由"] },
+        { "option": "nat", "dim": "stability", "node": "5-5" },
+        { "option": "*", "dim": "family", "node": "6-5" },
+        { "option": "*", "dim": "life", "node": "6-6" }
+      ],
+      "selfCheck": {
+        "app": true,
+        "lead": "要自己确认的事项",
+        "items": ["中国护照的有效期和换发", "国内户口和社保", "国内的房产、存款怎么管理", "父母来日本探亲用什么签证", "子女的国籍和户口", "往国内或从国内汇款的额度和手续", "入籍后回中国的签证", "国内社保和医保断缴怎么办"],
+        "tail": "以上以中国驻日本使领馆、国内户籍所在地和相关机构的说明为准",
+        "node": "5-5"
+      }
+    },
+    "points": {
+      "title": "高度人才积分的几种做法，并排比较",
+      "lead": "把能加分的几种做法按同样的几个方面并排列出来。分数是按你填的条件和入管厅积分表推算的自测，积分以入管审查为准。",
+      "dims": ["uses", "costOnce", "time", "effort", "language", "reliability", "pro"],
+      "nodes": { "*": ["4-3"] },
+      "changes": [],
+      "cells": []
+    },
+    "route": {
+      "title": "来日本或换在留资格的几条路，并排比较",
+      "lead": "把几种在留资格按同样的几个方面并排列出来：费用、审查要多久、到永住的年数（资料）和资料出处。能不能换、什么时候换属于个别判断。",
+      "dims": ["costOnce", "time", "stability", "reliability", "pro"],
+      "nodes": { "*": ["0-2", "5-1"] },
+      "changes": [],
+      "cells": []
+    }
+  }
+}
