@@ -272,3 +272,4 @@ a.rem-src{display:flex;font-size:12px}
 }
 .cmp-foot a,.cmp-row a{display:inline-flex;align-items:center;min-height:24px}
 #pl-list>p,#pl-list>.panel{grid-column:1/-1}
+@media (max-width:640px){.cmp-foot a,.cmp-row a{min-height:44px}.cmp-by button{min-width:44px}}

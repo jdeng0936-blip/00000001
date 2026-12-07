@@ -57,3 +57,16 @@ test('文书准备的页面：导航默认藏着（服务器打开才显示）�
   const pv = web('provider.html');
   assert.match(pv, /attest:true/); assert.match(pv, /以这个为底稿/);
 });
+
+test('多方案比较的页面（web/compare.js）：只画服务器给的结果，不含规则、不拼 HTML；页面上不再有“最适合”，比较的字符串没有推荐、排名的说法', () => {
+  const { assertNoRank } = require('./no-judgment');
+  const cmp = fs.readFileSync(path.join(__dirname, '..', 'web', 'compare.js'), 'utf8');
+  assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|style=|setAttribute\(\s*["']style/.test(cmp), 'compare.js 不拼 HTML、不写内联样式属性');
+  assert.doesNotMatch(cmp, /hspPoints|prCheck|pathsPR|\b[0-6]-\d{1,2}\b/, '不含规则和节点编号');
+  for (const s of cmp.match(/"[^"\n]*[一-鿿][^"\n]*"/g) || []) assertNoRank(s, 'web/compare.js');
+  for (const f of fs.readdirSync(path.join(__dirname, '..', 'web')).filter((x) => /\.(js|html)$/.test(x))) assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '..', 'web', f), 'utf8'), /最适合/, f + ' 里不应当再有“最适合”');
+  const idx = web('index.html'), js = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.js'), 'utf8');
+  assert.doesNotMatch(idx, /<script src="\/compare\.js"/, 'compare.js 点了才加载，不在首页的 script 里');
+  assert.match(js, /s\.src="\/compare\.js"/); assert.match(js, /"\/compare\/"\+kind/);
+  assert.match(idx, /id="f-prio"/, '“我的情况”里能选你最看重什么');
+});

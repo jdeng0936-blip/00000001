@@ -101,6 +101,16 @@ async function step(name, fn) {
     await p.waitForFunction((n) => document.querySelector('#pl-list .card h3').textContent === n, srv.options[0].name, { timeout: 5000 });
     const shownDate = /核对日期：(\d+)年(\d+)月(\d+)日/.exec(await p.innerText('#pl-list .card'));
     assert.equal([shownDate[1], shownDate[2].padStart(2, '0'), shownDate[3].padStart(2, '0')].join('-'), srv.options[0].checkedOn, '显示的就是数据文件里的核对日期');
+    // 顺序只说明按什么排，不标“最适合你”（C1）
+    assert.match(await p.innerText('#pl-order'), /按你填的条件排序/);
+    assert.doesNotMatch(await p.innerText('#v-plans'), /最适合|推荐你/);
+    // 积分：并排比较（点了才加载 /compare.js）
+    await p.click('[data-k="pl-points"]');
+    await p.waitForSelector('#pl-cmp-b', { timeout: 5000 }); await p.click('#pl-cmp-b');
+    await p.waitForFunction(() => document.querySelectorAll('#pl-cmp .cmp-opt').length >= 2, null, { timeout: 5000 });
+    const pc = await p.innerText('#pl-cmp');
+    assert.match(pc, /待核实＝我们还没对照官网核对，请以官网为准/); assert.match(pc, /资料（待核实）|你填的/); assert.match(pc, /不是能否获批的判断/);
+    assert.doesNotMatch(pc, /最适合|推荐|通过率/);
     await go('#route');
   });
 
@@ -396,6 +406,12 @@ async function step(name, fn) {
     // 第 2 步：永住（第一个选项，空格选中）
     await tabTo('input[name=st-goal]'); await gx.keyboard.press('Space');
     assert.equal(await gx.isChecked('#st-goal-pr'), true);
+    // 你最看重什么（第 2 步里，不加第五步）：先省钱、再快，下面一行写出顺序
+    await tabTo('#sp-cost'); await gx.keyboard.press('Space');
+    await tabTo('#sp-fast'); await gx.keyboard.press('Space');
+    assert.equal(await gx.innerText('#sp-order'), '第1：省钱，第2：快');
+    assert.equal(await gx.getAttribute('#sp-order', 'aria-live'), 'polite');
+    assert.equal(await gx.isVisible('#st-ai'), false, '“用一句话告诉助手”在第 1 步');
     await tabTo('#st-next-1'); await gx.keyboard.press('Enter');
     await gx.waitForFunction(() => !document.getElementById('st-2').hidden, null, { timeout: 5000 });
     assert.match(await gx.innerText('#st-2'), /只问类别，不问家人的姓名和证件/);
@@ -422,6 +438,7 @@ async function step(name, fn) {
     assert.equal(u.profile.status, 'work'); assert.equal(u.profile.addr, isoDay(-3)); assert.equal(u.profile.arrive, isoDay(-5), '连续居住不填时按入境日');
     assert.deepEqual(u.profile.cond, { pAge: '30', pEdu: '10', pExp: '5', pInc: '500', pJp: 'n2' });
     assert.equal(u.profile.condOn, isoDay(0)); assert.equal(u.profile.ins, true); assert.equal(u.profile.job, 'company'); assert.equal(u.profile.spouseKind, 'none');
+    assert.deepEqual(u.profile.priorities, ['cost', 'fast'], '按选的先后存下看重什么');
     // 路线图：几条路的卡片，资料写的条件、你记录的情况、免责说明；不说能不能批
     await gx.waitForSelector('#gl-body .gl-path', { timeout: 5000 });
     const g = await gx.innerText('#v-goal');
@@ -451,6 +468,48 @@ async function step(name, fn) {
     // 任务详情里有标记完成的日期，可以改
     await gx.evaluate(() => { SEL = '5-1'; renderRoute(); });
     assert.equal(await gx.inputValue('#done-on'), isoDay(0));
+  });
+
+  await step('并排比较：选了重点（省钱、快）后，目标页几条路按重点排列，写着按你选的重点怎么排的，每格写明依据；页面上没有“最适合”“推荐”；只用键盘换重点焦点不丢；“找行政书士”带上类别', async () => {
+    await gx.evaluate(() => { location.hash = '#goal'; });
+    await gx.waitForSelector('#gl-cmp-pr', { timeout: 5000 });
+    await gx.click('#gl-cmp-pr');
+    await gx.waitForFunction(() => document.querySelectorAll('#gl-body .cmp-opt').length === 3, null, { timeout: 5000 });
+    const sec = () => gx.innerText('#gl-body .cmp');
+    const t = await sec();
+    assert.match(await gx.innerText('#gl-body .cmp-order'), /你选的重点（省钱、快）|按你选的重点排序：省钱/);
+    assert.match(t, /待核实＝我们还没对照官网核对/);
+    assert.match(t, /你的重点/); assert.match(t, /一次性费用/);
+    assert.doesNotMatch(t, /最适合|推荐|通过率|获批率/);
+    assert.match(t, /不是能否获批的判断/);
+    // 每一格都有依据的文字（不只靠颜色）
+    const cells = await gx.evaluate(() => [...document.querySelectorAll('#gl-body .cmp-row dd')].map((d) => !!d.querySelector('.basis') && d.querySelector('.basis').textContent.length > 0));
+    assert.ok(cells.length >= 9 && cells.every(Boolean), '每格写明依据');
+    assert.match(t, /资料（已核实）/); assert.match(t, /你填的/);
+    // 和现在身份对应的那条（一般）写着按你填的日期算
+    assert.match(await gx.innerText('#gl-body .cmp-opt.cur'), /按你填的日期和已核实的年数条件算/);
+    // 只用键盘：按下“日语压力小”，服务器重排后焦点还在这个按钮上，按钮变成按下
+    const k = '[data-k="cmp-pr-paths-by-jp"]';
+    await gx.focus(k); await gx.keyboard.press('Enter');
+    await gx.waitForFunction((q) => { const b = document.querySelector(q); return b && b.getAttribute('aria-pressed') === 'true' && document.activeElement === b; }, k, { timeout: 5000 });
+    assert.match(await gx.innerText('#gl-body .cmp-order'), /日语压力小/);
+    // 只是这次看：服务器上的重点没变
+    assert.deepEqual((await json(`/api/users/${ga.id}`, { headers: gh })).profile.priorities, ['cost', 'fast']);
+    // 展开全部：行变多，焦点留在按钮上
+    const rows0 = await gx.locator('#gl-body .cmp-opt').first().locator('.cmp-row').count();
+    await gx.focus('[data-k="cmp-pr-paths-more"]'); await gx.keyboard.press('Enter');
+    await gx.waitForFunction((n) => document.querySelector('#gl-body .cmp-opt').querySelectorAll('.cmp-row').length > n && document.activeElement && document.activeElement.getAttribute('data-k') === 'cmp-pr-paths-more', rows0, { timeout: 5000 });
+    assert.match(await sec(), /和中国的关系/); assert.match(await sec(), /生活上的便利/);
+    // 卡片上的“找行政书士问个别情况”：到找人帮忙，类别选好行政书士
+    await gx.locator('#gl-body .cmp-foot a[href="#providers?cat=gyosei"]').first().click();
+    await gx.waitForFunction(() => document.getElementById('v-providers').classList.contains('on') && document.getElementById('pv-cat').value === 'gyosei', null, { timeout: 5000 });
+    // “我的情况”里也能改看重什么（和开始的问题同一个控件），保存到服务器
+    await gx.evaluate(() => { location.hash = '#route'; document.getElementById('prof').open = true; });
+    assert.equal(await gx.isChecked('#fp-cost'), true); assert.equal(await gx.isChecked('#fp-fast'), true);
+    await gx.check('#fp-family');
+    let pri = null;
+    for (let i = 0; i < 40; i++) { pri = (await json(`/api/users/${ga.id}`, { headers: gh })).profile.priorities; if (pri.length === 3) break; await gx.waitForTimeout(150); }
+    assert.deepEqual(pri, ['cost', 'fast', 'family']);
   });
 
   await step('复核标记：永驻的节点显示“待行政书士复核”和原因；别的节点不显示', async () => {
@@ -650,7 +709,7 @@ async function step(name, fn) {
     await p.waitForFunction(() => document.querySelectorAll('#fm-edit .fm-o').length === 2, null, { timeout: 5000 });
     const page = await p.innerText('#fm-edit');
     assert.ok(!page.includes('ソフトウェア'), '行政书士确认之前不显示稿的全文');
-    assert.match(page, /写法1：突出工作的连续性/); assert.match(page, /用到的数字：3/); assert.match(page, /第1句依据：在大阪的公司做软件开发 3 年/);
+    assert.match(page, /写法1（思路）：突出工作的连续性/); assert.match(page, /用到的数字：3/); assert.match(page, /第1句依据的事实（你说的）：在大阪的公司做软件开发 3 年/); assert.match(page, /顺序是助手写的先后，不代表好坏/);
     // 按意见重写：打开助手，输入框里预填好（不自动发送）
     await p.locator('#fm-edit .fm-o').nth(0).locator('button', { hasText: '按我的意见重写这个写法' }).click();
     assert.match(await p.inputValue('#ask-t'), /第1个写法（replaceN: 1）/); await p.evaluate(() => { document.getElementById('ask-t').value = ''; }); await p.click('#d-close');
@@ -1271,14 +1330,17 @@ async function step(name, fn) {
       await check('start-4');
       await x.evaluate(() => { P.status = 'work'; P.entry = '2026-11-18'; P.addr = '2026-11-20'; P.trips = [['2026-01-02', '2026-01-10']]; P.lifeGoal = 'pr'; P.pr = true; P.arrive = '2019-04-01'; P.work = '2021-04-01'; P.setup = 'done'; save(); bind(); renderAll(); location.hash = '#route'; });
       await x.waitForFunction(() => VIEW && VIEW.done === 0 && document.querySelectorAll('.node').length > 5 && VIEW.goal.goal === 'pr', null, { timeout: 5000 });
-      for (const v of ['route', 'goal', 'goal-undecided', 'ledger', 'plans', 'city', 'docs', 'reminders', 'providers']) {
-        await x.evaluate((h) => { location.hash = h; }, '#' + v.replace('-undecided', ''));
+      for (const v of ['route', 'goal', 'goal-compare', 'goal-undecided', 'ledger', 'plans', 'city', 'docs', 'reminders', 'providers']) {
+        await x.evaluate((h) => { location.hash = h; }, '#' + v.replace('-undecided', '').replace('-compare', ''));
         // 闯关页：第 6 关“遇到时看”展开
         if (v === 'route') { await x.evaluate(() => { document.getElementById('prof').open = true; document.querySelector('#detail details').open = true; document.getElementById('ys').open = true; document.querySelector('.stage.ref details').open = true; }); await x.waitForSelector('#em-addr', { timeout: 5000 }); await x.waitForFunction(() => document.querySelectorAll('#ys-list li').length > 0 && document.querySelectorAll('#gaps li').length > 0, null, { timeout: 5000 }); }
         if (v === 'goal') { await x.waitForSelector('#gl-body .gl-path', { timeout: 5000 }); await x.waitForFunction(() => document.querySelectorAll('#tl-list li').length >= 2, null, { timeout: 5000 }); }
         // 缴费记录：设置的三个问题、每一期、添加一期和补记（预览出来、有确认的勾）都打开
         if (v === 'ledger') { await x.waitForSelector('#lg-setup-card', { timeout: 5000 }); await x.click('#lg-add summary'); await x.click('#lg-bf summary'); await x.check('#lg-b-on-yes'); await x.click('[data-k="lg-b-preview"]'); await x.waitForSelector('#lg-b-ok', { timeout: 5000 }); await x.evaluate(() => { document.querySelectorAll('.lg-past').forEach((d) => { d.open = true; }); }); }
-        if (v === 'goal-undecided') { await x.evaluate(() => { P.lifeGoal = 'undecided'; P.pr = false; save(); }); await x.waitForSelector('#gl-body .gl-cmp', { timeout: 5000 }); }
+        // 并排比较（到永住的几条路）：展开全部
+        if (v === 'goal-compare') { await x.waitForSelector('#gl-cmp-pr', { timeout: 5000 }); await x.click('#gl-cmp-pr'); await x.waitForSelector('#gl-body .cmp-opt', { timeout: 5000 }); await x.click('[data-k="cmp-pr-paths-more"]'); await x.waitForFunction(() => document.activeElement && document.activeElement.getAttribute('data-k') === 'cmp-pr-paths-more', null, { timeout: 5000 }); }
+        // 还没想好：四个打算并排比较（展开全部）
+        if (v === 'goal-undecided') { await x.evaluate(() => { P.lifeGoal = 'undecided'; P.pr = false; save(); }); await x.waitForSelector('#gl-cmp-goals .cmp-opt', { timeout: 8000 }); await x.click('[data-k="cmp-goals-more"]'); await x.waitForFunction(() => document.querySelectorAll('#gl-cmp-goals .cmp-opt .cmp-row').length >= 40, null, { timeout: 5000 }); }
         if (v === 'plans') await x.waitForFunction(() => document.querySelectorAll('#pl-list .card').length > 2, null, { timeout: 5000 });
         if (v === 'docs') { await x.evaluate(() => routeSheet()); }
         if (v === 'reminders') await x.waitForSelector('#ev-add', { timeout: 5000 });

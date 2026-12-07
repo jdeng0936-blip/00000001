@@ -67,17 +67,17 @@ var FORMS=(function(){
     // 事实：用户勾“是我说的”
     var fl=E("fieldset"),cbs=[];fl.appendChild(E("legend",null,"助手记下的事实（请勾选你确实说过的）"));
     j.facts.forEach(function(x,i){var l=E("label","check"),c=E("input");c.type="checkbox";c.checked=x.ok;cbs.push(c);l.appendChild(c);l.appendChild(document.createTextNode("是我说的："+x.text));fl.appendChild(l)});
-    if(j.gaps.length)fl.appendChild(E("p","muted","还缺的事实："+j.gaps.join("；")));
+    if(j.gaps.length)fl.appendChild(E("p","muted","缺的事实："+j.gaps.join("；")));
     fl.appendChild(btn("保存勾选","ghost",function(){var o={};o[f.key]=cbs.map(function(c,i){return c.checked?i:-1}).filter(function(i){return i>=0});patch({factsOk:o})}));box.appendChild(fl);
     // 写法：确认之前只给思路、要点、依据的事实和用到的数字
-    var op=E("fieldset");op.appendChild(E("legend",null,"助手写的 "+j.options.length+" 个写法：挑一个更喜欢的"));
+    var op=E("fieldset");op.appendChild(E("legend",null,"助手写的 "+j.options.length+" 个写法：挑一个更喜欢的（顺序是助手写的先后，不代表好坏）"));
     if(j.incomplete)op.appendChild(E("p","notice","写法还没写完：至少要有 2 个才能交给行政书士，请让助手再写一个。"));
     var cm=E("textarea");cm.value=j.comment||"";cm.id="fm-c-"+f.key;
     j.options.forEach(function(o){var c=E("div","card fm-o"),l=E("label","check"),r=E("input");r.type="radio";r.name="fm-p-"+f.key;r.value=o.n;r.checked=j.pick===o.n;
-      l.appendChild(r);l.appendChild(document.createTextNode("写法"+o.n+"："+o.approach));c.appendChild(l);
-      c.appendChild(E("small",null,"长处："+o.strengths+"　风险："+o.risks));
+      l.appendChild(r);l.appendChild(document.createTextNode("写法"+o.n+"（思路）："+o.approach));c.appendChild(l);
+      c.appendChild(E("small",null,"长处："+o.strengths+"　要注意："+o.risks));
       var ul=E("ul");o.points.forEach(function(p){ul.appendChild(E("li",null,p))});c.appendChild(ul);
-      o.factsUsed.forEach(function(u){c.appendChild(E("small",null,"第"+u.n+"句依据："+u.facts.join("；")))});
+      o.factsUsed.forEach(function(u){c.appendChild(E("small",null,"第"+u.n+"句依据的事实（你说的）："+u.facts.join("；")))});
       c.appendChild(E("small",null,"用到的数字："+(o.numbersUsed.length?o.numbersUsed.join("、"):"无")));
       if(o.ja){c.appendChild(E("pre","fm-txt",o.ja));c.appendChild(E("pre","fm-txt",o.zh))}
       c.appendChild(btn("按我的意见重写这个写法","ghost",function(){X.ask("请按我的意见重写“"+f.ja+"”的第"+o.n+"个写法（replaceN: "+o.n+"）："+(cm.value||""))}));

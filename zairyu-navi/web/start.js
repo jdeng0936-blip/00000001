@@ -14,7 +14,18 @@
   var EDU=[["","不填"],["0","高中或专门士"],["10","大专、本科"],["20","硕士或专门职博士"],["25","MBA等经营管理专门职学位"],["30","博士"]];
   var JP=[["","不填"],["n1","JLPT N1"],["n2","JLPT N2"],["n3","JLPT N3"],["low","N4 以下或没考过"]];
   var EXP=[["","不填"],["0","不到3年"],["3","3至4年"],["5","5至6年"],["7","7至9年"],["10","10年以上"]];
+  // 你最看重什么（多选，按选的先后排）：只用来排列几种做法的比较，不是推荐（键和 validate.PRIORITY_KEYS 一致）
+  var PRIO=[["cost","省钱"],["fast","快"],["easy","省事"],["safe","稳妥可靠"],["family","家人"],["jp","日语压力小"],["flex","灵活可回头"],["other","其他"]];
   var STEPS=4,step=0,built=false;
+  // box 是一个 fieldset；勾选的先后就是重点的先后，下面一行（读屏也听得到）写出现在的顺序。onchg：改了以后（“我的情况”里是保存）
+  function prio(box,id,onchg){
+    box.textContent="";box.appendChild(el("legend",null,"你最看重什么（可多选，按选的先后排，不选也可以）"));
+    var cur=Array.isArray(P.priorities)?P.priorities.slice():[],say=el("p","lead");say.id=id+"-order";say.setAttribute("aria-live","polite");
+    function upd(){say.textContent=cur.length?cur.map(function(k,n){return "第"+(n+1)+"："+PRIO.filter(function(x){return x[0]===k})[0][1]}).join("，"):"还没选（不选也可以；选了以后，几种做法的比较按你选的重点排）"}
+    PRIO.forEach(function(x){var l=el("label","check"),i=el("input");i.type="checkbox";i.id=id+"-"+x[0];i.checked=cur.indexOf(x[0])>=0;l.htmlFor=i.id;l.appendChild(i);l.appendChild(document.createTextNode(x[1]));
+      i.onchange=function(){var k=cur.indexOf(x[0]);if(i.checked&&k<0)cur.push(x[0]);else if(!i.checked&&k>=0)cur.splice(k,1);P.priorities=cur.slice();upd();if(onchg)onchg()};box.appendChild(l)});
+    box.appendChild(say);upd();
+  }
   function clone(x){return JSON.parse(JSON.stringify(x))}
   function radios(fs,name,list,cur,onchg){
     list.forEach(function(o){var l=el("label","check"),r=el("input");r.type="radio";r.name=name;r.value=o[0];r.id=name+"-"+o[0];r.checked=cur===o[0];r.onchange=function(){if(r.checked&&onchg)onchg(o[0])};l.htmlFor=r.id;l.appendChild(r);l.appendChild(document.createTextNode(o[1]+(o[2]?"：“"+o[2]+"”":"")));fs.appendChild(l)});
@@ -87,13 +98,18 @@
     var wkL=dateIn("st-work","开始持有工作类签证（就劳资格）的日期（第一次以工作类签证入境的就是入境日；可以不填）",P.work);wrap.appendChild(wkL);
     // 工作类签证（技人国、高度专门职、经营·管理）还没填这一栏时，按入境日先填上，用户可以改
     wrap.querySelector("#st-entry").addEventListener("change",function(){var w=wkL.querySelector("input"),en=this.value,sv=$("st-status")?$("st-status").value:"";if(!w.value&&en&&["work","hsp","biz"].indexOf(sv)>=0){w.value=en;say("已按入境日先填了“开始持有工作类签证的日期”，不对的话可以改")}});
-    wrap.hidden=whereNow!=="jp";f0.appendChild(wrap);buttons(f0,0);box.appendChild(f0);
+    wrap.hidden=whereNow!=="jp";f0.appendChild(wrap);
+    // 不想一栏栏填：用一句话告诉助手（助手用 update_profile 记下，记了什么会在对话里写出来）
+    var qa=el("button","ghost","用一句话告诉助手你的情况");qa.type="button";qa.id="st-ai";qa.onclick=function(){if(window.openDrawer){openDrawer();var t=$("ask-t");if(t&&!t.value)t.value="我是技术·人文知识·国际业务签证，2019年4月1日来日本，在留期限到2027年11月20日，以后想拿永住，最看重省钱和快"}};f0.appendChild(qa);
+    buttons(f0,0);box.appendChild(f0);
 
     var f1=fieldset(1,"你的长期打算","选一个最接近的就行，以后可以改。这里只是整理资料的方向，不是对能否获批的判断。");
     var yrs=el("div");yrs.id="st-yrs";
     radios(f1,"st-goal",GOALS,P.lifeGoal||(P.pr?"pr":""),function(v){yrs.hidden=v!=="return"});
     yrs.appendChild(select("st-years","大概几年后回国",[["","还不确定"],["1-3","1到3年后"],["3-5","3到5年后"],["5+","5年以后"]],P.goalYears));
-    yrs.hidden=(P.lifeGoal||"")!=="return";f1.appendChild(yrs);buttons(f1,1);box.appendChild(f1);
+    yrs.hidden=(P.lifeGoal||"")!=="return";f1.appendChild(yrs);
+    var pr=el("fieldset","st-sub");pr.id="st-prio";prio(pr,"sp");f1.appendChild(pr);
+    buttons(f1,1);box.appendChild(f1);
 
     var f2=fieldset(2,"家庭","只问类别，不问家人的姓名和证件。");
     var sp=el("fieldset","st-sub"),spl=el("legend",null,"配偶");sp.appendChild(spl);
@@ -147,6 +163,8 @@
       li.appendChild(sp);ul.appendChild(li)});
     sec.appendChild(ul);return sec;
   }
+  // 点了才读比较（index.js 的 openCompare）；比较画在按钮下面
+  function cmpBtn(box,id,text,kind){var w=el("div"),b=el("button","ghost",text);b.type="button";b.id=id;w.appendChild(b);var out=el("div");w.appendChild(out);b.onclick=function(){if(window.openCompare)openCompare(out,kind,"")};box.appendChild(w)}
   function drawGoal(R,opts){
     var box=$("gl-body");if(!box)return;box.textContent="";
     if(!R){box.appendChild(el("p","lead","正在读取你的路线图…"));return}
@@ -162,8 +180,9 @@
         if(x.earliestText)c.appendChild(el("p","gl-when",x.earliestText));else if(x.why)c.appendChild(el("small",null,x.why));
         cards.appendChild(c)});
       box.appendChild(cards);
+      cmpBtn(box,"gl-cmp-pr","并排比较这几条路","pr-paths");
     }
-    if(R.holdOrSwitch){var hs=el("p","lead");hs.appendChild(el("b",null,"现在的身份和到永住的年数："));hs.appendChild(document.createTextNode(R.holdOrSwitch.text));box.appendChild(hs)}
+    if(R.holdOrSwitch){var hs=el("p","lead");hs.appendChild(el("b",null,"现在的身份和到永住的年数："));hs.appendChild(document.createTextNode(R.holdOrSwitch.text));box.appendChild(hs);cmpBtn(box,"gl-cmp-route","并排看各种在留资格到永住的资料","route")}
     if(R.keep&&R.keep.length){
       box.appendChild(el("h3",null,"每年要守住的"));var ul=el("ul","rem");
       R.keep.forEach(function(k){var li=el("li"),d=el("div");d.appendChild(el("b",null,k.title));dataLine(d,"资料写的",k.dataText,k.dataNode,k.dataVerified);dataLine(d,"你记录的",k.mine.replace(/^你记录的：/,""));li.appendChild(d);
@@ -179,7 +198,9 @@
         (f.links||[]).forEach(function(x){if(!/^https:\/\//.test(x[1]))return;var a=el("a","src-link",x[0]);a.href=x[1];a.target="_blank";a.rel="noopener";d.appendChild(a)});
         li.appendChild(d);fl.appendChild(li)});box.appendChild(fl);
     }
-    if(R.compare){
+    // 还没想好：四个打算并排比较（按你选的重点排）；旧的对比表在比较读不出来时还在
+    if(R.compareKind==="goals"&&window.openCompare){var gb=el("div");gb.id="gl-cmp-goals";box.appendChild(gb);openCompare(gb,"goals","")}
+    else if(R.compare){
       box.appendChild(el("h3",null,"几条路的对比（只列资料写的条件）"));
       R.compare.rows.forEach(function(r){
         var tw=el("div","tw"),tb=el("table","gl-cmp"),cap=el("caption",null,r.topic);tb.appendChild(cap);
@@ -195,8 +216,9 @@
     if(R.common&&R.common.length)box.appendChild(nodeList("不管打算怎样都要办的",R.common));
     var ft=el("p","notice gl-disc");ft.id="gl-disc";ft.textContent=R.disclaimer;box.appendChild(ft);
     var row=el("div","row"),b=el("button","ghost","找行政书士问个别情况");b.type="button";b.id="gl-ask";b.onclick=function(){if(opts&&opts.ask)opts.ask()};row.appendChild(b);
+    if(R.goal&&R.compareKind!=="goals")cmpBtn(box,"gl-cmp-goals","和其他打算比一比","goals");
     var re=el("button","ghost","重新回答开始的问题");re.type="button";re.id="gl-restart";re.onclick=function(){restart();location.hash="#start"};row.appendChild(re);
     box.appendChild(row);
   }
-  window.ZStart={draw:draw,restart:restart,drawGoal:drawGoal};
+  window.ZStart={draw:draw,restart:restart,drawGoal:drawGoal,prio:prio};
 })();
