@@ -8,7 +8,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createStore } = require('../src/store');
-const createEngine = require('../src/engine');
+const { engineFor } = require('../src/state');
 const { toolDefsFor, systemPrompt, execTool, prepareWrite, WRITE_TOOLS, THIRD_PARTY_TOOLS } = require('../src/assistant');
 const FORMS = process.env.FORMS_ENABLED === '1';
 
@@ -35,7 +35,7 @@ if (!cmd || !dir) { console.error('用法见文件开头的说明'); process.exi
 fs.mkdirSync(dir, { recursive: true });
 if (cmd === 'setup') {
   const store = createStore(); const user = store.createUser(); Object.assign(user.profile, PROFILE);
-  const eng = createEngine({ profile: user.profile, done: user.done, plan: user.plan, auth: user.auth, events: [], now: NOW });
+  const eng = engineFor(store, user, NOW);
   fs.writeFileSync(path.join(dir, 'system.txt'), systemPrompt(eng, NOW, { forms: FORMS }));
   fs.writeFileSync(path.join(dir, 'tools.json'), JSON.stringify(toolDefsFor(FORMS), null, 1));
   console.log('已写出 ' + path.join(dir, 'system.txt') + ' 和 tools.json；今天按 ' + NOW + ' 算' + (FORMS ? '；文书准备打开' : ''));

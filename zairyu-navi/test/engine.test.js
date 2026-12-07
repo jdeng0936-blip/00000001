@@ -251,7 +251,6 @@ test('永驻体检：缺日期、特定技能、长期出国或有不达标的�
     [{ status: 'spouse', arrive: '2020-01-01', married: '' }, /结婚日期/],
     [{ status: 'ssw', arrive: '2015-01-01', work: '2020-01-01' }, /特定技能1号/],
     [{ status: 'work', arrive: '2010-01-01', work: '2012-01-01', trips: [['2020-01-01', '2022-06-01']] }, /出国时间较长/],
-    [{ status: 'work', arrive: '2010-01-01', work: '2012-01-01', pay: false }, /不达标/],
     [{ status: 'work', arrive: '', work: '2012-01-01' }, /来日日期/],
     [{ status: 'work', arrive: '2010-02-30', work: '2012-01-01' }, /来日日期/],
   ];
@@ -267,6 +266,12 @@ test('永驻体检：缺日期、特定技能、长期出国或有不达标的�
   assert.ok(ok.when instanceof Date);
   const fut = at('2026-11-27T03:00:00Z', { status: 'work', pr: true, jp: 'n2', arrive: '2019-04-01', work: '2023-04-01' }).prCheck();
   assert.equal(fut.whenDate, '2029-04-01');
+  // 缴费不再按自报的勾选（pay）判断：没勾也照常给日期，这一项只并列资料写的和你记录的，永远不是“未达到”
+  const np = at('2026-11-27T03:00:00Z', { status: 'work', pr: true, jp: 'n2', arrive: '2010-01-01', work: '2012-01-01', pay: false }).prCheck();
+  assert.equal(np.whenDate, '2020-01-01');
+  const payRow = np.rows.find((x) => x[0] === '税和社保按期缴纳');
+  assert.equal(payRow[2], 'warn'); assert.match(payRow[1], /资料写的：.*你记录的：/);
+  for (const pay of [true, false]) assert.notEqual(at('2026-11-27', { status: 'work', pr: true, pay }).prCheck().rows.find((x) => x[0] === '税和社保按期缴纳')[2], 'bad');
   // 只要 when 有值且已过，就不能有不达标的项目
   for (const [p] of cases) { const r = at('2026-11-27', Object.assign({ pr: true, jp: 'n2' }, p)).prCheck(); assert.ok(!(r.when && r.rows.some((x) => x[2] === 'bad'))); }
 });

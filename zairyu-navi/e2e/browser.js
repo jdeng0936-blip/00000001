@@ -31,6 +31,12 @@ async function step(name, fn) {
   const json = async (path, opt) => (await fetch(base + path, opt)).json();
   const go = (hash) => p.evaluate((x) => { location.hash = x; }, hash);
   const apiReady = (page) => page.waitForFunction(() => window.ZAIRYU_API === true, null, { timeout: 8000 });
+  // 新账号同意之后先到“开始的四个问题”（#start）：不关心这几个问题的步骤点“先跳过”，回到闯关页
+  const skipStart = async (page) => {
+    await page.waitForFunction(() => location.hash === '#start' && !!document.getElementById('st-skip-0'), null, { timeout: 5000 });
+    await page.click('#st-skip-0');
+    await page.waitForFunction(() => location.hash === '#route', null, { timeout: 5000 });
+  };
   let acct, h, get, plan, provA, provB;
   const provInq = (prov) => json('/api/provider/inquiries', { headers: { authorization: 'Bearer ' + prov.token } });
   const row2 = (pg, id) => pg.locator('.fm-f', { has: pg.locator('#' + id) });
@@ -44,6 +50,7 @@ async function step(name, fn) {
     await p.screenshot({ path: '/tmp/e2e-consent.png' });
     await p.click('#consent-ok');
     await apiReady(p);
+    await skipStart(p);
     acct = await p.evaluate(() => JSON.parse(localStorage.getItem('zairyu-account')));
     assert.ok(acct.id && acct.token, '应当建好账号');
     h = { authorization: 'Bearer ' + acct.token, 'content-type': 'application/json' };
@@ -355,7 +362,114 @@ async function step(name, fn) {
     assert.ok((await p.innerText('#inq-list')).includes('报酬5万日元起'), '用户应当看到回复');
     await p.screenshot({ path: '/tmp/e2e-inquiry.png', fullPage: true });
     // 七个页面都能打开
-    for (const hash of ['#route', '#plans', '#city', '#docs', '#reminders', '#pr-check', '#providers']) { await go(hash); await p.waitForTimeout(120); }
+    for (const hash of ['#route', '#goal', '#plans', '#city', '#docs', '#reminders', '#pr-check', '#providers']) { await go(hash); await p.waitForTimeout(120); }
+    // 永驻体检并进了“目标”页：旧的 #pr-check 打开目标页
+    await go('#pr-check'); await p.waitForTimeout(100);
+    assert.equal(await p.isVisible('#v-goal'), true); assert.equal(await p.isVisible('#pr-out'), true);
+  });
+
+  // ---- 长期目标：开始的四个问题、路线图、离目标还差什么、复核标记、这一年 ----
+  let gx = null, gc = null, ga = null, gh = null;
+  const isoDay = (n) => new Date(Date.now() + 9 * 3600e3 + n * 864e5).toISOString().slice(0, 10);
+  await step('开始的四个问题：同意后先到这一页；只用键盘回答（单选用方向键和空格，Tab 到“下一步”）；服务器上存下长期打算和条件；路线图写着资料写的条件和免责说明，没有“能批”', async () => {
+    gc = await b.newContext({ viewport: { width: 1280, height: 800 } }); gx = await gc.newPage(); gx.on('pageerror', (e) => errs.push(e.message));
+    const focusedIs = (q) => gx.evaluate((x) => !!document.activeElement && document.activeElement.matches(x), q);
+    const tabTo = async (sel) => { for (let i = 0; i < 80; i++) { if (await focusedIs(sel)) return; await gx.keyboard.press('Tab'); } throw new Error('按 Tab 到不了 ' + sel); };
+    await gx.goto(base + '/'); await gx.waitForSelector('#consent-ok', { timeout: 5000 }); await gx.click('#consent-ok'); await apiReady(gx);
+    await gx.waitForFunction(() => location.hash === '#start' && document.getElementById('v-start').classList.contains('on'), null, { timeout: 5000 });
+    assert.match(await gx.innerText('#st-count'), /第 1 步，共 4 步/);
+    ga = await gx.evaluate(() => JSON.parse(localStorage.getItem('zairyu-account'))); gh = { authorization: 'Bearer ' + ga.token, 'content-type': 'application/json' };
+    // 第 1 步：在日本（方向键换选项），身份默认是技人国，日期照在留卡填
+    await gx.focus('#st-where-cn'); await gx.keyboard.press('ArrowDown');
+    assert.equal(await gx.isChecked('#st-where-jp'), true, '方向键选中“已经在日本”');
+    await gx.waitForSelector('#st-status', { state: 'visible' });
+    await tabTo('#st-entry'); await gx.fill('#st-entry', isoDay(-5));
+    await tabTo('#st-addr'); await gx.fill('#st-addr', isoDay(-3));
+    await tabTo('#st-exp'); await gx.fill('#st-exp', isoDay(360));
+    await tabTo('#st-next-0'); await gx.keyboard.press('Enter');
+    await gx.waitForFunction(() => !document.getElementById('st-1').hidden && document.activeElement && document.activeElement.id === 'st-h-1', null, { timeout: 5000 });
+    assert.match(await gx.innerText('#st-count'), /第 2 步/);
+    // 第 2 步：永住（第一个选项，空格选中）
+    await tabTo('input[name=st-goal]'); await gx.keyboard.press('Space');
+    assert.equal(await gx.isChecked('#st-goal-pr'), true);
+    await tabTo('#st-next-1'); await gx.keyboard.press('Enter');
+    await gx.waitForFunction(() => !document.getElementById('st-2').hidden, null, { timeout: 5000 });
+    assert.match(await gx.innerText('#st-2'), /只问类别，不问家人的姓名和证件/);
+    await tabTo('input[name=st-spouse]'); await gx.keyboard.press('Space');
+    await tabTo('input[name=st-kids]'); await gx.keyboard.press('Space');
+    await tabTo('#st-next-2'); await gx.keyboard.press('Enter');
+    await gx.waitForFunction(() => !document.getElementById('st-3').hidden, null, { timeout: 5000 });
+    // 第 4 步：学历（大专、本科）、日语 N2、在公司上班、公司上了社保、年收、年龄、工作年数
+    await tabTo('#st-edu'); await gx.keyboard.press('ArrowDown'); await gx.keyboard.press('ArrowDown');
+    await tabTo('#st-jp'); await gx.keyboard.press('ArrowDown'); await gx.keyboard.press('ArrowDown');
+    await tabTo('input[name=st-job]'); await gx.keyboard.press('Space');
+    await tabTo('input[name=st-ins]'); await gx.keyboard.press('Space');
+    await tabTo('#st-inc'); await gx.keyboard.type('abc');
+    await tabTo('#st-next-3'); await gx.keyboard.press('Enter');
+    await gx.waitForFunction(() => /年收请填/.test(document.getElementById('st-msg').textContent), null, { timeout: 3000 });
+    await gx.fill('#st-inc', ''); await gx.focus('#st-inc'); await gx.keyboard.type('500');
+    await tabTo('#st-age'); await gx.keyboard.type('30');
+    await tabTo('#st-exp'); for (let i = 0; i < 3; i++) await gx.keyboard.press('ArrowDown');
+    await tabTo('#st-next-3'); await gx.keyboard.press('Enter');
+    await gx.waitForFunction(() => location.hash === '#goal', null, { timeout: 5000 });
+    await gx.waitForTimeout(800);
+    const u = await json(`/api/users/${ga.id}`, { headers: gh });
+    assert.equal(u.profile.lifeGoal, 'pr'); assert.equal(u.profile.pr, true, '长期打算是永住时，旧的“以永驻为目标”跟着对上'); assert.equal(u.profile.setup, 'done');
+    assert.equal(u.profile.status, 'work'); assert.equal(u.profile.addr, isoDay(-3)); assert.equal(u.profile.arrive, isoDay(-5), '连续居住不填时按入境日');
+    assert.deepEqual(u.profile.cond, { pAge: '30', pEdu: '10', pExp: '5', pInc: '500', pJp: 'n2' });
+    assert.equal(u.profile.condOn, isoDay(0)); assert.equal(u.profile.ins, true); assert.equal(u.profile.job, 'company'); assert.equal(u.profile.spouseKind, 'none');
+    // 路线图：几条路的卡片，资料写的条件、你记录的情况、免责说明；不说能不能批
+    await gx.waitForSelector('#gl-body .gl-path', { timeout: 5000 });
+    const g = await gx.innerText('#v-goal');
+    assert.match(g, /资料写的条件/); assert.match(g, /你记录的情况/); assert.match(g, /不是能否获批的判断/);
+    assert.doesNotMatch(g, /能批|获批了|你符合|你够了/);
+    assert.equal(await gx.locator('.gl-path[data-path="general"] .gl-when').count(), 1, '和现在身份对应的那条路给出按年数条件算的日期');
+    assert.equal(await gx.locator('.gl-path[data-path="hsp"] .gl-when').count(), 0, '别的路不给日期');
+    assert.match(await gx.innerText('.gl-path[data-path="hsp"]'), /自测 \d+ 分（积分以入管审查为准）/);
+    // 首页最先看到的是最要紧的一件（住民登记和它的期限），然后才是离目标还差什么
+    await gx.evaluate(() => { location.hash = '#route'; });
+    await gx.waitForFunction(() => /住民登记/.test(document.getElementById('next').textContent), null, { timeout: 5000 });
+    assert.match(await gx.innerText('#next'), /还有\d+天/);
+    const order = await gx.evaluate(() => { const a = document.getElementById('next').getBoundingClientRect().top, b = document.getElementById('gap-box').getBoundingClientRect().top; return a < b; });
+    assert.ok(order, '下一步在“离目标还差什么”上面');
+    assert.equal(await gx.isVisible('#gap-start'), false, '答完了就不再提示回答');
+  });
+
+  await step('离目标还差什么会随任务更新：把永驻的两个任务标完成后，这一项变成“已记录”', async () => {
+    const tag = () => gx.innerText('#gaps [data-gap="tasks"]');
+    assert.match(await tag(), /待办/); assert.match(await tag(), /完成 0 \/ 2/);
+    for (const id of ['5-1', '5-2']) assert.equal((await fetch(`${base}/api/users/${ga.id}/tasks/${id}/done`, { method: 'PUT', headers: gh, body: JSON.stringify({ done: true }) })).status, 200);
+    await gx.reload(); await apiReady(gx);
+    await gx.waitForFunction(() => { const e = document.querySelector('#gaps [data-gap="tasks"]'); return e && /完成 2 \/ 2/.test(e.textContent); }, null, { timeout: 5000 });
+    assert.match(await tag(), /已记录/); assert.doesNotMatch(await tag(), /已满足|✓/);
+    // 任务详情里有标记完成的日期，可以改
+    await gx.evaluate(() => { SEL = '5-1'; renderRoute(); });
+    assert.equal(await gx.inputValue('#done-on'), isoDay(0));
+  });
+
+  await step('复核标记：永驻的节点显示“待行政书士复核”和原因；别的节点不显示', async () => {
+    await gx.evaluate(() => { SEL = '5-2'; renderRoute(); });
+    const d = await gx.innerText('#detail');
+    assert.match(d, /待行政书士复核/); assert.match(d, /行政书士复核后这里会显示日期/);
+    await gx.evaluate(() => { SEL = '1-1'; renderRoute(); });
+    assert.equal(await gx.locator('#detail .badge.review').count(), 0);
+  });
+
+  await step('这一年帮你守住了什么：标记“我已经办了”之后，展开就看到按你自己的记录整理的句子', async () => {
+    const ev = await (await fetch(`${base}/api/users/${ga.id}/events`, { method: 'POST', headers: gh, body: JSON.stringify({ type: 'job_change', date: isoDay(-20) }) })).json();
+    assert.ok(ev.id);
+    await gx.evaluate(() => { location.hash = '#reminders'; }); await gx.reload(); await apiReady(gx);
+    await gx.waitForSelector(`[data-k="ev-done-${ev.id}"]`, { timeout: 5000 });
+    await gx.click(`[data-k="ev-done-${ev.id}"]`);
+    await gx.waitForFunction(() => /你标了已办/.test(document.getElementById('ev-box').textContent), null, { timeout: 5000 });
+    const evs = await json(`/api/users/${ga.id}/events`, { headers: gh });
+    assert.equal(evs[0].doneOn, isoDay(0));
+    await gx.evaluate(() => { location.hash = '#route'; document.getElementById('ys').open = true; });
+    await gx.waitForFunction(() => document.querySelectorAll('#ys-list li').length >= 2, null, { timeout: 5000 });
+    const t = await gx.innerText('#ys');
+    assert.match(t, /你在本应用里标记完成了 2 件任务/); assert.match(t, /在期限内标了“我已经办了”的有 0 个/);
+    assert.match(t, /不代表入管、区役所或年金机构的记录/);
+    await gc.close();
   });
 
   // ---- 文书准备（e2e/run.js 用 forms: true 起服务器；判断栏的写法直接写进库里，代替助手） ----
@@ -997,11 +1111,18 @@ async function step(name, fn) {
       await check('consent', true);
       await x.click('#recover-open'); await check('consent-recover');
       await x.click('#consent-ok'); await apiReady(x);
-      await x.evaluate(() => { P.status = 'work'; P.entry = '2026-11-18'; P.addr = '2026-11-20'; P.trips = [['2026-01-02', '2026-01-10']]; save(); bind(); renderAll(); });
-      await x.waitForFunction(() => VIEW && VIEW.done === 0 && document.querySelectorAll('.node').length > 5, null, { timeout: 5000 });
-      for (const v of ['route', 'plans', 'city', 'docs', 'reminders', 'pr-check', 'providers']) {
-        await x.evaluate((h) => { location.hash = h; }, '#' + v);
-        if (v === 'route') { await x.evaluate(() => { document.getElementById('prof').open = true; document.querySelector('#detail details').open = true; }); await x.waitForSelector('#em-addr', { timeout: 5000 }); }
+      // 开始的四个问题：第一步和最后一步
+      await x.waitForFunction(() => location.hash === '#start' && !!document.getElementById('st-0'), null, { timeout: 5000 });
+      await x.check('#st-where-jp'); await check('start', true);
+      await x.evaluate(() => { ZStart.draw(); for (let i = 0; i < 3; i++) document.getElementById('st-' + i).hidden = true; document.getElementById('st-3').hidden = false; });
+      await check('start-4');
+      await x.evaluate(() => { P.status = 'work'; P.entry = '2026-11-18'; P.addr = '2026-11-20'; P.trips = [['2026-01-02', '2026-01-10']]; P.lifeGoal = 'pr'; P.pr = true; P.arrive = '2019-04-01'; P.work = '2021-04-01'; P.setup = 'done'; save(); bind(); renderAll(); location.hash = '#route'; });
+      await x.waitForFunction(() => VIEW && VIEW.done === 0 && document.querySelectorAll('.node').length > 5 && VIEW.goal.goal === 'pr', null, { timeout: 5000 });
+      for (const v of ['route', 'goal', 'goal-undecided', 'plans', 'city', 'docs', 'reminders', 'providers']) {
+        await x.evaluate((h) => { location.hash = h; }, '#' + v.replace('-undecided', ''));
+        if (v === 'route') { await x.evaluate(() => { document.getElementById('prof').open = true; document.querySelector('#detail details').open = true; document.getElementById('ys').open = true; }); await x.waitForSelector('#em-addr', { timeout: 5000 }); await x.waitForFunction(() => document.querySelectorAll('#ys-list li').length > 0 && document.querySelectorAll('#gaps li').length > 0, null, { timeout: 5000 }); }
+        if (v === 'goal') await x.waitForSelector('#gl-body .gl-path', { timeout: 5000 });
+        if (v === 'goal-undecided') { await x.evaluate(() => { P.lifeGoal = 'undecided'; P.pr = false; save(); }); await x.waitForSelector('#gl-body .gl-cmp', { timeout: 5000 }); }
         if (v === 'plans') await x.waitForFunction(() => document.querySelectorAll('#pl-list .card').length > 2, null, { timeout: 5000 });
         if (v === 'docs') { await x.evaluate(() => routeSheet()); }
         if (v === 'reminders') await x.waitForSelector('#ev-add', { timeout: 5000 });
@@ -1050,6 +1171,10 @@ async function step(name, fn) {
     }
     await tabTo('#consent-ok'); await x.keyboard.press('Enter'); await apiReady(x);
     assert.equal(await x.evaluate(() => document.querySelector('main').inert), false, '同意之后页面恢复可用');
+    // 同意之后先到“开始的四个问题”：只用键盘点“先跳过”，回到闯关页
+    await x.waitForFunction(() => location.hash === '#start' && !!document.getElementById('st-skip-0'), null, { timeout: 5000 });
+    await tabTo('#st-skip-0'); await x.keyboard.press('Enter');
+    await x.waitForFunction(() => location.hash === '#route', null, { timeout: 5000 });
     const acc = await x.evaluate(() => JSON.parse(localStorage.getItem('zairyu-account')));
     const ah = { authorization: 'Bearer ' + acc.token };
     // 页面上 Tab 走一遍：焦点框都看得见

@@ -4,12 +4,12 @@
    网页的内容安全策略（CSP）不允许内联的脚本、样式和 on…= 属性：脚本和样式都在单独的文件里；只做页面内操作、不提交的表单带 data-nosubmit（下面统一拦住提交）。 */
 Array.prototype.forEach.call(document.querySelectorAll("form[data-nosubmit]"),function(f){f.addEventListener("submit",function(e){e.preventDefault()})});
 // 新账号、“从零开始”用的空白概况（和服务器的空白概况一样，没有示例人物）
-var EMPTY={status:"none",entry:"",addr:"",exp:"",ins:false,age:true,lic:false,pr:false,arrive:"",work:"",married:"",hsp:"0",jp:"",pay:true,trips:[]};
+var EMPTY={status:"none",entry:"",addr:"",exp:"",ins:false,age:true,lic:false,pr:false,arrive:"",work:"",married:"",hsp:"0",jp:"",pay:true,trips:[],setup:"",lifeGoal:"",goalYears:"",spouseKind:"",kids:"",parents:"",job:"",cond:{},condOn:""};
 // 本机缓存：概况、进度、“我的资料”，以及上次和服务器对上的内容 base（多台设备同时修改时合并用，见 /merge.js）
 var KEY="zairyu-demo-v3";
 var P=clone(EMPTY), DONE={}, DOCS=[], BASE=null, SEL=null, DSEL=null, SNOOZE=null;
 // 服务器给的数据：节点资料、路线（PLAN.view）、提醒、判断、永驻体检、同城示例、环节和服务商类别的对照、事件种类、选方案
-var NODES=[], PLAN=null, VIEW=null, REM=[], ADV=[], PRC=null, CITYD=null, LINKS=[], CATS=[], EVTYPES=[], OPTS=null;
+var NODES=[], PLAN=null, VIEW=null, REM=[], ADV=[], PRC=null, CITYD=null, LINKS=[], CATS=[], EVTYPES=[], OPTS=null, ROAD=null;
 // 选方案：当前主题和用户选过的条件（各主题共用，例如电话卡的用量也用在第一年的预算里）
 var PL={topic:"phone"}, PLV={};
 var PLT=[["route","来日本走哪条路"],["degree","怎么取得学历"],["points","高度人才积分规划"],["phone","电话卡套餐"],["drive","驾照怎么拿"],["company","开公司费用"],["budget","第一年要准备多少钱"]];
@@ -105,6 +105,7 @@ function drawRoute(){
     else{var z2=el("button","ghost","今天先不办");z2.type="button";z2.onclick=function(){SNOOZE=V.today;toast("好，今天先休息，明天再提醒你。");renderRoute()};nx.appendChild(z2)}
     var b=el("button","act gold","看怎么办");b.type="button";b.onclick=function(){SEL=nq.id;renderRoute();focusDetail()};nx.appendChild(b);
   }else{nx.appendChild(el("h2",null,"当前没有待办任务"))}
+  drawGaps(V);
   route.textContent="";
   V.stages.forEach(function(name,i){
     var ns=V.nodes.filter(function(n){return n.stage===i}),app=ns.filter(function(n){return n.state!=="na"}),dn=app.filter(function(n){return n.state==="done"}).length;
@@ -121,16 +122,35 @@ function drawRoute(){
   });
   renderDetail();
 }
+// 离目标还差什么：服务器算好的几项（资料写的、你记录的），状态只用文字标，不打勾
+function drawGaps(V){
+  var ul=$("gaps");if(!ul)return;ul.textContent="";var G=V.goal||{gaps:[]};
+  $("gap-start").hidden=G.setup==="done";
+  G.gaps.forEach(function(x){var li=el("li"),d=el("div");d.setAttribute("data-gap",x.key);
+    var h=el("b",null,x.title+"　");d.appendChild(h);d.appendChild(el("span","tag"+(x.state==="ok"?" ok":x.state==="todo"?" info":""),x.state==="ok"?"已记录":x.state==="todo"?"待办":"还没记录"));
+    d.appendChild(el("small","gap-data","资料写的："+x.data));d.appendChild(el("small","gap-mine",x.mine.replace(/^你记录的：/,"你记录的：")));li.appendChild(d);
+    if(x.href){var a=el("a",null,x.href==="#start"?"去回答":x.href==="#goal"?"看路线图":"去办");a.href=x.href;if(x.node&&x.href==="#route")a.onclick=function(){SEL=x.node;renderRoute()};li.appendChild(a)}
+    ul.appendChild(li)});
+  if(!G.gaps.length)ul.appendChild(el("li",null,"按你记录的情况，路线图里暂时没有要补的项目。"));
+}
+// 改“标记完成的日期”（接后端的部分换成真的）
+var setDoneOn=function(){};
 function renderDetail(){
   var n=nodeOf(SEL),r=viewOf(SEL),d=$("detail");d.textContent="";if(!n||!r)return;
-  var dh=el("h2",null,n.t);dh.tabIndex=-1;d.appendChild(dh);d.appendChild(el("p","sum",n.sum));
+  var dh=el("h2",null,n.t);dh.tabIndex=-1;d.appendChild(dh);
+  // 复核标记：待复核时写明原因；复核过的显示是谁、哪天（不链接到服务商名单）
+  if(n.review){var rv=el("p","review-line");rv.appendChild(el("span","badge review",n.review.text));if(n.review.explain)rv.appendChild(el("small",null,n.review.explain));d.appendChild(rv)}
+  d.appendChild(el("p","sum",n.sum));
   var two=el("div","two"),a=el("div","box"),b=el("div","box");
   a.appendChild(el("h3",null,"怎么办"));var ol=el("ol","steps");n.steps.forEach(function(s){ol.appendChild(el("li",null,s))});a.appendChild(ol);
   b.appendChild(el("h3",null,"费用和时间"));var tb0=el("table");[["费用",n.cost],["用时",n.time],["期限",r.due?r.dueText:(r.note||"无法定期限")]].forEach(function(x){var tr=el("tr");tr.appendChild(el("th",null,x[0]));tr.appendChild(el("td",null,x[1]));tb0.appendChild(tr)});b.appendChild(tb0);
   two.appendChild(a);two.appendChild(b);d.appendChild(two);
   var row=el("div","row");
   if(r.state==="todo"){var c=el("button","act gold","办完了，领 "+r.xp+" 经验");c.type="button";c.setAttribute("data-k","done-toggle");c.onclick=function(){complete(n.id,true)};row.appendChild(c)}
-  else if(r.state==="done"){var u=el("button","ghost","取消完成");u.type="button";u.setAttribute("data-k","done-toggle");u.onclick=function(){complete(n.id,false)};row.appendChild(u)}
+  else if(r.state==="done"){var u=el("button","ghost","取消完成");u.type="button";u.setAttribute("data-k","done-toggle");u.onclick=function(){complete(n.id,false)};row.appendChild(u);
+    // 标记完成的日期：默认是点“办完了”的那天，可以改成实际办完的日子
+    if(r.doneOn){var dl=el("label",null,"标记完成的日期（可以改成实际办完的那天）"),di=el("input");di.type="date";di.id="done-on";di.value=r.doneOn;di.max=VIEW.today;dl.htmlFor="done-on";dl.appendChild(di);row.appendChild(dl);
+      var sb=el("button","ghost","改日期");sb.type="button";sb.setAttribute("data-k","done-on-save");sb.onclick=function(){if(di.value)setDoneOn(n.id,di.value)};row.appendChild(sb)}}
   else row.appendChild(el("span",null,"当前状态："+(r.note||"未解锁")));
   var mk=el("button","ghost","生成办事准备单");mk.type="button";mk.onclick=function(){prepSheet(n.id)};row.appendChild(mk);
   var ask=el("button","ghost","问助手");ask.type="button";ask.onclick=function(){openDrawer()};row.appendChild(ask);
@@ -298,18 +318,31 @@ function routeSheet(){
 
 /* ---------- 绑定和路由 ---------- */
 function bind(){
-  var m={"f-status":"status","f-entry":"entry","f-addr":"addr","f-exp":"exp","f-ins":"ins","f-age":"age","f-lic":"lic","f-pr":"pr","p-arrive":"arrive","p-married":"married","p-work":"work","p-hsp":"hsp","p-jp":"jp","p-pay":"pay"};
-  Object.keys(m).forEach(function(id){var e=$(id),k=m[id],chk=e.type==="checkbox";if(chk)e.checked=!!P[k];else e.value=P[k]||"";
-    e.onchange=function(){P[k]=chk?e.checked:e.value;save();SEL=null;renderPR();if(PL.topic==="drive")renderPlans()}});
+  var m={"f-status":"status","f-entry":"entry","f-addr":"addr","f-exp":"exp","f-ins":"ins","f-age":"age","f-lic":"lic","f-goal":"lifeGoal","p-arrive":"arrive","p-married":"married","p-work":"work","p-hsp":"hsp","p-jp":"jp"};
+  Object.keys(m).forEach(function(id){var e=$(id),k=m[id],chk=e.type==="checkbox";if(chk)e.checked=!!P[k];else e.value=k==="lifeGoal"?(P.lifeGoal||(P.pr?"pr":"")):(P[k]||"");
+    // 长期打算和旧的“以永驻为目标”（pr）一起改，两项保持一致（服务器也会对齐）
+    e.onchange=function(){P[k]=chk?e.checked:e.value;if(k==="lifeGoal")P.pr=e.value==="pr";save();SEL=null;renderPR();if(PL.topic==="drive")renderPlans()}});
 }
-function renderAll(){renderLinks();renderCity();renderRoute();renderAdvice();renderInq();renderRem();renderPR();renderPV();renderDocs();renderPlans();if($("drawer").classList.contains("on"))chips()}
+function renderAll(){renderLinks();renderCity();renderRoute();renderAdvice();renderInq();renderRem();renderPR();renderPV();renderDocs();renderPlans();renderGoal();if($("drawer").classList.contains("on"))chips()}
+// 目标页（我的路线图）：数据由接后端的部分读（GET /roadmap）
+var loadRoad=function(){};
+function renderGoal(){if(window.ZStart)ZStart.drawGoal(ROAD,{ask:function(){quickInquiry("5-1","gyosei")}})}
 function show(){
-  var v=(location.hash||"#route").slice(1);if(!$("v-"+v)||(v==="forms"&&$("nav-forms").hidden))v="route";
+  // 永驻体检并进了“目标”页：旧的 #pr-check 打开目标页并滚到永驻体检
+  var v=(location.hash||"#route").slice(1),anchor=null;if(v==="pr-check"){v="goal";anchor="pr-check"}
+  if(!$("v-"+v)||(v==="forms"&&$("nav-forms").hidden))v="route";
   Array.prototype.forEach.call(document.querySelectorAll(".view"),function(x){x.classList.toggle("on",x.id==="v-"+v)});
   Array.prototype.forEach.call(document.querySelectorAll("#nav a"),function(a){if(a.getAttribute("href")==="#"+v)a.setAttribute("aria-current","page");else a.removeAttribute("aria-current")});
+  if(v==="start"&&window.ZStart)ZStart.draw();
+  if(v==="goal")loadRoad();
+  if(anchor){var t=$(anchor);if(t)t.scrollIntoView({block:"start"})}
 }
 // “从零开始”：清空概况和进度（接后端的部分会先确认）
-var fresh0=function(){P=clone(EMPTY);P.status="short";P.pr=true;DONE={};SEL=null;save();bind();renderPR();toast("已从第0关重新开始")};
+var fresh0=function(){P=clone(EMPTY);P.status="short";P.pr=true;P.lifeGoal="pr";DONE={};SEL=null;save();bind();renderPR();toast("已从第0关重新开始")};
+$("f-restart").onclick=function(){if(window.ZStart)ZStart.restart();location.hash="#start"};
+// 这一年：打开时才读
+$("ys").addEventListener("toggle",function(){if($("ys").open)loadYear()});
+var loadYear=function(){};
 $("fresh").onclick=function(){fresh0()};
 $("t-add").onclick=function(){var a=$("t-from").value,b=$("t-to").value;if(a&&b&&b>=a){P.trips.push([a,b]);P.trips.sort();save();renderPR();$("t-from").value="";$("t-to").value=""}else toast("请填出国和回国日期，回国不能早于出国")};
 $("ask-b").onclick=function(){var t=$("ask-t"),q=t.value.trim();t.value="";ask(q)};
@@ -325,7 +358,7 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
   if(!/^https?:$/.test(location.protocol)){var s0=$("sync-state");s0.hidden=false;s0.textContent="这个页面要通过在留导航的服务器打开才能用。";return}
   // AK：账号；DK：本机有修改还没存到服务器（值是账号 id）；OK：本机缓存的概况属于哪个账号
   var AK="zairyu-account",DK="zairyu-unsaved",OK="zairyu-cache-owner";
-  var acct=null,started=false,installed=false,booting=false,bootT=null,bootN=0,gone=false;
+  var acct=null,started=false,installed=false,booting=false,bootT=null,bootN=0,gone=false,fresh=false;
   var timer=null,retryT=null,retryN=0,sending=null,again=false,unsaved=false;
   var PROV=[],PICK={},SINQ=[],SHOWN="",FATT=null; // FATT：要附上的文书准备（FORMS 的“交给行政书士确认”设好）
   function lsGet(k){try{return localStorage.getItem(k)}catch(e){return null}}
@@ -394,7 +427,7 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
     return sending;
   }
   // 合并冲突时提示用的项目名：取“我的情况”和“永驻体检”表单上的文字
-  function fieldName(k){var ids={status:"f-status",entry:"f-entry",addr:"f-addr",exp:"f-exp",ins:"f-ins",age:"f-age",lic:"f-lic",pr:"f-pr",arrive:"p-arrive",married:"p-married",work:"p-work",hsp:"p-hsp",jp:"p-jp",pay:"p-pay"},e=ids[k]&&$(ids[k]),l=e&&e.closest("label");
+  function fieldName(k){var ids={status:"f-status",entry:"f-entry",addr:"f-addr",exp:"f-exp",ins:"f-ins",age:"f-age",lic:"f-lic",lifeGoal:"f-goal",pr:"f-goal",arrive:"p-arrive",married:"p-married",work:"p-work",hsp:"p-hsp",jp:"p-jp"},e=ids[k]&&$(ids[k]),l=e&&e.closest("label");
     return l?String(l.childNodes[0]&&l.childNodes[0].nodeType===3?l.childNodes[0].textContent:l.textContent).trim().slice(0,16):k}
   function push(){
     if(!acct)return;
@@ -408,6 +441,11 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
   window.addEventListener("pagehide",function(){if(started&&acct&&timer){clearTimeout(timer);timer=null;var b={profile:P,done:DONE};if(BASE&&typeof BASE.version==="number")b.version=BASE.version;api("PUT","/users/"+acct.id+"/state",b,true).catch(function(){})}});
 
   function loadEvents(){return api("GET","/users/"+acct.id+"/events").then(function(l){renderEv(l)})}
+  // 我的路线图（目标页打开时读）、这一年（展开时读）、改标记完成的日期
+  loadRoad=function(){if(!acct||!started)return;var id=acct.id;api("GET","/users/"+id+"/roadmap").then(function(r){if(!acct||acct.id!==id)return;ROAD=r;renderGoal()}).catch(function(e){toast("路线图没有读出来："+why(e))})};
+  loadYear=function(){if(!acct||!started)return;var st=$("ys-state");st.textContent="正在读取…";
+    api("GET","/users/"+acct.id+"/year-summary").then(function(r){var ul=$("ys-list");ul.textContent="";r.lines.forEach(function(t){ul.appendChild(el("li",null,t))});st.textContent="已按你在本应用里的记录整理（"+ymdText(r.from)+"至"+ymdText(r.to)+"）"}).catch(function(e){st.textContent="没有读出来："+why(e)})};
+  setDoneOn=function(id,on){if(!acct||!started)return;api("PUT","/users/"+acct.id+"/tasks/"+id+"/done",{done:true,on:on}).then(function(){toast("已改好标记完成的日期");return refresh()}).catch(function(e){toast(why(e))})};
   // 服务器按现在存着的内容算好的路线、提醒、判断、永驻体检、同城示例；之后再读当前主题的选方案
   var refreshN=0;
   function refresh(){
@@ -417,6 +455,7 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
       if(n!==refreshN)return;
       PLAN=r[0];VIEW=r[0].view;REM=r[1];ADV=r[2];PRC=r[3];CITYD=r[4];
       renderRoute();renderAdvice();renderRem();renderPR();renderCity();if($("drawer").classList.contains("on"))chips();
+      if($("v-goal").classList.contains("on"))loadRoad();if($("ys").open)loadYear();
       return loadOptions();
     }).catch(function(e){if(n===refreshN)toast("有些内容没有读出来："+why(e))});
   }
@@ -662,7 +701,11 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
         var hit=r&&r.deadlines;
         toast(hit?"已记下，期限已加进提醒":"已记下。按你现在填的身份，这里没有登记到对应的期限；这不代表没有别的手续，请以入管厅或区役所的说明为准")}).catch(function(e){toast(why(e))})};
     row.appendChild(sel);row.appendChild(dt);row.appendChild(bt);box.appendChild(row);
-    var ul=el("ul","rem");list.forEach(function(ev){var li=el("li");li.appendChild(el("span",null,ev.label));li.appendChild(el("time",null,ev.date));var x=el("button","ghost","删除");x.type="button";x.setAttribute("aria-label","删除这条记录："+ev.label+" "+ev.date);x.onclick=function(){api("DELETE","/users/"+acct.id+"/events/"+ev.id).then(loadEvents).then(refresh).catch(function(e){toast(why(e))})};li.appendChild(x);ul.appendChild(li)});box.appendChild(ul);
+    var ul=el("ul","rem");list.forEach(function(ev){var li=el("li");li.appendChild(el("span",null,ev.label+(ev.doneOn?"（你标了已办："+ymdText(ev.doneOn)+"）":"")));li.appendChild(el("time",null,ev.date));
+      // “我已经办了”：记下今天，用在“这一年帮你守住了什么”里（只是你自己的记录）
+      var dn=el("button","ghost",ev.doneOn?"取消“已办”":"我已经办了");dn.type="button";dn.setAttribute("data-k","ev-done-"+ev.id);dn.setAttribute("aria-label",(ev.doneOn?"取消已办：":"我已经办了：")+ev.label+" "+ev.date);
+      dn.onclick=function(){api("PUT","/users/"+acct.id+"/events/"+ev.id+"/done",{done:!ev.doneOn}).then(function(){toast(ev.doneOn?"已取消":"已记下：这件事你已经办了");return loadEvents()}).then(refresh).catch(function(e){toast(why(e))})};li.appendChild(dn);
+      var x=el("button","ghost","删除");x.type="button";x.setAttribute("aria-label","删除这条记录："+ev.label+" "+ev.date);x.onclick=function(){api("DELETE","/users/"+acct.id+"/events/"+ev.id).then(loadEvents).then(refresh).catch(function(e){toast(why(e))})};li.appendChild(x);ul.appendChild(li)});box.appendChild(ul);
   }
   // 助手准备的咨询草稿：只显示，不发送。用户勾选同意并点“发送给服务商”后，才由页面调 POST /inquiries。
   function draftCard(d){
@@ -842,8 +885,10 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
       // 只有服务器明确回答 401 或 404（没有这个账号或令牌不对）才丢掉本机保存的账号；连不上、5xx、429 都留着账号等重试
       return api("GET","/users/"+acct.id).catch(function(e){if(e.status!==401&&e.status!==404)throw e;acct=null;gone=true;unsaved=false;[AK,DK,OK].forEach(lsDel);accountUi();return null})})
     // 没有账号：同意后新建，或用邮箱找回。有账号（含刚找回的）：同意的条款版本旧了就先重新同意。
-    .then(function(u){return api("GET","/terms").then(function(t){if(u)return reconsent(u,t);note("");return consent(t.version).then(function(nu){return reconsent(nu,t)})})})
-    .then(function(u){booting=false;return start(u)})
+    .then(function(u){return api("GET","/terms").then(function(t){if(u)return reconsent(u,t);note("");return consent(t.version).then(function(nu){fresh=true;return reconsent(nu,t)})})})
+    .then(function(u){booting=false;return start(u).then(function(){
+      // 新账号、或者直接打开首页而开始的问题还没答过（setup 为空）：先到“开始的四个问题”。不是弹窗，导航照常能用
+      if(acct&&(fresh||(!location.hash&&P.setup==="")))location.hash="#start";fresh=false})})
     .catch(function(e){
       booting=false;if(started)return;
       // 页面要连着在留导航的服务器才能用：没有离线的演示模式

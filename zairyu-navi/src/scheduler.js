@@ -6,7 +6,7 @@
 // 运行方式：npm start 时设 REMINDERS_ENABLED=1（进程里的定时器）；或者由 cron 跑 npm run remind（跑一轮就退出）。
 const crypto = require('node:crypto');
 const path = require('node:path');
-const createEngine = require('./engine');
+const { engineFor } = require('./state');
 const { TEXTS, deliverOutbox } = require('./mailer');
 
 const STAGES = [7, 1, 0]; // 到期前几天各发一封
@@ -33,7 +33,7 @@ function createScheduler(opts) {
   // 这个账号眼下 0 到 7 天内到期的提醒。办完的任务、删掉的事件、改过的日期，引擎算出来就已经没有了。
   function dueItems(u, ms) {
     const today = jstDayMs(ms), out = [], seen = new Set();
-    const eng = createEngine({ profile: u.profile, done: u.done, plan: u.plan, auth: u.auth, events: store.listEvents(u.id), now: ms });
+    const eng = engineFor(store, u, ms);
     for (const r of eng.reminders()) {
       if (!TAGS.has(r.tag) || NOT_A_DEADLINE.test(r.txt)) continue;
       const daysLeft = Math.round((Date.parse(r.date + 'T00:00:00Z') - today) / DAY);

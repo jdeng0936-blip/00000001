@@ -3,9 +3,10 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const createEngine = require('./engine');
+const { engineFor: engineOfUser } = require('./state');
 const { createStore, CODE_TTL_MS, PROOF_TTL_MS } = require('./store');
 
-const { EVENTS_MAX, validateProfilePatch, validateInquiry, validateApplication, assertNoClaims, checkLicense, assertListingText, feeModelOf, LICENSE_RULES, isDate, assertNoSensitive, sensitiveLabel, normalizeEmail, maskEmail, HttpError } = require('./validate');
+const { EVENTS_MAX, finishProfilePatch, validateProfilePatch, validateInquiry, validateApplication, assertNoClaims, checkLicense, assertListingText, feeModelOf, LICENSE_RULES, isDate, assertNoSensitive, sensitiveLabel, normalizeEmail, maskEmail, HttpError } = require('./validate');
 const assistant = require('./assistant');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
@@ -187,7 +188,7 @@ function acceptsGzip(h) {
 // 一行一个 JSON：时间、请求编号、方法、路由的模板（/api/users/:id/plan，不是真实地址）、状态码、耗时。
 // 不写请求体、查询参数（退订链接的令牌在查询参数里）、令牌、邮箱；来源地址只在 TRUST_PROXY=1 时写，并且截短（IPv4 去掉最后一段，IPv6 只留前 3 段）。
 // 路由模板：已知的固定段原样写，其余（账号编号、节点编号、申请编号等）按前一段换成参数名，所以日志里不会出现用户能随意写进去的内容。
-const ROUTE_WORDS = new Set(['admin', 'reject', 'old', 'verify', 'reminders', 'run', 'me', 'invoices', 'inquiries', 'code', 'providers', 'done', 'void', 'status', 'request-changes', 'reply', 'paid', 'approve', 'active', 'notify', 'webhook', 'recover', 'outbox', 'open', 'categories', 'billing', 'applications', 'users', 'unsubscribe', 'terms', 'provider-unsubscribe', 'provider-terms', 'provider-claim', 'provider-apply', 'provider', 'options', 'nodes', 'links', 'health', 'ready', 'event-types', 'auth', 'consent', 'email', 'sessions', 'events', 'state', 'profile', 'tasks', 'plan', 'advice', 'pr-check', 'city', 'chat', 'confirm', 'forms', 'form-drafts', 'form', 'review']);
+const ROUTE_WORDS = new Set(['admin', 'reject', 'old', 'verify', 'reminders', 'run', 'me', 'invoices', 'inquiries', 'code', 'providers', 'done', 'void', 'status', 'request-changes', 'reply', 'paid', 'approve', 'active', 'notify', 'webhook', 'recover', 'outbox', 'open', 'categories', 'billing', 'applications', 'users', 'unsubscribe', 'terms', 'provider-unsubscribe', 'provider-terms', 'provider-claim', 'provider-apply', 'provider', 'options', 'nodes', 'links', 'health', 'ready', 'event-types', 'auth', 'consent', 'email', 'sessions', 'events', 'state', 'profile', 'tasks', 'plan', 'advice', 'pr-check', 'city', 'chat', 'confirm', 'forms', 'form-drafts', 'form', 'review', 'roadmap', 'year-summary']);
 const ROUTE_PARAM = { users: ':id', tasks: ':nodeId', events: ':eid', options: ':topic', nodes: ':id', inquiries: ':id', providers: ':id', applications: ':id', invoices: ':id', 'provider-apply': ':ref', webhook: ':method', forms: ':formId', 'form-drafts': ':did' };
 function routeOf(pathname, webFiles) {
   if (!pathname.startsWith('/api/')) return pathname === '/' ? '/' : webFiles.has(pathname.slice(1)) ? pathname : '/*';
@@ -236,7 +237,17 @@ function createApp(opts) {
   const limIp = (req) => limIpOf(clientIp(req));
   // 引擎用的“今天”：传了 now 就固定用它；只传了 clock（测试里拨时间）就跟着 clock 走；都没传用真实时间。
   const nowOf = () => opts.now || (opts.clock ? clock() : undefined);
-  const engineFor = (u) => createEngine({ profile: u.profile, done: u.done, plan: u.plan, auth: u.auth, events: store.listEvents(u.id), now: nowOf() });
+  const engineFor = (u) => engineOfUser(store, u, nowOf());
+  // 日本时间的今天（YYYY-MM-DD），和引擎的“今天”同一个来源
+  const jstTodayIso = () => { const t = nowOf(); const ms = t == null ? Date.now() : new Date(t).getTime(); return new Date((isNaN(ms) ? Date.now() : ms) + 9 * HOUR).toISOString().slice(0, 10); };
+  // 建账号那天（日本时间）：用户改“标记完成的日期”不能早于它
+  const createdIso = (u) => new Date(Date.parse(u.createdAt) + 9 * HOUR).toISOString().slice(0, 10);
+  // 任务标记完成的日期：给了 on 就用（不早于建账号的日子、不晚于今天），否则今天
+  const doneOnOf = (u, on) => {
+    if (on == null) return jstTodayIso();
+    if (!isDate(on) || on > jstTodayIso() || on < createdIso(u)) throw new HttpError(422, 'on 须为 YYYY-MM-DD，不早于建账号的日子（' + createdIso(u) + '）、不晚于今天');
+    return on;
+  };
   const adminToken = opts.adminToken || process.env.ADMIN_TOKEN || null;
   const admins = adminTokens(opts.adminTokens !== undefined ? opts.adminTokens : process.env.ADMIN_TOKENS).concat(adminToken ? [{ name: 'admin', token: adminToken }] : []);
   const bearer = (req) => (/^Bearer (.+)$/.exec(req.headers.authorization || '') || [])[1];
@@ -445,7 +456,8 @@ function createApp(opts) {
       return [r.ok ? 200 : 503, r];
     }
     if (seg[1] === 'nodes' && m === 'GET') {
-      const full = (n) => Object.assign({}, n, { rows: n.rows.map((r) => ({ key: r[0], value: r[1], verified: !!r[2] })), links: ref.linksOf(n.id).map((l) => ({ category: l[1], what: l[2], bring: l[3] })) });
+      // review：复核标记（待复核，或复核过的人和日期）；rawHash 是内部核对用的，不发
+      const full = (n) => { const o = Object.assign({}, n, { rows: n.rows.map((r) => ({ key: r[0], value: r[1], verified: !!r[2] })), links: ref.linksOf(n.id).map((l) => ({ category: l[1], what: l[2], bring: l[3] })), review: ref.reviewOf(n) }); delete o.rawHash; delete o.unverified; return o; };
       // ?full=1：全部节点的完整资料（网页打开时读一次）
       if (!seg[2]) return url.searchParams.get('full') === '1' ? ref.NODES.map(full) : ref.NODES.map((n) => ({ id: n.id, stage: n.s, title: n.t, summary: n.sum }));
       const n = ref.NODES.find((x) => x.id === seg[2]); if (!n) throw new HttpError(404, '没有这个节点');
@@ -909,25 +921,46 @@ function createApp(opts) {
           // deadlines：按现在的身份，这件事产生几条期限（0 时网页说明“这里没有登记到对应的期限”，不说没有法定期限）
           return [201, { id: store.addEvent(u.id, { type: b.type, date: b.date, note: b.note }), deadlines: engineFor(u).eventDeadlines({ type: b.type, date: b.date }).length }];
         }
-        if (m === 'DELETE' && seg[4]) { if (!store.deleteEvent(u.id, seg[4])) throw new HttpError(404, '没有这个事件'); return [204, null]; }
+        if (m === 'DELETE' && seg[4] && !seg[5]) { if (!store.deleteEvent(u.id, seg[4])) throw new HttpError(404, '没有这个事件'); return [204, null]; }
+        // “我已经办了”：body { done: true, on?: 日期（默认今天，不早于事件那天、不晚于今天） } 或 { done: false } 取消
+        if (m === 'PUT' && seg[4] && seg[5] === 'done' && !seg[6]) {
+          const b = body || {};
+          if (typeof b.done !== 'boolean') throw new HttpError(422, 'done 须为 true 或 false');
+          for (const k of Object.keys(b)) if (k !== 'done' && k !== 'on') throw new HttpError(422, '未知字段：' + k);
+          const ev = store.listEvents(u.id).find((x) => x.id === seg[4]);
+          if (!ev) throw new HttpError(404, '没有这个事件');
+          let on = null;
+          if (b.done) {
+            on = b.on == null ? jstTodayIso() : b.on;
+            if (!isDate(on) || on > jstTodayIso() || on < ev.date) throw new HttpError(422, 'on 须为 YYYY-MM-DD，不早于这件事的日期（' + ev.date + '）、不晚于今天');
+          }
+          limit(rules(wl.evUser, 'ev-u', u.id), '记录得太频繁');
+          store.setEventDone(u.id, ev.id, on);
+          return { id: ev.id, doneOn: on };
+        }
       }
       if (sub === 'state' && m === 'PUT') {
         // 网页端整体同步：概况和已完成的任务一起存。带 version 时只在服务器上还是这个版本时才存，否则 409 并返回现在的内容。
         const b = body || {};
         const expected = versionOf(b);
-        const profile = validateProfilePatch(b.profile || {});
+        const profile = finishProfilePatch(validateProfilePatch(b.profile || {}), u.profile, jstTodayIso());
         const done = {};
         for (const k of Object.keys(b.done || {})) { if (!nodeIds.has(k)) throw new HttpError(422, '节点无效：' + k); if (b.done[k]) done[k] = true; }
         if (expected != null && expected !== u.version) return conflict(u);
+        // 标记完成的日期：新标完成的任务记下当时（存之前算）的期限和今天；取消完成的删掉。存成功之后才写（409 时什么都不写）
+        const before = u.done || {}, R = engineFor(u).compute();
+        const added = Object.keys(done).filter((k) => !before[k]), removed = Object.keys(before).filter((k) => before[k] && !done[k]);
         Object.assign(u.profile, profile); u.done = done;
         const v = store.saveUser(u, 'state.sync', null, expected);
         if (v == null) return conflict(u);
+        for (const k of added) store.logDone(u.id, k, R[k] && R[k].due ? R[k].due.toISOString().slice(0, 10) : null, jstTodayIso());
+        for (const k of removed) store.unlogDone(u.id, k);
         return { ok: true, version: v };
       }
       if (sub === 'profile' && m === 'PATCH') {
         // 只改传了的字段。body 里可以带 version（同上）；新的版本号在响应头 x-state-version 里
         const b = Object.assign({}, body || {}), expected = versionOf(b); delete b.version;
-        const patch = validateProfilePatch(b);
+        const patch = finishProfilePatch(validateProfilePatch(b), u.profile, jstTodayIso());
         if (expected != null && expected !== u.version) return conflict(u);
         Object.assign(u.profile, patch);
         const v = store.saveUser(u, 'profile.update', { keys: Object.keys(b) }, expected);
@@ -936,17 +969,35 @@ function createApp(opts) {
       }
       if (sub === 'tasks' && seg[4] && seg[5] === 'done' && m === 'PUT') {
         if (!nodeIds.has(seg[4])) throw new HttpError(404, '没有这个节点');
+        // body { done: false } 取消；{ done: true, on?: 日期 } 标记完成，on 是实际办完的日子（默认今天，见 doneOnOf）。已经完成的任务带 on 时只改日期
         const on = !body || body.done !== false;
+        let st = null, doneOn = null;
         if (on) {
-          const st = engineFor(u).compute()[seg[4]];
+          st = engineFor(u).compute()[seg[4]];
           if (st.state === 'locked') throw new HttpError(409, '这个任务还没解锁：' + (st.note || ''));
+          doneOn = doneOnOf(u, body && body.on);
+          if (u.done[seg[4]] && body && body.on != null) {
+            const lg = store.getDoneLog(u.id, seg[4]);
+            store.logDone(u.id, seg[4], lg ? lg.dueOn : null, doneOn);
+            return engineFor(u).plan();
+          }
           u.done[seg[4]] = true;
         } else delete u.done[seg[4]];
         store.saveUser(u, 'task.done', { id: seg[4], on });
+        if (on) { if (!store.getDoneLog(u.id, seg[4]) || (body && body.on != null)) store.logDone(u.id, seg[4], st.due ? st.due.toISOString().slice(0, 10) : null, doneOn); }
+        else store.unlogDone(u.id, seg[4]);
         return engineFor(u).plan();
       }
       // view：网页“闯关”页用的进度和每个任务的状态、期限（get_plan 工具的结果不带它）
       if (sub === 'plan' && m === 'GET') { const e = engineFor(u); return Object.assign(e.plan(), { view: e.routeView() }); }
+      // 我的路线图：按长期打算整理的资料写的条件和你记录的情况（不判断能否获批）
+      if (sub === 'roadmap' && !seg[4] && m === 'GET') return engineFor(u).roadmap();
+      // 这一年帮你守住了什么：to 是这一年的最后一天（默认今天，不能晚于今天）
+      if (sub === 'year-summary' && !seg[4] && m === 'GET') {
+        const to = url.searchParams.get('to') || jstTodayIso();
+        if (!isDate(to) || to > jstTodayIso()) throw new HttpError(422, 'to 须为 YYYY-MM-DD，且不晚于今天');
+        return engineFor(u).yearSummary(to);
+      }
       // date 是日本时间的日历日（YYYY-MM-DD 的文字，不是时刻）；src 是事件期限的依据（法条、官方页面），没有则为 null；
       // dateText 是写成“2026年12月1日”的同一天，days 是离今天（日本时间）几天，过了是负数
       if (sub === 'reminders' && m === 'GET') { const e = engineFor(u), t = e.today(); return e.reminders().map((r) => ({ date: r.date, text: r.txt, tag: r.tag, src: r.src || null, dateText: e.fmt(r.d), days: e.days(t, r.d) })); }

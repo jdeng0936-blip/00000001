@@ -92,6 +92,8 @@ function nextQuest(R){
   return t[0]||null;
 }
 var EVENTS=[];
+// 任务标记完成的日期（store 的 done_log：{ nodeId, doneOn, dueOn }），只给“这一年”用
+var DONELOG=[];
 // mail、msrc：提醒邮件里用的说明和依据。邮件要经过邮件服务商，写法不分在留资格（从文字和链接看不出收件人是哪一种）；没有 mail 的规则，txt 本身就不分在留资格。
 var JOB_MAIL="工作、学校等所属机关有变动（离开或加入）：自变动之日起14天内，向入管提交所属机关的届出（契约机关或活动机关，按自己的情况交其中一种）；离开和加入各申报一次，各有14天";
 var JOB_MSRC={law:"入管法第19条の16",title:"入管厅：所属（契约）机关届出",url:"https://www.moj.go.jp/isa/applications/procedures/nyuukokukanri10_00015.html",more:[{title:"入管厅：所属（活动）机关届出",url:"https://www.moj.go.jp/isa/applications/procedures/nyuukokukanri10_00014.html"}]};
@@ -259,7 +261,10 @@ var R9_FORMS="9. 用户请你整理清单、窗口话术、给专业人士的咨
 function swapOnce(s,re,to){var m=s.match(re);if(!m||s.split(m[0]).length!==2)throw new Error("engine.js：SYS 里找不到要替换的一段："+re);return s.replace(m[0],function(){return to})}
 var SYS_FORMS=swapOnce(swapOnce(SYS,/D 官方文书制作（[^\n]*\n/,D_FORMS),/9\. 用户请你整理清单[^\n]*文书不制作。/,R9_FORMS);
 var STATUS_NAME={none:"尚无签证（人在中国）",short:"短期滞在（旅游签）",student:"留学",work:"技术·人文知识·国际业务",hsp:"高度专门职",family:"家族滞在",spouse:"日本人或永住者的配偶",ssw:"特定技能",biz:"经营·管理",pr:"永住者"};
-function profileText(){return "身份="+(STATUS_NAME[P.status]||"未知")+"；入境日="+(P.entry||"未填")+"；定下住所日="+(P.addr||"未填")+"；在留期满日="+(P.exp||"未填")+"；公司社保="+(P.ins?"是":"否")+"；20至59岁="+(P.age?"是":"否")+"；有符合条件的中国驾照="+(P.lic?"是":"否")+"；永驻目标="+(P.pr?"是":"否")}
+var KIDS_LABEL={none:"没有孩子",jp:"孩子在日本",cn:"孩子在中国",both:"日本和中国都有"},PARENTS_LABEL={yes:"想接父母来",no:"不打算接父母来",maybe:"还没想好"},JOB_LABEL={none:"现在没有工作",company:"在公司上班",own:"自己经营",cn:"在中国工作"};
+// 给助手的概况：家庭只写类别；积分条件只写填了几项，不写年收、年龄的数值
+function profileText(){var c=P.cond&&typeof P.cond==="object"?Object.keys(P.cond).length:0;return "身份="+(STATUS_NAME[P.status]||"未知")+"；入境日="+(P.entry||"未填")+"；定下住所日="+(P.addr||"未填")+"；在留期满日="+(P.exp||"未填")+"；公司社保="+(P.ins?"是":"否")+"；20至59岁="+(P.age?"是":"否")+"；有符合条件的中国驾照="+(P.lic?"是":"否")+"；永驻目标="+(goalOf()==="pr"?"是":"否")+
+  "；长期打算="+(GOAL_LABEL[goalOf()]||"未填")+(goalOf()==="return"&&GOAL_YEARS[P.goalYears]?"（"+GOAL_YEARS[P.goalYears]+"）":"")+"；家庭（类别）="+[SPOUSE_LABEL[P.spouseKind],KIDS_LABEL[P.kids],PARENTS_LABEL[P.parents]].filter(Boolean).join("、")+(P.spouseKind||P.kids||P.parents?"":"未填")+"；工作="+(JOB_LABEL[P.job]||"未填")+"；积分条件="+(c?"已填 "+c+" 项":"未填")}
 function planData(){var R=compute();return NODES.map(function(n){var r=R[n.id];return {id:n.id,title:n.t,state:r.state,note:r.note,due:r.due?fmt(r.due):"",cost:n.cost}}).filter(function(x){return x.state!=="na"})}
 function isDate(s){var m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(typeof s==="string"?s:"");if(!m)return false;var d=new Date(Date.UTC(+m[1],+m[2]-1,+m[3]));return d.getUTCFullYear()===+m[1]&&d.getUTCMonth()===+m[2]-1&&d.getUTCDate()===+m[3]}
 var JOBS=[["中文客服","正社员","pro","大阪市中央区"],["贸易公司翻译和事务","正社员","pro","大阪市北区"],["软件工程师","正社员","pro","大阪市淀川区"],["便利店店员","兼职","site","大阪市浪速区"],["餐厅后厨","兼职","site","大阪市中央区"],["仓库分拣","兼职","site","堺市"]];
@@ -380,7 +385,7 @@ function hspPoints(s){
 }
 function pointsOptions(){
   var cur=hspPoints(PL),o=[],cand=[],T=OPT.topics.points,it=function(id){return optItem("points",id)},now=it("current");
-  function lvl(n){return n>=80?"达到80分：以80分以上被认定满1年，可作为永驻申请的在留期间要件之一":n>=70?"达到70分：可考虑申请高度专门职；以70分以上被认定满3年，可作为永驻申请的在留期间要件之一":"还差 "+(70-n)+" 分到70分"}
+  var lvl=hspLevel;
   o.push({name:"你现在的分数",price:cur.total+" 分",sub:lvl(cur.total),pts:Object.keys(cur.b).map(function(k){return k+"："+cur.b[k]+" 分"}).concat(+PL.pInc<300?["专门技术类要求年收300万日元以上，你现在不满足"]:[]),src:now.src,st:now.st,score:-9,checkedOn:now.checkedOn});
   // x：data/options.json 里的一种做法（名称、要改的条件 chg、花费、时间、说明、排序 rank）；over 换掉名称和条件（年收那一条按差多少填）
   function tryIt(x,over,link,off){var name=over?over.name:x.name,chg=over?over.chg:x.chg,notes=x.notes==="{certNote}"?T.certNote:x.notes,rank=x.rank;
@@ -413,6 +418,9 @@ DONE = Object.assign({}, state.done || {});
 if (state.plan) Object.keys(state.plan).forEach(function(k){ if (k in PL || k === 'subs') PL[k] = state.plan[k]; });
 if (state.auth) Object.assign(AUTH, state.auth);
 if (Array.isArray(state.events)) EVENTS = state.events;
+if (Array.isArray(state.doneLog)) DONELOG = state.doneLog;
+// 开始的问题里填的积分条件（cond）是这个人条件的唯一来源：选方案的积分规划（带账号的）和路线图用同一份，年龄按同一个规则往后加（condNow）
+(function(){ var c = condNow(); Object.keys(c).forEach(function(k){ if (k in PL) PL[k] = c[k]; }); })();
 function conv(x){ return typeof x === 'string' ? cny(x) : x }
 // get_options 每个主题认的条件（键就是上面各个 xxxOptions 读的 PL 字段）。值为数组时只认这些值；"num" 是数字。
 // 助手的工具说明由这张表生成，所以加了新条件要在这里登记，否则会被当成无效条件忽略。
@@ -454,12 +462,151 @@ function routeView(){
   var R=compute(),pg=progress(R),nq=nextQuest(R),t=today(),ent=D(P.entry);
   return {today:iso(t),stages:STAGES,titles:TITLES,level:pg.level,xp:pg.xp,max:pg.max,done:pg.done,total:pg.total,clear:pg.clear,next:nq?nq.id:null,
     dayInJapan:ent?days(ent,t)+1:0,legalDone:NODES.filter(function(n){return LEGAL[n.id]&&R[n.id].state==="done"}).length,
-    nodes:NODES.map(function(n){var r=R[n.id];return {id:n.id,stage:n.s,title:n.t,state:r.state,note:r.note,due:r.due?iso(r.due):"",dueFmt:r.due?fmt(r.due):"",dueText:dueText(r.due),dueDays:r.due?days(t,r.due):null,xp:xpOf(n.id),legal:!!LEGAL[n.id]}})};
+    nodes:NODES.map(function(n){var r=R[n.id],lg=DONELOG.filter(function(x){return x.nodeId===n.id})[0];return {id:n.id,stage:n.s,title:n.t,state:r.state,note:r.note,due:r.due?iso(r.due):"",dueFmt:r.due?fmt(r.due):"",dueText:dueText(r.due),dueDays:r.due?days(t,r.due):null,xp:xpOf(n.id),legal:!!LEGAL[n.id],doneOn:r.state==="done"&&lg?lg.doneOn:""}}),
+    // 离目标还差什么（首页面板）；setup：开始的问题答完了没有
+    goal:{goal:goalOf(),label:GOAL_LABEL[goalOf()]||"",setup:P.setup||"",gaps:goalGaps()}};
 }
-function plan(){ var R = compute(), nq = nextQuest(R), pg = progress(R); return { profile: profileText(), next: nq ? { id: nq.id, title: nq.t } : null, level: pg.level, done: pg.done, total: pg.total, tasks: planData(),
+/* ---------- 长期目标：路线图、离目标还差什么、这一年、复核标记 ----------
+   合规：这里写的只有“资料写的条件”（节点资料的原话、选方案数据里的 prNote）和“你记录的情况”（用户自己填的、标的），
+   不判断能不能批、够不够条件；日期只用永驻体检（prCheck）已经算出来的那一个，别的路线不给日期。个别判断一律转给行政书士。
+   test/engine.test.js 的 assertNoJudgment 查这里写出来的每一句。 */
+var GOAL_LABEL={pr:"永住（不换国籍，长期住在日本）",nat:"入籍（取得日本国籍）",return:"几年后回国",work:"长期在日本工作",undecided:"还没想好"};
+var GOAL_YEARS={"1-3":"1到3年后","3-5":"3到5年后","5+":"5年以后"};
+var KIDS_HERE={jp:1,both:1};
+// 每个长期打算相关的任务（不存在的编号跳过：后面加的节点会自动出现）
+var GOAL_NODES_ALL={pr:["5-1","5-2","5-3","5-4","4-3"],nat:["5-5"],return:["4-9","6-7"],work:["4-1","4-2","4-4","4-5","6-1"],undecided:[]};
+// 不管打算怎样，人人都要的几件
+var COMMON_BASE=["1-1","1-3","1-4","4-1","4-2","4-4"];
+var DISCLAIMER="这里列的是资料写的条件和你记录的情况，不是能否获批的判断；个别判断请咨询行政书士。";
+var ASK_PRO="能不能换、什么时候换属于个别判断，请咨询行政书士。";
+function goalNodes(g){return (GOAL_NODES_ALL[g]||[]).filter(function(id){return !!nodeOf(id)})}
+function hspLevel(n){return n>=80?"达到80分：以80分以上被认定满1年，可作为永驻申请的在留期间要件之一":n>=70?"达到70分：可考虑申请高度专门职；以70分以上被认定满3年，可作为永驻申请的在留期间要件之一":"还差 "+(70-n)+" 分到70分"}
+// 积分条件（开始的问题里填的 cond）：年龄按填的那天（condOn）往后加满几年；没填的项不补默认值
+function condNow(){var c=Object.assign({},P.cond&&typeof P.cond==="object"?P.cond:{});if(c.pAge!=null&&isDate(P.condOn)){var a=Math.floor(yearsBetween(D(P.condOn),today())+1e-9);if(a>0)c.pAge=String(+c.pAge+a)}return c}
+// 复核标记。要复核的是第5关（永驻）的节点，由行政书士；别的节点要填 reviewedBy 时，谁复核按节点的领域定（税的找税理士、年金的找社会保险劳务士）。
+// reviewedBy { who, on, ref, rowsHash }：rowsHash 要和 data/nodes.json 里现在的要点对得上，改过要点就自动回到“待复核”。复核标记不链接到服务商名单。
+var REVIEW_FIELD={"1-4":"社会保险劳务士","4-4":"税理士","4-5":"税理士","4-6":"税理士"};
+function reviewerOf(n){return REVIEW_FIELD[n.id]||"行政书士"}
+function reviewWanted(n){return n.s===5}
+function reviewOf(n){
+  if(!n)return null;var rb=n.reviewedBy;
+  if(rb&&rb.who===reviewerOf(n)&&isDate(rb.on)&&rb.rowsHash===n.rawHash)return {state:"done",who:rb.who,on:rb.on,text:"已核实的内容经"+rb.who+"确认（"+fmt(D(rb.on))+"）"+(n.unverified?"；标“待核实”的行不在确认范围内":"")};
+  if(reviewWanted(n))return {state:"pending",who:reviewerOf(n),on:null,text:"待"+reviewerOf(n)+"复核",explain:"内容按官方页面整理；"+reviewerOf(n)+"复核后这里会显示日期"};
+  return null;
+}
+function nodeBrief(id,R){var n=nodeOf(id);if(!n)return null;var r=R[id]||{};return {id:id,title:n.t,state:r.state||"na",note:r.note||"",pending:!!n.pending,review:reviewOf(n)}}
+// 一条“资料写的”：节点的一行（待核实的照标），找不到时返回 null
+function dataOf(id,key){var r=rowOf(id,key);return r?{text:r.text,node:id,verified:r.verified}:null}
+// 引用一行时带上待核实的标记（隐去数字的行原文已以“待核实：”开头，不再重复）
+function tagged(r){return !r?"":r.verified||/^待核实：/.test(r.text)?r.text:"【待核实】"+r.text}
+function routeNoteOf(status){var map={work:"work",student:"study",family:"family",ssw:"ssw",biz:"biz",hsp:"hsp",spouse:"spouse"},id=map[status];if(!id)return null;var it=optItems("route").filter(function(x){return x.id===id})[0];return it&&it.prNote?{text:it.prNote,st:it.st}:null}
+// 永住的几条路：资料写的条件、你记录的情况；只有和你现在的身份对应的那一条给出永驻体检算出的最早时点（按年数条件算），其余只列条件
+function pathsPR(){
+  var s=P.status,t=today(),pc=prCheck(),arr=D(P.arrive),card=s!=="none"&&s!=="short";
+  var cur=!card||s==="pr"?null:s==="spouse"?"spouse":s==="hsp"?"hsp":"general";
+  var c=condNow(),nc=Object.keys(c).length,pts=nc?hspPoints(c).total:null;
+  function path(key,title,data,mine){
+    var applies=key===cur?"current":(key==="spouse"&&!(P.spouseKind==="jp"||P.spouseKind==="pr")&&s!=="spouse")?"not":"other",cu=applies==="current";
+    return {key:key,title:title,dataText:data?data.text:"资料库暂无",dataNode:data?data.node:null,dataVerified:data?data.verified:false,mine:mine,applies:applies,
+      earliest:cu&&pc.when?iso(pc.when):null,earliestText:cu&&pc.when?"最早（按年数条件算，在留 "+pc.needY+" 年等）："+fmt(pc.when):"",why:cu?(pc.when?"":pc.why):(applies==="not"?"你记录的家庭情况和这条路不对应。":"这条路和你现在的身份不同，这里只列条件，不算日期。")}}
+  var gen=dataOf("5-1","在留年数"),hsp=dataOf("4-3","永驻捷径");
+  var out=[
+    path("general","一般：连续在留约10年",gen,arr?"你记录的：从"+fmt(arr)+"起在日本连续住了 "+y1(yearsBetween(arr,t))+" 年"+(D(P.work)?"，就劳资格从"+fmt(D(P.work))+"起 "+y1(yearsBetween(D(P.work),t))+" 年":"（还没填取得就劳资格的日期）"):"你记录的：还没填开始在日本连续居住的日期"),
+    path("hsp","高度人才：积分70分以上满3年、80分以上满1年",hsp?{text:hsp.text+"（"+hspLevel(80).replace(/^达到80分：/,"")+"）",node:hsp.node,verified:hsp.verified}:null,
+      (nc?"你记录的：按你填的 "+nc+" 项条件自测 "+pts+" 分（积分以入管审查为准）；"+hspLevel(pts):"你记录的：还没填积分条件")+(+P.hsp>=70?"；永驻体检里选的高度人才计分："+P.hsp+"分以上":"")),
+    path("spouse","日本人或永住者的配偶：婚姻实际持续3年以上、在日本1年以上",{text:"婚姻实际持续3年以上，并在日本连续在留1年以上；2027年4月1日以后申请的年数可能调整（待核实，以入管厅新指南原文为准）",node:"5-1",verified:false},
+      D(P.married)?"你记录的：结婚日期 "+fmt(D(P.married))+"，已 "+y1(yearsBetween(D(P.married),t))+" 年":"你记录的："+(P.spouseKind==="jp"||P.spouseKind==="pr"?"还没填结婚日期":"配偶情况："+(SPOUSE_LABEL[P.spouseKind]||"还没填")))
+  ];
+  return out;
+}
+var SPOUSE_LABEL={none:"单身",jp:"配偶是日本人",pr:"配偶是永住者",cn_jp:"配偶是中国人、在日本",cn_cn:"配偶是中国人、在中国",na:"不想说"};
+// 要一直守住的三件事：资料写的 + 你记录的
+function keepClean(){
+  var t=today(),longest=0,R=compute();
+  P.trips.forEach(function(x){var a=D(x[0]),b=D(x[1]);if(a&&b&&b>=a)longest=Math.max(longest,days(a,b))});
+  var p52=[dataOf("5-2","住民税"),dataOf("5-2","年金和医保")].filter(Boolean),t1=dataOf("4-9","一时出国（视同再入国许可）"),t2=dataOf("5-1","长期出国"),n42=dataOf("4-2","期限");
+  var ev=eventStats(null,null);
+  return [
+    {key:"pay",title:"按期缴纳税和社保",dataText:p52.length?"住民税："+(p52[0]?p52[0].text:"")+(p52[1]?"；年金和医保："+p52[1].text:"")+"（5-2）":"资料库暂无",dataNode:"5-2",dataVerified:p52.every(function(x){return x.verified}),mine:"你记录的：还没有逐期记录（请自己保存收据和缴纳证明）",state:"unknown"},
+    {key:"trips",title:"出国的次数和天数",dataText:[t1?t1.text:"",t2?tagged(t2):""].filter(Boolean).join("；")||"资料库暂无",dataNode:"4-9",dataVerified:!!(t1&&t1.verified),mine:P.trips.length?"你记录的：出国 "+P.trips.length+" 次，最长一次 "+longest+" 天":"你记录的：还没有记录出国",state:P.trips.length?"ok":"unknown"},
+    {key:"notify",title:"14天内的申报",dataText:n42?"换工作、离职、搬家、离婚等，"+n42.text+"向入管或区役所申报（4-2）":"资料库暂无",dataNode:"4-2",dataVerified:!!(n42&&n42.verified),mine:ev.total?"你记录的：有期限的事 "+ev.total+" 件，在期限内标了“我已经办了”的 "+ev.onTime+" 件":"你记录的：还没有记录需要申报的事",state:ev.total?(ev.onTime===ev.total?"ok":"todo"):"unknown"}
+  ];
+}
+// 事件的期限（按现在的身份）和用户标的“我已经办了”的日期。from、to 为空时不限
+function eventStats(from,to){var n=0,ok=0;EVENTS.forEach(function(ev){evDue(ev).forEach(function(x){if((from&&x.d<from)||(to&&x.d>to))return;n++;if(isDate(ev.doneOn)&&ev.doneOn<=iso(x.d))ok++})});return {total:n,onTime:ok}}
+// 离目标还差什么（首页的面板）：最多 6 项。state 只看你的记录（填了没有、任务标了没有）：ok、todo、unknown；ok 的文字是“你记录的……”，不写“已满足”
+function goalGaps(){
+  var g=goalOf(),s=P.status,R=compute(),out=[],card=s!=="none"&&s!=="short";
+  function nodeItem(id){var n=nodeOf(id),r=R[id];if(!n||!r||r.state==="na")return null;return {key:"node-"+id,title:n.t,data:n.sum,mine:r.state==="done"?"你记录的：已标记完成":r.state==="locked"?"你记录的：还没解锁（"+r.note+"）":"你记录的：还没标记完成"+(r.due?"；期限 "+fmt(r.due):""),state:r.state==="done"?"ok":r.state==="locked"?"unknown":"todo",href:"#route",node:id}}
+  if(!card){var q=nextQuest(R),n0=q&&q.s===0?q:nodeOf("0-2");out.push({key:"stage0",title:"先完成第0关",data:n0?n0.sum:"",mine:"你记录的：现在的身份是"+(STATUS_NAME[s]||"未填"),state:"todo",href:"#route",node:n0?n0.id:null})}
+  if(!g)out.push({key:"setup",title:"还没选长期打算",data:"先回答开始的4个问题，路线图会按你的打算排",mine:"你记录的：长期打算还没选",state:"unknown",href:"#start",node:null});
+  if(g==="pr"&&s==="pr"){var m=nodeItem("5-3");if(m)out.push(m)}
+  else if(g==="pr"&&card){
+    var pc=prCheck(),yr=pc.rows[0],arr=D(P.arrive),gen=dataOf("5-1","在留年数");
+    out.push({key:"years",title:"在留年数",data:gen?gen.text:"资料库暂无",mine:arr?"你记录的：从"+fmt(arr)+"起 "+y1(yearsBetween(arr,today()))+" 年（按你的身份要看 "+pc.needY+" 年）":"你记录的：还没填开始在日本连续居住的日期",state:!arr?"unknown":yr[2]==="ok"?"ok":"todo",href:"#goal",node:"5-1"});
+    keepClean().forEach(function(k){out.push({key:k.key,title:k.title,data:k.dataText,mine:k.mine,state:k.state,href:"#goal",node:k.dataNode})});
+    var jp=dataOf("5-1","日语能力"),JP={n1:"N1",n2:"N2",n3:"N3",low:"N4以下或没考过"};
+    out.push({key:"jp",title:"日语",data:jp?tagged(jp):"资料库暂无",mine:P.jp?"你记录的："+JP[P.jp]:"你记录的：还没填日语水平",state:P.jp?"ok":"unknown",href:"#goal",node:"5-1"});
+    var ts=["5-1","5-2","5-4"].filter(function(id){return R[id]&&R[id].state!=="na"}),td=ts.filter(function(id){return R[id].state==="done"});
+    if(ts.length)out.push({key:"tasks",title:"永驻的任务",data:ts.map(function(id){return id+" "+nodeOf(id).t}).join("、"),mine:"你记录的：完成 "+td.length+" / "+ts.length,state:td.length===ts.length?"ok":"todo",href:"#route",node:ts.filter(function(id){return R[id].state!=="done"})[0]||ts[0]});
+  }else{
+    goalNodes(g).concat(COMMON_BASE).forEach(function(id){if(out.some(function(x){return x.node===id}))return;var it=nodeItem(id);if(it&&it.state!=="ok")out.push(it)});
+  }
+  return out.slice(0,6);
+}
+// 对比（还没想好时）：每一行两个打算并列，资料写的主要条件，只取节点资料。一行里只要有一边是“资料整理中”，两边都只显示概要和官方链接（不让一边详一边略，变相引导）
+function compareView(){
+  function cell(goal,id,key){var n=nodeOf(id);if(!n)return {goal:goal,label:GOAL_LABEL[goal],node:null,pending:true,text:"资料整理中",links:[]};var r=key?rowOf(id,key):null;return {goal:goal,label:GOAL_LABEL[goal],node:id,pending:!!n.pending||!r,text:r?tagged(r):n.sum,sum:n.sum,links:n.src.slice(0,2)}}
+  var rows=[
+    {topic:"要在日本住多久（永住和入籍）",cells:[cell("pr","5-1","在留年数"),cell("nat","5-5","居住年数")]},
+    {topic:"要守住的期限（回国和长期工作）",cells:[cell("return","4-9","一时出国（视同再入国许可）"),cell("work","4-2","期限")]}
+  ];
+  rows.forEach(function(r){if(r.cells.some(function(c){return c.pending}))r.cells.forEach(function(c){c.pending=true;c.text=c.node?c.sum+"（资料整理中，请看官方链接）":"资料整理中"})});
+  return {rows:rows,note:"只列资料写的条件，不比较哪条更好；适合哪条属于个别判断，请咨询专业人士。"};
+}
+function roadmap(){
+  var g=goalOf(),s=P.status,R=compute(),out={goal:g,label:GOAL_LABEL[g]||"还没选",disclaimer:DISCLAIMER,nodes:[],common:[],paths:[],keep:[],facts:[],holdOrSwitch:null};
+  out.lead=g?"按你选的长期打算“"+out.label+"”，从资料里整理出要准备的事。":"你还没选长期打算：先看几条路的对比和人人都要办的事。";
+  out.nodes=goalNodes(g).map(function(id){return nodeBrief(id,R)}).filter(Boolean);
+  out.common=COMMON_BASE.map(function(id){return nodeBrief(id,R)}).filter(Boolean);
+  if(g==="pr"){
+    out.paths=s==="pr"?[]:pathsPR();out.keep=keepClean();
+    var rn=routeNoteOf(s);out.holdOrSwitch={text:(rn?rn.text+"（依据："+rn.st+"）":"资料库没有写你现在这个身份到永住的年数。")+"；"+ASK_PRO,node:"5-1"};
+    if(s==="pr")out.lead="你已经是永住者：要守住的事见 5-3。";
+  }else if(g==="nat"){
+    if(!nodeOf("5-5"))out.nodes.push({id:null,title:"入籍（帰化）",state:"todo",note:"",pending:true,text:"资料整理中"});
+    var gen=dataOf("5-1","在留年数");if(gen)out.facts.push({key:"永住的在留年数（对照）",text:gen.text,node:"5-1",verified:gen.verified});
+  }else if(g==="return"){
+    ["一时出国（视同再入国许可）","预计超过1年不回来","年金的脱退一时金"].forEach(function(k){var r=rowOf("4-9",k);if(r)out.facts.push({key:k,text:r.text,node:"4-9",verified:r.verified})});
+    if(GOAL_YEARS[P.goalYears])out.lead+="你说过打算"+GOAL_YEARS[P.goalYears]+"回国。";
+  }else if(g==="work"){
+    ["4-1","4-2","4-4","4-5"].forEach(function(id){var n=nodeOf(id),r=R[id];if(n&&r&&r.state!=="na")out.facts.push({key:n.t,text:r.due?"期限 "+fmt(r.due):(r.note||n.sum),node:id,verified:true})});
+  }else{
+    out.compare=compareView();
+  }
+  return out;
+}
+// 这一年帮你守住了什么：只数你在本应用里的记录（标记完成的日期、事件“我已经办了”的日期、出国记录），不代表官方的记录，也不是审查的判断
+function yearSummary(toIso){
+  var to=D(toIso)||today(),from=addDays(to,-364),fi=iso(from),ti=iso(to);
+  var logs=DONELOG.filter(function(x){return isDate(x.doneOn)&&x.doneOn>=fi&&x.doneOn<=ti}),withDue=logs.filter(function(x){return isDate(x.dueOn)}),onTime=withDue.filter(function(x){return x.doneOn<=x.dueOn});
+  var ev=eventStats(from,to),tr=P.trips.filter(function(x){return isDate(x[0])&&isDate(x[1])&&x[1]>=fi&&x[0]<=ti}),longest=0,allBack=true;
+  tr.forEach(function(x){var a=D(x[0]),b=D(x[1]);longest=Math.max(longest,days(a,b));if(b>addYears(a,1))allBack=false});
+  var lines=[];
+  if(logs.length)lines.push("你在本应用里标记完成了 "+logs.length+" 件任务"+(withDue.length?"；其中有期限的 "+withDue.length+" 件，标记完成的日期在期限当天或之前的有 "+onTime.length+" 件":"")+"。");
+  if(ev.total)lines.push("你记录的事（换工作、搬家等）在这一年有 "+ev.total+" 个期限，在期限内标了“我已经办了”的有 "+ev.onTime+" 个。");
+  if(tr.length){lines.push("你记录了 "+tr.length+" 次出国，最长一次 "+longest+" 天。");if(allBack)lines.push("你记录的每次出国都在1年内回来；视同再入国许可的期限见 4-9（在留期限不到1年的以在留期限为准）。")}
+  if(!lines.length)lines.push("这一年还没有可以总结的记录。");
+  return {from:fi,to:ti,tasksDone:logs.length,tasksWithDue:withDue.length,tasksOnTime:onTime.length,eventsTotal:ev.total,eventsDoneOnTime:ev.onTime,payTotal:0,trips:{n:tr.length,longest:longest,allBackWithin1y:tr.length?allBack:null},lines:lines,
+    note:"只根据你在本应用里的记录，不代表入管、区役所或年金机构的记录，也不是审查的判断。"};
+}
+function plan(){ var R = compute(), nq = nextQuest(R), pg = progress(R), g = goalOf(); return { profile: profileText(), next: nq ? { id: nq.id, title: nq.t } : null, level: pg.level, done: pg.done, total: pg.total, tasks: planData(),
+  // 长期目标：离目标还差什么（资料写的 data、你记录的 mine）；目标是永住时加上几条路（只有和现在身份对应的那条有 earliestText）
+  goal: { goal: g, label: GOAL_LABEL[g] || '还没选', disclaimer: DISCLAIMER, gaps: goalGaps(), paths: g === 'pr' && P.status !== 'pr' ? pathsPR().map(function(x){ return { key: x.key, title: x.title, applies: x.applies, earliestText: x.earliestText, dataText: x.dataText, mine: x.mine, why: x.why }; }) : [] },
   // 期限和该开始准备的日子（在留更新前4、3、1个月等）由引擎算好给助手，助手不自己换算（eval 第3轮 B3、N16）
   reminders: reminders().filter(function(x){return !/示例|订阅/.test(x.txt)}).map(function(x){return {date:fmt(x.d),text:x.txt,deadline:x.dl}}) } }
 return { EVRULES: EVRULES, NODES: NODES, DEF: DEF, STAGES: STAGES, CATS: CATS, REGULATED: REGULATED, LINKS: LINKS, JOBS: JOBS, CITY: CITY, PLT: PLT, OPTION_PARAMS: OPTION_PARAMS, STATUS_NAME: STATUS_NAME, SYS: SYS, SYS_FORMS: SYS_FORMS, RATE: RATE, RATE_ON: RATE_ON, OPTION_DATA: OPT,
+  goalOf: function(p){ return goalOf(p); }, GOAL_LABEL: GOAL_LABEL, GOAL_NODES: GOAL_NODES_ALL, COMMON_BASE: COMMON_BASE, DISCLAIMER: DISCLAIMER, roadmap: roadmap, goalGaps: goalGaps, pathsPR: pathsPR, keepClean: keepClean, yearSummary: yearSummary, reviewOf: function(n){ return reviewOf(typeof n === 'string' ? nodeOf(n) : n); }, reviewerOf: reviewerOf, rowsHash: rowsHash, condNow: condNow, optionValue: optionValue,
   profile: P, compute: compute, progress: progress, nextQuest: nextQuest, plan: plan, routeView: routeView, linkTitle: linkTitle, days: days, D: D, reminders: reminders, eventDeadlines: function(ev){ return evDue(ev).map(function(x){ return { date: iso(x.d), txt: x.txt, src: x.src } }) }, advice: advice, prCheck: prCheck,
   options: options, hspPoints: function(s){ return hspPoints(Object.assign({}, PL, s||{})) }, kb: kb, profileText: profileText, linksOf: linksOf, jobFit: jobFit, cny: cny, fmt: fmt, isDate: isDate, today: today, iso: iso };
 };

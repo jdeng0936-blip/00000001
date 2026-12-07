@@ -200,3 +200,31 @@ a.rem-src{display:flex;font-size:12px}
 .draft-form{font-size:13px;margin-top:6px}
 .msg-act{margin:4px 0 10px}
 .inq-form,.inq-review{display:block}
+/* 开始的四个问题、目标页、离目标还差什么、复核标记 */
+.st-form{display:block}
+.st-step{border:0;margin:0;padding:0;min-width:0;display:flex;flex-direction:column;gap:8px}
+.st-step legend{padding:0;margin-bottom:6px}
+.st-step legend h2{margin:0}
+.st-sub{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:4px 0;min-width:0;display:flex;flex-direction:column;gap:6px}
+.st-sub legend{font-size:14px;font-weight:700;color:var(--ink)}
+.st-step label.check{min-height:32px}
+.badge.review{display:inline-block;border:1px solid var(--accent);color:var(--accent);background:var(--panel);font-weight:500}
+.review-line{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;margin:0 0 6px}
+.review-line small{color:var(--mute);font-size:13px}
+#gaps li>div{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 16em}
+#gaps small{color:var(--mute);font-size:13px}
+#gaps .gap-mine{color:var(--ink)}
+.gl-line{margin:2px 0;font-size:14px}
+.gl-line a{margin-left:6px}
+.gl-when{margin:4px 0 0;font-weight:700;color:var(--accent)}
+.gl-path h4{margin:0;font-size:15px}
+.gl-cmp caption{text-align:left;font-weight:700;padding:4px 0}
+.gl-cmp td a{display:inline-block;margin-right:8px}
+@media (max-width:640px){
+  .st-step label.check{min-height:44px}
+  table.gl-cmp thead{display:none}
+  table.gl-cmp tr{display:block;padding:8px 0;border-top:1px solid var(--line)}
+  table.gl-cmp th,table.gl-cmp td{display:block;border:0;padding:2px 0}
+  .gl-cmp td a{min-height:44px;display:inline-flex;align-items:center}
+  .gl-line a,#gaps li>a{min-height:44px;display:inline-flex;align-items:center}
+}

@@ -9,7 +9,7 @@
 <body>
 <header>
   <h1>在留导航</h1>
-  <nav id="nav" aria-label="页面"><a href="#route">闯关</a><a href="#plans">选方案</a><a href="#city">同城</a><a href="#docs">我的资料</a><a href="#reminders">提醒</a><a href="#pr-check">永驻体检</a><a href="#forms" id="nav-forms" hidden>文书准备</a><a href="#providers">找人帮忙</a></nav>
+  <nav id="nav" aria-label="页面"><a href="#route">闯关</a><a href="#goal">目标</a><a href="#plans">选方案</a><a href="#city">同城</a><a href="#docs">我的资料</a><a href="#reminders">提醒</a><a href="#forms" id="nav-forms" hidden>文书准备</a><a href="#providers">找人帮忙</a></nav>
 </header>
 <main id="main">
 <div class="notice" id="top-notice">试运行版。内容按公开资料整理，尚未经行政书士逐条确认；带“待核实”的条目请以官署的最新说明为准。</div>
@@ -29,6 +29,13 @@
 
   <section class="panel next" id="next"></section>
 
+  <section class="panel" id="gap-box">
+    <h2>离目标还差什么</h2>
+    <p class="lead" id="gap-lead">左边是资料写的条件，右边是你记录的情况；不是能否获批的判断。</p>
+    <div class="card" id="gap-start" hidden><b>先回答4个问题，看你的路线图</b><small>你现在在哪里、长期打算、家庭类别和条件。都可以跳过，以后再改。</small><a href="#start" id="gap-start-go">开始回答</a></div>
+    <ul class="rem" id="gaps"></ul>
+  </section>
+
   <section class="panel">
     <h2>给你的判断</h2>
     <p class="lead">按你填的情况算出来的三件事，不用自己查、自己比。</p>
@@ -40,6 +47,15 @@
   </section>
 
   <section class="panel" id="detail" aria-live="polite"></section>
+
+  <section class="panel">
+    <details id="ys">
+      <summary>这一年帮你守住了什么</summary>
+      <p class="lead">只根据你在本应用里的记录，不代表入管、区役所或年金机构的记录，也不是审查的判断。</p>
+      <ul class="rem" id="ys-list"></ul>
+      <p class="lead" id="ys-state" role="status"></p>
+    </details>
+  </section>
 
   <section class="panel">
     <details id="prof">
@@ -56,7 +72,9 @@
         <label class="check" for="f-ins"><input type="checkbox" id="f-ins">在公司加入了社保</label>
         <label class="check" for="f-age"><input type="checkbox" id="f-age">年龄在20至59岁</label>
         <label class="check" for="f-lic"><input type="checkbox" id="f-lic">有中国驾照，取得后在中国住满3个月</label>
-        <label class="check" for="f-pr"><input type="checkbox" id="f-pr">以永驻为目标</label>
+        <label for="f-goal">长期打算
+          <select id="f-goal"><option value="">还没选</option><option value="pr">永住（不换国籍，长期住在日本）</option><option value="nat">入籍（取得日本国籍）</option><option value="work">长期在日本工作</option><option value="return">几年后回国</option><option value="undecided">还没想好</option></select></label>
+        <button type="button" class="ghost" id="f-restart">重新回答开始的问题</button>
         <button type="button" class="ghost" id="fresh">从零开始</button>
         <button type="button" class="ghost" id="del-account" hidden>删除我的账号和全部数据</button>
       </form>
@@ -65,7 +83,24 @@
   </section>
 </div>
 
-<div class="view" id="v-plans">
+<div class="view" id="v-start">
+  <section class="panel">
+    <h2>开始的四个问题</h2>
+    <p class="lead">回答几个问题，帮你按长期打算排出路线图。每一步都可以跳过，以后可以在“我的情况”里改。</p>
+    <p class="lead" id="st-count" aria-live="polite"></p>
+    <form class="q st-form" id="st-form" data-nosubmit></form>
+    <p class="lead" id="st-msg" role="status"></p>
+  </section>
+</div>
+
+<div class="view" id="v-goal">
+  <section class="panel">
+    <h2>我的路线图</h2>
+    <p class="lead">按你的长期打算，把资料写的条件和你记录的情况放在一起看，从现在往目标倒着排。</p>
+    <p class="lead" id="gl-lead"></p>
+    <div id="gl-body"></div>
+  </section>
+
   <section class="panel">
     <h2>选方案</h2>
     <p class="lead">需要自己做选择的事，按你的情况排出几套方案，写明每套花多少钱、适合谁、要注意什么。每套方案都写明依据是官网还是二手资料，以及核对日期；每项资料都定了下次复核的日期，到期前重新核对。</p>
@@ -133,8 +168,7 @@
   </section>
 </div>
 
-<div class="view" id="v-pr-check">
-  <section class="panel">
+  <section class="panel" id="pr-check">
     <h2>永驻体检</h2>
     <p class="lead">把你的情况和永住许可指南的标准逐项对照。新指南的具体标准来自二手资料，待合作行政书士核实；结果只供自查，是否符合条件由入管判断。</p>
     <form class="q" data-nosubmit>
@@ -145,7 +179,6 @@
         <select id="p-hsp"><option value="0">不适用或不足70分</option><option value="70">70分以上</option><option value="80">80分以上</option></select></label>
       <label for="p-jp">日语水平
         <select id="p-jp"><option value="n1">JLPT N1</option><option value="n2">JLPT N2</option><option value="n3">JLPT N3</option><option value="low">N4 以下或没考过</option></select></label>
-      <label class="check" for="p-pay"><input type="checkbox" id="p-pay">近5年住民税、近2年年金和医保都按期缴纳</label>
     </form>
   </section>
   <div class="two">
@@ -235,6 +268,7 @@
 </aside>
 
 <script src="/merge.js"></script>
+<script src="/start.js"></script>
 <script src="/forms.js"></script>
 <script src="/index.js"></script>
 </body>
