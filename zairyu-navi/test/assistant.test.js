@@ -331,7 +331,7 @@ test('提示词：F 类后果、分类优先级、待核实、D 类替代办法�
   assert.match(e.SYS, /按 F、D、E、C、B、A 的顺序取第一个符合的/);
   assert.match(e.SYS, /不添加资料里没有的提醒或忠告句/);
   assert.match(e.SYS, /只对确实标了“待核实”的那一项这样说/);
-  assert.match(e.SYS, /拒绝后只给资料里有的替代办法/);
+  assert.match(e.SYS, /拒绝后给资料里有的替代办法/); assert.match(e.SYS, /不替用户填写任何一栏/); assert.match(e.SYS, /只限节点资料里写到的/);
   assert.match(e.SYS, /名单为空时也照原文说一次 disclosure/);
   assert.match(e.SYS, /要作为条件参数传进去/);});
 
