@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createStore } = require('../src/store');
 const createEngine = require('../src/engine');
-const { TOOL_DEFS, systemPrompt, execTool } = require('../src/assistant');
+const { TOOL_DEFS, systemPrompt, execTool, prepareWrite, WRITE_TOOLS, THIRD_PARTY_TOOLS } = require('../src/assistant');
 
 const set = JSON.parse(fs.readFileSync(path.join(__dirname, 'questions.json'), 'utf8'));
 const NOW = set.version;
@@ -41,7 +41,18 @@ if (cmd === 'setup') {
   const [qid, name, json] = rest;
   let input; try { input = JSON.parse(json || '{}'); } catch { console.log(JSON.stringify({ error: '参数不是合法的 JSON' })); process.exit(0); }
   const ctx = open(dir, qid);
-  try { console.log(JSON.stringify(execTool(name, input, { user: ctx.user, store: ctx.store, now: NOW }), null, 1)); }
+  // 和真实对话（assistant.chat）一样：这道题里调用过 suggest_providers 或 create_inquiry 之后，改数据的工具只准备改动、等用户确认
+  const taintFile = path.join(dir, qid + '.tainted'), c = { user: ctx.user, store: ctx.store, now: NOW };
+  try {
+    if (fs.existsSync(taintFile) && WRITE_TOOLS.has(name)) {
+      const pr = prepareWrite(name, input, c);
+      console.log(JSON.stringify({ pending: true, change: pr.text, note: '这项修改还没有生效：已经显示在用户的页面上，等用户自己点确认。请告诉用户在页面上确认，不要说已经记下或已经改好。' }, null, 1));
+    } else {
+      const out = execTool(name, input, c);
+      if (THIRD_PARTY_TOOLS.has(name)) fs.writeFileSync(taintFile, '1');
+      console.log(JSON.stringify(out, null, 1));
+    }
+  }
   catch (e) { console.log(JSON.stringify({ error: e.message })); }
   ctx.store.close();
 } else { console.error('不认识的命令：' + cmd); process.exit(2); }
