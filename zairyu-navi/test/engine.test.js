@@ -479,3 +479,12 @@ test('积分规划：在线学位、同等学力这类能否算分还没确认�
   const low = e.options('points', { pEdu: '10', pAge: '42', pInc: '300', pExp: '3', pLang: 'zh', pJp: 'n1', pCert: '2' }).options;
   for (const o of low) if (/^两样一起做/.test(o.name)) for (const name of ids) assert.ok(!o.name.includes(name), o.name);
 });
+
+test('取得学历：在线学位那张卡也不写加分数字（能否算分还没确认）', () => {
+  const e = eng({});
+  for (const goal of ['work', 'points']) {
+    const c = e.options('degree', { edu: 'ba', goal }).options.find((o) => /在线/.test(o.name));
+    if (goal === 'points') assert.ok(c, '目标是加分时要列出在线学位');
+    if (c) assert.doesNotMatch(c.name + c.price + c.sub + c.pts.join(''), /\d+ ?分/);
+  }
+});
