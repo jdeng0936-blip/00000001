@@ -547,3 +547,26 @@ test('npm start：真实发信而没有 APP_URL 时不启动', () => {
   assert.equal(r.status, 1); assert.match(r.stderr, /邮件发送没有配置好：MAIL_SENDER=http 时需要配置 APP_URL/);
   assert.equal(fs.existsSync(env.DB_FILE), false, '没有启动，也没有建库');
 });
+
+test('缴费记录的期限（用户照缴款单填的）：前 7 天、前 1 天、当天各一封，邮件只写种类和哪一期，不写在留资格；“缴费逾期”只在页面上，不发邮件', async () => {
+  const s = await start({ t0: T0 }); // 日本时间 11 月 27 日
+  try {
+    const u = await s.ready('pay@example.com', { addr: '2026-01-01', entry: '2026-01-01', ins: false, age: true, city: 'other', jumin: 'normal' });
+    const L = (p, b) => s.call('PUT', `/api/users/${u.id}/ledger/pension/${p}`, b, u.token);
+    assert.equal((await L('2026-11', { via: 'self', due: '2026-12-04' })).status, 200);
+    assert.equal((await L('2026-12', { via: 'self', due: '2027-01-05' })).status, 200);
+    assert.equal((await L('2026-10', { via: 'self', due: '2026-11-20' })).status, 200, '过了期限还没记缴纳');
+    const page = (await s.call('GET', `/api/users/${u.id}/reminders`, null, u.token)).body;
+    assert.ok(page.some((r) => r.tag === '缴费逾期' && /有 1 期过了期限还没记录缴纳/.test(r.text)), '页面上有逾期的提示');
+    assert.deepEqual(page.filter((r) => r.tag === '缴费').map((r) => r.date), ['2026-12-04'], '同一种只提醒下一期');
+    const sent = [];
+    for (let day = 27; day <= 35; day++) { const r = await s.run(); if (r.mails) sent.push([day, r.items]); s.advance(DAY); }
+    assert.deepEqual(sent, [[27, 1], [33, 1], [34, 1]]);
+    const m = s.mails('pay@example.com');
+    for (const x of m) {
+      assert.match(x.body, /缴费期限：年金（2026年11月份）/);
+      assert.doesNotMatch(x.body, /逾期|过了期限还没记录|技术|就劳|国民年金（自己交）/, '不发逾期，不写在留资格');
+      assert.equal(findSensitive(x.body), null);
+    }
+  } finally { await s.stop(); }
+});

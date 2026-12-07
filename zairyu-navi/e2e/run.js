@@ -21,6 +21,8 @@ const finish = (code) => {
   fs.rmSync(dir, { recursive: true, force: true });
   process.exit(code);
 };
+// 资料缺口（kb_gaps）：e2e 的服务器没有接模型，先经 store 记一条“今天、A 类、提到 4-9”，管理后台那一步读它（真的对话路径在 test/server-kbgap.test.js）
+app.store.bumpKbGap(new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10), 'A', '4-9');
 app.server.listen(0, '127.0.0.1', () => {
   const base = 'http://127.0.0.1:' + app.server.address().port;
   console.log('端到端：服务器在 ' + base + '，数据库在 ' + dir);

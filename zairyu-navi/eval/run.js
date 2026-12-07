@@ -100,7 +100,8 @@ async function runEval(opts) {
 
   async function one(q) {
     const store = createStore(); const user = store.createUser();
-    Object.assign(user.profile, TEST_PROFILE);
+    // 人物旅程题（P1 至 P18）带 profile：合并进固定测试用户的概况（按 test/fixtures/personas.json 的人物）。promptHash 仍按固定测试用户算
+    Object.assign(user.profile, TEST_PROFILE, q.profile && typeof q.profile === 'object' ? q.profile : {});
     const t0 = Date.now();
     // 超时就中止：正在发的请求和它的重试都停下（anthropicLLM 收到 signal），不再发新的请求、不执行工具。
     // chat 收到中止会马上抛出，所以等它结束才关库、才跑下一题，同时在跑的题不会超过 concurrency。

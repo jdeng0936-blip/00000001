@@ -73,6 +73,9 @@ details[open] summary{margin-bottom:12px}
 .node.done{border-left-color:var(--done);background:var(--done-soft)}
 .node.locked{border-left-color:var(--line);color:var(--mute);border-style:dashed}
 .node.na{border-left-color:var(--line);border-style:dashed;color:var(--mute)}
+.node.ref{border-left-color:var(--line)}
+.stage.ref details.refs{display:flex;flex-direction:column;gap:8px}
+.stage.ref details.refs summary{cursor:pointer;font-size:13px;color:var(--ink);padding:10px 0;min-height:44px;box-sizing:border-box}
 .node.due small{color:var(--bad);font-weight:500}
 .node[aria-pressed="true"]{box-shadow:0 0 0 2px var(--accent)}
 /* 详情 */
@@ -227,4 +230,19 @@ a.rem-src{display:flex;font-size:12px}
   table.gl-cmp th,table.gl-cmp td{display:block;border:0;padding:2px 0}
   .gl-cmp td a{min-height:44px;display:inline-flex;align-items:center}
   .gl-line a,#gaps li>a{min-height:44px;display:inline-flex;align-items:center}
+}
+.gl-nodes li a,.gl-cmp td a{display:inline-flex;align-items:center;min-height:24px}
+#gaps li>a{min-width:44px;justify-content:center}
+/* 缴费记录（web/ledger.js） */
+#lg-pr-link,.lg-kind .gl-node,#lg-banner a{display:inline-flex;align-items:center;min-height:24px}
+.lg-kind{margin-top:14px}
+.lg-kind h3{margin:0 0 4px;font-size:16px}
+.lg-slot{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 16em}
+.lg-slot small{color:var(--mute);font-size:13px}
+.lg-form{margin-top:6px;width:100%}
+.lg-more{margin-top:14px}
+#lg-banner p{margin:4px 0 0}
+@media (max-width:640px){#lg-pr-link,.lg-kind .gl-node,#lg-banner a{min-height:44px}}
+@media (max-width:640px){
+  .gl-nodes li a,.gl-cmp td a{min-height:44px}
 }

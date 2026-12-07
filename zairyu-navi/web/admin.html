@@ -16,7 +16,7 @@
   <p><button type="button" id="adm-go">进入</button> <span id="adm-msg" role="status"></span></p>
 </div>
 <div id="app" hidden>
-  <p><button type="button" id="tab-apps" aria-pressed="true">入驻申请</button> <button type="button" class="ghost" id="tab-providers" aria-pressed="false">服务商</button> <button type="button" class="ghost" id="tab-invoices" aria-pressed="false">账单</button>
+  <p><button type="button" id="tab-apps" aria-pressed="true">入驻申请</button> <button type="button" class="ghost" id="tab-providers" aria-pressed="false">服务商</button> <button type="button" class="ghost" id="tab-invoices" aria-pressed="false">账单</button> <button type="button" class="ghost" id="tab-gaps" aria-pressed="false">资料缺口</button>
     <button type="button" class="ghost" id="run-now">现在跑一轮</button> <span id="run-msg" role="status"></span></p>
   <section id="sec-apps">
     <label for="app-status" class="mw220">状态</label>
@@ -28,6 +28,12 @@
     <label for="inv-status" class="mw220">状态</label>
     <select id="inv-status" class="mw220"><option value="issued">待付款</option><option value="paid">已付款</option><option value="void">已作废</option><option value="">全部</option></select>
     <div id="invoices"></div>
+  </section>
+  <section id="sec-gaps" hidden>
+    <p class="muted">助手回答里说了“资料库暂无”的次数，按天（日本时间）、问题类别和回答里提到的任务编号合计。没有账号，也没有对话内容；保存 400 天，一次最多看 400 天。用来决定先补哪里的资料。</p>
+    <div class="grid"><div><label for="gap-from">从</label><input id="gap-from" type="date"></div><div><label for="gap-to">到</label><input id="gap-to" type="date"></div></div>
+    <p><button type="button" id="gap-go">查看</button> <span id="gap-msg" role="status"></span></p>
+    <div id="gaps"></div>
   </section>
 </div>
 </main>

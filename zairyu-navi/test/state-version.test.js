@@ -10,7 +10,7 @@ const { createStore } = require('../src/store');
 const { execTool } = require('../src/assistant');
 const { merge, mergeTrips } = require('../web/merge');
 
-const V = '2026-11-27';
+const V = require('../src/server').TERMS_VERSION;
 async function start(opts) {
   const app = createApp(Object.assign({ now: '2026-11-26' }, opts));
   await new Promise((ok) => app.server.listen(0, '127.0.0.1', ok));
@@ -132,6 +132,19 @@ test('合并函数：出国记录按“出国日~回国日”逐条合并；本�
   assert.deepEqual(m, { profile: { status: 'work', trips: [t1, t2], entry: '2026-11-18' }, done: { '0-1': true }, conflicts: [] }, '本机什么都没改：完全用服务器的');
   const e = merge(null, { profile: { status: 'work' }, done: { '1-1': true } }, { profile: { status: 'student' }, done: {} });
   assert.deepEqual(e.conflicts, ['status']); assert.equal(e.profile.status, 'work'); assert.deepEqual(e.done, { '1-1': true });
+});
+
+test('合并函数：积分条件（cond）按整体比较，长期打算按字段；两台设备各改一项都留下', () => {
+  const base = { profile: { lifeGoal: '', pr: false, cond: { pAge: '30', pEdu: '10' }, kids: '' }, done: {} };
+  const mine = { profile: { lifeGoal: 'pr', pr: true, cond: { pAge: '30', pEdu: '10' }, kids: '' }, done: {} };
+  const theirs = { profile: { lifeGoal: '', pr: false, cond: { pAge: '30', pEdu: '20' }, kids: 'jp' }, done: {} };
+  const m = merge(base, mine, theirs);
+  assert.deepEqual(m.profile, { lifeGoal: 'pr', pr: true, cond: { pAge: '30', pEdu: '20' }, kids: 'jp' }); assert.deepEqual(m.conflicts, []);
+  // 两边都改了积分条件、改得不一样：整体用本机的并提示
+  const c = merge(base, { profile: Object.assign({}, base.profile, { cond: { pAge: '31' } }), done: {} }, theirs);
+  assert.deepEqual(c.profile.cond, { pAge: '31' }); assert.deepEqual(c.conflicts, ['cond']);
+  // 键的顺序不同不算改动（服务器存的时候按字母排好）
+  assert.deepEqual(merge(base, { profile: Object.assign({}, base.profile, { cond: { pAge: '30', pEdu: '10' } }), done: {} }, theirs).profile.cond, { pAge: '30', pEdu: '20' });
 });
 
 test('旧的库文件（users 表没有 version 列）：打开时补上，旧账号从 0 起，照常保存', () => {

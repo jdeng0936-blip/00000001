@@ -9,7 +9,7 @@ const { createApp } = require('../src/server');
 const { createStore } = require('../src/store');
 const forms = require('../src/forms');
 
-const V = '2026-11-27';
+const V = require('../src/server').TERMS_VERSION;
 const WIDE = [{ max: 100000, windowMs: 3600000 }];
 async function start(opts) {
   const app = createApp(Object.assign({ now: '2026-12-07', adminToken: 'adm', allowDirectProvider: true, forms: true, allowDirectConfirm: true, writeLimits: { inqUser: WIDE, inqPair: WIDE, inqIp: WIDE } }, opts));
@@ -58,7 +58,7 @@ test('文书准备：表格、新建（预填我的情况）、按版本修改�
   try {
     const u = await s.newUser();
     const list = await s.call('GET', '/api/forms');
-    assert.equal(list.status, 200); assert.equal(list.body.forms.length, 4); assert.equal(list.body.sheetLabel, forms.SHEET_LABEL);
+    assert.equal(list.status, 200); assert.equal(list.body.forms.length, 5); assert.equal(list.body.sheetLabel, forms.SHEET_LABEL);
     const f = await s.call('GET', '/api/forms/zairyu-renewal');
     assert.equal(f.body.paperText, forms.PAPER_TEXT); assert.ok(f.body.fields.some((x) => x.type === 'judgment' && x.ask.length));
     assert.equal((await s.call('GET', '/api/forms/nope')).status, 404);

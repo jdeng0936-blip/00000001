@@ -7,11 +7,18 @@ const crypto = require('node:crypto');
 // 旧账号的概况里没有新加的键：读出来时用这里的值补上（见 row）。
 const EMPTY_PROFILE = { status: 'none', entry: '', addr: '', exp: '', ins: false, age: true, lic: false, pr: false,
   arrive: '', work: '', married: '', hsp: '0', jp: '', pay: true, trips: [],
-  setup: '', lifeGoal: '', goalYears: '', spouseKind: '', kids: '', parents: '', job: '', cond: {}, condOn: '' };
+  setup: '', lifeGoal: '', goalYears: '', spouseKind: '', kids: '', parents: '', job: '', cond: {}, condOn: '',
+  // 缴费记录的设置：住在哪个市、住民税怎么交、第一次设置的日子（服务器记）
+  city: '', jumin: '', ledgerOn: '' };
 
 // 验证码错几次作废、每个账号最多留几个找回登录、邮件发送失败后隔多久重试（分钟）
 const MAX_ATTEMPTS = 5, MAX_SESSIONS = 10, BACKOFF_MIN = [1, 5, 30, 120, 720];
+// 每个账号最多存几期缴费记录（3 种 × 5 年多的每月一期还有余）
+const LEDGER_MAX = 800;
 const DAY = 24 * 60 * 60 * 1000;
+// “资料库暂无”的统计保存 400 天（含今天，日本时间）：更早的删掉
+const KB_GAP_DAYS = 400;
+const KB_GAP_KEEP_FROM = (ms) => new Date(ms + 9 * 60 * 60 * 1000 - (KB_GAP_DAYS - 1) * DAY).toISOString().slice(0, 10);
 // 验证码 10 分钟失效。验证码邮件过了这个时间还没发出去就不再发（发出去也用不了）。
 const CODE_TTL_MS = 10 * 60 * 1000;
 // 原来的邮箱验证过之后拿到的确认（更换、解除邮箱要用）15 分钟内有效：换绑时还要再收一次新邮箱的验证码，留出时间。
@@ -97,6 +104,14 @@ function createStore(file, opts) {
     -- done_log：用户在本应用里把任务标成已完成的日期（done_on，用户可以改成实际办完的那天，不早于建账号的日子、不晚于今天）和当时的期限（due_on，没有期限为空）。
     -- 只用来给“这一年帮你守住了什么”数“在期限之前标记完成”的件数；取消完成时删掉这一行。删除账号时一并删除。
     CREATE TABLE IF NOT EXISTS done_log (user_id TEXT NOT NULL, node_id TEXT NOT NULL, done_on TEXT NOT NULL, due_on TEXT, PRIMARY KEY (user_id, node_id));
+    -- ledger_items：缴费记录，用户自己逐期记的（kind 年金 pension、医保 health、住民税 jumin；period 见 src/engine.js 的 ledgerView）。
+    -- 不记金额（C 类：不算税），不收图片、账号、卡号；receipt 只写收据放在哪里（60 字以内，过敏感检查，不收 7 位以上的数字）。
+    -- via：self 自己交、company 公司代扣、exempt 免除或猶予（用户自己说的）、none 不是对象。due_src：rule 按已核实的资料算的、user 用户照缴款单填的。
+    -- on_time：yes、late、unknown（有缴纳日和期限时由服务器算，补记时由用户说）。backfill：补记的。删除账号时一并删除；内容不进留痕。
+    CREATE TABLE IF NOT EXISTS ledger_items (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL, period TEXT NOT NULL, via TEXT NOT NULL, due TEXT, due_src TEXT, paid_on TEXT, on_time TEXT, method TEXT, receipt TEXT, backfill INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE (user_id, kind, period));
+    -- kb_gaps：助手回答里说了“资料库暂无”的次数，按天（日本时间）、问题类别（A 至 G 或 ?）和回答里提到的节点编号（逗号分隔，排好序）合计。
+    -- 不带账号、不带对话内容、不精确到时刻：和账号没有关联，所以删除账号时不用删；保存 400 天，之后由 purgeExpired 删掉。给管理后台看哪里缺资料。
+    CREATE TABLE IF NOT EXISTS kb_gaps (day TEXT NOT NULL, category TEXT NOT NULL, nodes TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (day, category, nodes));
   `;
   db.exec(schemaSql);
   const SCHEMA_NAMES = [...schemaSql.matchAll(/CREATE (?:UNIQUE )?(?:TABLE|INDEX) IF NOT EXISTS (\w+)/g)].map((m) => m[1]);
@@ -118,6 +133,13 @@ function createStore(file, opts) {
   const newToken = () => crypto.randomBytes(32).toString('base64url');
   const same = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && crypto.timingSafeEqual(x, y); };
   const row = (u) => u && { id: u.id, createdAt: u.created_at, consentVersion: u.consent_version, profile: Object.assign({}, EMPTY_PROFILE, { cond: {} }, JSON.parse(u.profile)), done: JSON.parse(u.done), plan: JSON.parse(u.plan), auth: JSON.parse(u.auth), version: u.version || 0 };
+  // 缴费记录的一行。不带 user_id
+  const lrow = (r) => r ? { kind: r.kind, period: r.period, via: r.via, due: r.due || null, dueSrc: r.due_src || null, paidOn: r.paid_on || null, onTime: r.on_time || null, method: r.method || null, receipt: r.receipt || '', backfill: !!r.backfill, updatedAt: r.updated_at } : null;
+  const ledgerWrite = (userId, it, had) => {
+    const t = now(), v = [it.via, it.due || null, it.due ? (it.dueSrc || null) : null, it.paidOn || null, it.onTime || null, it.method || null, it.receipt || null, it.backfill ? 1 : 0];
+    if (had) db.prepare('UPDATE ledger_items SET via=?, due=?, due_src=?, paid_on=?, on_time=?, method=?, receipt=?, backfill=?, updated_at=? WHERE id=?').run(...v, t, had.id);
+    else db.prepare('INSERT INTO ledger_items (via, due, due_src, paid_on, on_time, method, receipt, backfill, updated_at, id, user_id, kind, period, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(...v, t, crypto.randomUUID(), userId, it.kind, it.period, t);
+  };
   // 宽限天数（展示规则用），由 configureListing 设
   const listing = { graceDays: 7 };
   // 审核看到的版本：申请里会公开或会核对的内容加上状态和修改时间的哈希。批准、拒绝、要求修改都要带上它，
@@ -218,6 +240,7 @@ function createStore(file, opts) {
         db.prepare('DELETE FROM inquiries WHERE user_id=?').run(id);
         db.prepare('DELETE FROM events WHERE user_id=?').run(id);
         db.prepare('DELETE FROM done_log WHERE user_id=?').run(id);
+        db.prepare('DELETE FROM ledger_items WHERE user_id=?').run(id);
         db.prepare('DELETE FROM chat_history WHERE user_id=?').run(id);
         // 邮箱、验证码、别的设备的登录、发给这个邮箱的邮件、按这个邮箱和账号记的限流次数，全部删掉
         const em = db.prepare('SELECT email FROM user_emails WHERE user_id=?').get(id);
@@ -557,7 +580,15 @@ function createStore(file, opts) {
       db.prepare('DELETE FROM form_pending WHERE created_at<?').run(isoOf(t - DAY));
       // 被拒绝、撤回的入驻申请 90 天后整行删掉（邮箱、地址、理由都不留）
       db.prepare("DELETE FROM provider_applications WHERE status IN ('rejected','withdrawn') AND updated_at<?").run(isoOf(t - 90 * DAY));
+      // “资料库暂无”的按天统计保存 400 天（按日本时间的日期）
+      db.prepare('DELETE FROM kb_gaps WHERE day<?').run(KB_GAP_KEEP_FROM(t));
     },
+    // ---- “资料库暂无”的按天统计（kb_gaps）：只有日期、类别、节点编号和次数 ----
+    bumpKbGap(day, category, nodes) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !/^[A-G?]$/.test(category) || typeof nodes !== 'string' || !/^([0-6]-\d{1,2}(,[0-6]-\d{1,2}){0,9})?$/.test(nodes)) throw new Error('kb_gaps 的值不对');
+      db.prepare('INSERT INTO kb_gaps (day, category, nodes, n) VALUES (?,?,?,1) ON CONFLICT (day, category, nodes) DO UPDATE SET n=n+1').run(day, category, nodes);
+    },
+    listKbGaps(from, to) { return db.prepare('SELECT day, category, nodes, n FROM kb_gaps WHERE day>=? AND day<=? ORDER BY day DESC, category, nodes').all(from, to).map((r) => ({ day: r.day, category: r.category, nodes: r.nodes, n: r.n })); },
     // 测试用：每张新表里和这个账号、这个邮箱有关的行数
     emailFootprint(userId, email) {
       const n = (sql, ...a) => db.prepare(sql).get(...a).n;
@@ -595,6 +626,38 @@ function createStore(file, opts) {
     unlogDone(userId, nodeId) { return db.prepare('DELETE FROM done_log WHERE user_id=? AND node_id=?').run(userId, nodeId).changes > 0; },
     listDoneLog(userId) { return db.prepare('SELECT node_id AS nodeId, done_on AS doneOn, due_on AS dueOn FROM done_log WHERE user_id=? ORDER BY node_id').all(userId); },
     getDoneLog(userId, nodeId) { return db.prepare('SELECT node_id AS nodeId, done_on AS doneOn, due_on AS dueOn FROM done_log WHERE user_id=? AND node_id=?').get(userId, nodeId) || null; },
+    // ---- 缴费记录（ledger_items） ----
+    // 留痕只记动作和条数，不记期、日期和收据放在哪里
+    LEDGER_MAX,
+    listLedger(userId) { return db.prepare('SELECT * FROM ledger_items WHERE user_id=? ORDER BY kind, period').all(userId).map(lrow); },
+    getLedger(userId, kind, period) { return lrow(db.prepare('SELECT * FROM ledger_items WHERE user_id=? AND kind=? AND period=?').get(userId, kind, period)); },
+    countLedger(userId) { return db.prepare('SELECT COUNT(*) AS n FROM ledger_items WHERE user_id=?').get(userId).n; },
+    // item：{ kind, period, via, due, dueSrc, paidOn, onTime, method, receipt, backfill }。已有同一期的就整行换掉。超过 LEDGER_MAX 期抛 409
+    upsertLedger(userId, item) {
+      return this.tx(() => {
+        const had = db.prepare('SELECT id, created_at FROM ledger_items WHERE user_id=? AND kind=? AND period=?').get(userId, item.kind, item.period);
+        if (!had && this.countLedger(userId) >= LEDGER_MAX) throw Object.assign(new Error('缴费记录已经有 ' + LEDGER_MAX + ' 期了，请先删掉不需要的再记'), { status: 409 });
+        ledgerWrite(userId, item, had);
+        log(userId, 'ledger.save', { n: 1 });
+        return this.getLedger(userId, item.kind, item.period);
+      });
+    },
+    // 补记：一个事务里写好几期。已有的期 overwrite 为 false 时跳过。返回写了几期
+    backfillLedger(userId, items, overwrite) {
+      return this.tx(() => {
+        let n = 0;
+        for (const item of items) {
+          const had = db.prepare('SELECT id, created_at FROM ledger_items WHERE user_id=? AND kind=? AND period=?').get(userId, item.kind, item.period);
+          if (had && !overwrite) continue;
+          if (!had && this.countLedger(userId) >= LEDGER_MAX) throw Object.assign(new Error('缴费记录已经有 ' + LEDGER_MAX + ' 期了，请先删掉不需要的再记'), { status: 409 });
+          ledgerWrite(userId, Object.assign({}, item, { backfill: true }), had); n++;
+        }
+        log(userId, 'ledger.backfill', { n });
+        return n;
+      });
+    },
+    deleteLedger(userId, kind, period) { const ok = db.prepare('DELETE FROM ledger_items WHERE user_id=? AND kind=? AND period=?').run(userId, kind, period).changes > 0; if (ok) log(userId, 'ledger.delete'); return ok; },
+    clearLedger(userId) { const n = db.prepare('DELETE FROM ledger_items WHERE user_id=?').run(userId).changes; log(userId, 'ledger.clear', { n }); return n; },
     // ---- 服务商 ----
     // 管理员直接入驻（只有 createApp({ allowDirectProvider: true }) 时接口才开，测试和端到端用）。会返回令牌，所以正式环境不开。
     // source 记为 direct：不收展示费、在架就展示。
@@ -1024,9 +1087,15 @@ function createStore(file, opts) {
       }
       return { ok: !failed.length, failed };
     },
+    // 测试用（删除账号的完整性）：带 user_id 列的表（留痕 audit 除外：删除时把 user_id 改成空）和某个账号在一张表里的行数
+    userTables() { return db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name).filter((t) => t !== 'audit' && /^\w+$/.test(t) && cols(t).includes('user_id')); },
+    countRows(table, userId) {
+      if (!/^\w+$/.test(table) || !cols(table).includes('user_id')) throw new Error('没有这张表或没有 user_id 列：' + table);
+      return db.prepare('SELECT COUNT(*) AS n FROM ' + table + ' WHERE user_id=?').get(userId).n;
+    },
     // 建表语句里的全部表和索引的名字（备份的核对用：备份里应当一个不少）
     schemaNames() { return SCHEMA_NAMES.slice(); },
     close() { db.close(); }
   };
 }
-module.exports = { createStore, EMPTY_PROFILE, MAX_ATTEMPTS, CODE_TTL_MS, PROOF_TTL_MS, addDays, jstToday, safeCode, UNAUTH_PURPOSES };
+module.exports = { createStore, EMPTY_PROFILE, LEDGER_MAX, KB_GAP_DAYS, MAX_ATTEMPTS, CODE_TTL_MS, PROOF_TTL_MS, addDays, jstToday, safeCode, UNAUTH_PURPOSES };

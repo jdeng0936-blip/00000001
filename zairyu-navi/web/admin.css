@@ -18,3 +18,9 @@ button{padding:6px 12px;border-radius:8px;border:1px solid #0f5f5a;background:#0
 /* 原来写在标签上的 style="…"（CSP 不允许内联样式） */
 .mw220{max-width:220px !important}
 @media (prefers-color-scheme:dark){:focus-visible{outline-color:#6fc9c1}}
+/* 资料缺口的表：窄屏横向滚动在表格自己的框里，不让整页横向滚动 */
+.tw{overflow-x:auto}
+table.gaps{border-collapse:collapse;width:100%;font-size:14px}
+table.gaps caption{text-align:left;font-weight:700;padding:4px 0}
+table.gaps th,table.gaps td{border-bottom:1px solid #d9d7cf;padding:4px 8px;text-align:left;vertical-align:top}
+@media (prefers-color-scheme:dark){table.gaps th,table.gaps td{border-color:#3a3a35}}

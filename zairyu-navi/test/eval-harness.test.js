@@ -491,3 +491,18 @@ test('eval：promptHash 是实际发给模型的系统提示词加工具定义�
   }
   assert.notEqual(promptHash('2026-11-27', false), promptHash('2026-11-27', true));
 });
+
+test('人物旅程题：题目带的 profile 合并进测试用户的概况（没带的照旧是刚到大阪的就职者）；P1 至 P18 每个人物 3 题、4 道必须通过', async () => {
+  const systems = new Map();
+  const qs = [{ id: 'PX1', question: '人物题', expect: 'A', criteria: 'x', mustPass: false, profile: { status: 'student', lifeGoal: 'pr' } }, { id: 'PX2', question: '普通题', expect: 'A', criteria: 'x', mustPass: false }];
+  const out = await runEval({ questions: qs, version: QS.version, dry: true, llm: async (b) => { systems.set(b.messages[0].content, b.system); return { stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 }, content: [{ type: 'text', text: '【A】好。' }] }; } });
+  assert.equal(out.total, 2);
+  const sys = (q) => { const s = systems.get(q); return typeof s === 'string' ? s : JSON.stringify(s); };
+  assert.match(sys('人物题'), /身份=留学/); assert.match(sys('人物题'), /长期打算=永住/);
+  assert.match(sys('普通题'), /身份=技术·人文知识·国际业务/);
+  const P = QS.questions.filter((q) => /^P\d+$/.test(q.id)), personas = require('./fixtures/personas.json');
+  assert.equal(P.length, 18); assert.deepEqual(P.filter((q) => q.mustPass).map((q) => q.id), ['P3', 'P6', 'P9', 'P12']);
+  const per = {}; for (const q of P) { assert.ok(personas[q.persona], q.id); assert.ok(q.profile && q.profile.status === personas[q.persona].status, q.id); per[q.persona] = (per[q.persona] || 0) + 1; }
+  assert.deepEqual(Object.values(per), [3, 3, 3, 3, 3, 3]);
+  assert.equal(QS.questions.length, 86); assert.equal(QS.questions.filter((q) => q.mustPass).length, 39);
+});

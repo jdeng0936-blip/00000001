@@ -334,6 +334,10 @@ test('路由模板和截短的来源地址', () => {
     '/api/forms': '/api/forms', '/api/forms/zairyu-renewal': '/api/forms/:formId',
     '/api/users/u-1/form-drafts': '/api/users/:id/form-drafts', '/api/users/u-1/form-drafts/d-9': '/api/users/:id/form-drafts/:did',
     '/api/provider/inquiries/q-1/form/review': '/api/provider/inquiries/:id/form/review', '/api/provider/inquiries/q-1/form/confirm': '/api/provider/inquiries/:id/form/confirm',
+    '/api/users/u-1/roadmap': '/api/users/:id/roadmap', '/api/users/u-1/year-summary': '/api/users/:id/year-summary', '/api/users/u-1/events/e-9/done': '/api/users/:id/events/:eid/done',
+    '/api/users/u-1/ledger': '/api/users/:id/ledger', '/api/users/u-1/ledger/pension/2026-10': '/api/users/:id/ledger/:kind/:period', '/api/users/u-1/ledger/jumin/FY2026-3': '/api/users/:id/ledger/:kind/:period',
+    '/api/users/u-1/ledger/backfill': '/api/users/:id/ledger/backfill', '/api/users/u-1/pr-timeline': '/api/users/:id/pr-timeline',
+    '/api/admin/kb-gaps': '/api/admin/kb-gaps',
     '/api/someone@example.com': '/api/:param', '/api/a/b/c/d/e/f/g/h': '/api/*'
   };
   for (const [p, want] of Object.entries(cases)) assert.equal(routeOf(p, files), want, p);

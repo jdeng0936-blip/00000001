@@ -1,0 +1,24 @@
+{
+ "version": "2026-12-07",
+ "note": "缴费记录（src/engine.js 的 ledgerView）用的规则：按“我的情况”生成每一期，期限只在依据的节点行（basis）已核实（r[2]=1）时才算出日期，否则写“待核实”，由用户照缴款单填。kokuho（国保）和住民税自己交的分期，依据行没核实时不生成分期（期数和月份本身就是待核实的内容），用户按缴款单自己添加。这里的每个日期、月份都必须出现在依据行的原文里（test/ledger.test.js 查）。不记金额。",
+ "kinds": {
+  "pension": { "label": "年金", "self": "国民年金（自己交）", "company": "厚生年金（公司从工资扣）" },
+  "health": { "label": "医疗保险", "self": "国民健康保险（自己交）", "company": "公司的健康保险（从工资扣）" },
+  "jumin": { "label": "住民税", "self": "普通徴収（按缴款单自己交）", "company": "特别徴収（公司从工资扣）" }
+ },
+ "rules": [
+  { "kind": "pension", "via": "self", "when": { "ins": false, "age": true }, "cadence": "monthly", "due": { "type": "endOfNextMonth", "shiftNote": "遇休息日顺延" }, "basis": { "node": "1-4", "row": "纳付期限和时效", "url": "https://www.nenkin.go.jp/service/kokunen/hokenryo/hokenryo.html" }, "remedy": { "node": "1-4", "row": "纳付期限和时效" } },
+  { "kind": "health", "via": "self", "when": { "ins": false, "city": "osaka-shi" }, "cadence": "installments", "months": [6, 7, 8, 9, 10, 11, 12, 1, 2, 3], "due": { "type": "endOfMonth", "exceptions": { "12": "翌年第一个营业日（以纳付书为准）" }, "shiftNote": "遇休息日顺延" }, "basis": { "node": "1-3", "row": "纳期（大阪市）", "url": "https://www.city.osaka.lg.jp/fukushi/page/0000370736.html" }, "remedy": { "node": "1-3", "row": "交不起保险料时" } },
+  { "kind": "health", "via": "self", "when": { "ins": false }, "cadence": "manual", "due": null, "basis": { "node": "1-3", "row": "纳期（大阪市）", "url": "https://www.city.osaka.lg.jp/fukushi/page/0000370736.html" }, "remedy": { "node": "1-3", "row": "交不起保险料时" } },
+  { "kind": "jumin", "via": "self", "when": { "jumin": "normal", "city": "osaka-shi" }, "cadence": "fiscal", "fy": { "2026": [{ "n": 1, "text": "6月末" }, { "n": 2, "text": "8月末" }, { "n": 3, "date": "2026-11-02" }, { "n": 4, "date": "2027-02-01" }] }, "basis": { "node": "4-4", "row": "2026年度纳期限（大阪市）", "url": "https://www.city.osaka.lg.jp/zaisei/page/0000006938.html" }, "remedy": null },
+  { "kind": "jumin", "via": "self", "when": { "jumin": "normal" }, "cadence": "manual", "due": null, "basis": { "node": "4-4", "row": "2026年度纳期限（大阪市）", "url": "https://www.city.osaka.lg.jp/zaisei/page/0000006938.html" }, "remedy": null },
+  { "kind": "pension", "via": "company", "when": { "ins": true }, "cadence": "monthly", "due": null, "basis": { "node": "1-4", "row": "上班族由公司代扣", "url": "https://www.nenkin.go.jp/service/kounen/hokenryo/nofu/nofu.html" } },
+  { "kind": "health", "via": "company", "when": { "ins": true }, "cadence": "monthly", "due": null, "basis": { "node": "1-4", "row": "上班族由公司代扣", "url": "https://www.nenkin.go.jp/service/kounen/hokenryo/nofu/nofu.html" } },
+  { "kind": "jumin", "via": "company", "when": { "jumin": "special" }, "cadence": "fiscal", "due": null, "basis": { "node": "4-4", "row": "公司代扣的住民税", "url": "https://www.city.osaka.lg.jp/zaisei/page/0000370617.html" } }
+ ],
+ "windows": {
+  "pension": { "node": "5-2", "row": "年金和医保", "months": 24 },
+  "health": { "node": "5-2", "row": "年金和医保", "months": 24 },
+  "jumin": { "node": "5-2", "row": "住民税", "years": 5 }
+ }
+}

@@ -7,9 +7,19 @@ const forms = require('../src/forms');
 const createEngine = require('../src/engine');
 const data = require('../data/forms.json');
 
-test('forms.json 通过启动时的检查，只有四份表格', () => {
+test('forms.json 通过启动时的检查，只有五份表格（PART 2 加了永住許可申請書）', () => {
   assert.doesNotThrow(() => forms.checkForms(JSON.parse(JSON.stringify(data))));
-  assert.deepEqual(data.forms.map((f) => f.id), ['zairyu-renewal', 'juminhyo-tennyu', 'hoiku-moushikomi', 'riyusho-pr']);
+  assert.deepEqual(data.forms.map((f) => f.id), ['zairyu-renewal', 'juminhyo-tennyu', 'hoiku-moushikomi', 'riyusho-pr', 'pr-application']);
+});
+
+test('永住許可申請書：敏感栏（护照号、在留卡号、犯罪、亲属的在留卡号、担保人）没有输入框；家人的栏写明要取得同意；理由一栏是判断栏', () => {
+  const f = data.forms.find((x) => x.id === 'pr-application');
+  for (const k of ['passport_no', 'card_no', 'criminal', 'relatives_card', 'guarantor']) { const x = f.fields.find((y) => y.key === k); assert.equal(x.type, 'sensitive', k); assert.equal(x.input, undefined, k); }
+  for (const k of ['relatives', 'supporter_employer', 'supporter_income']) assert.match(f.fields.find((y) => y.key === k).explain, /取得他们同意/, k);
+  const r = f.fields.find((y) => y.key === 'reason'); assert.equal(r.type, 'judgment'); assert.equal(r.draftMax, 300);
+  assert.deepEqual(r.ask, data.forms.find((x) => x.id === 'riyusho-pr').fields.find((y) => y.key === 'letter').ask, '要问的事实和理由书一样');
+  assert.equal(f.fields.find((y) => y.key === 'arrived').profileKey, 'arrive');
+  assert.match(data.forms.find((x) => x.id === 'riyusho-pr').unverifiedNote, /是否需要另交理由书，待核实/);
 });
 
 test('每份表格：节点存在、来源是 https、都还没经行政书士核实（照说待核实）', () => {
@@ -23,7 +33,7 @@ test('每份表格：节点存在、来源是 https、都还没经行政书士�
 
 test('敏感栏没有输入框；在留卡号、护照号、个人编号、犯罪、健康这类栏都标成 sensitive', () => {
   const all = data.forms.flatMap((f) => f.fields.map((x) => Object.assign({ form: f.id }, x)));
-  for (const k of ['passport_no', 'card_no', 'criminal', 'mynumber', 'health', 'relatives_card']) {
+  for (const k of ['passport_no', 'card_no', 'criminal', 'mynumber', 'health', 'relatives_card', 'guarantor']) {
     const hit = all.filter((x) => x.key === k);
     assert.ok(hit.length, k); for (const x of hit) { assert.equal(x.type, 'sensitive', x.form + '.' + k); assert.equal(x.input, undefined); }
   }

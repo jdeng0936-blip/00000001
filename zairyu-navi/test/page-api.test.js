@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createApp } = require('../src/server');
 
-const V = '2026-11-27';
+const V = require('../src/server').TERMS_VERSION;
 async function start(opts) {
   const app = createApp(Object.assign({ now: '2026-11-28T03:00:00Z' }, opts));
   await new Promise((ok) => app.server.listen(0, '127.0.0.1', ok));
@@ -52,7 +52,13 @@ test('网页用的接口：路线的 view、提醒的日期文字、判断的链
     const v = plan.view;
     assert.equal(v.today, '2026-11-28'); assert.equal(v.next, plan.next.id);
     assert.equal(v.dayInJapan, 11, '11月18日入境，11月28日是第11天'); assert.equal(v.legalDone, 1);
-    assert.deepEqual(v.stages, ['来日前', '落地', '生活基建', '驾照', '在留维持', '永驻']); assert.equal(v.clear.length, 6);
+    // 第 6 关“生活事件”是遇到时看的参考，不算通关（countStages 只到第 5 关）
+    assert.deepEqual(v.stages, ['来日前', '落地', '生活基建', '驾照', '在留维持', '永驻', '生活事件']); assert.equal(v.clear.length, 7); assert.equal(v.clear[6], false);
+    assert.deepEqual(v.countStages, [0, 1, 2, 3, 4, 5]);
+    const n61 = v.nodes.find((n) => n.id === '6-1');
+    assert.deepEqual([n61.state, n61.ref, n61.xp, n61.pending], ['ref', true, 0, true]);
+    const r64 = await s.call('PUT', `/api/users/${u.id}/tasks/6-4/done`, { done: true }, u.token);
+    assert.equal(r64.status, 409); assert.match(r64.body.error, /遇到时看的参考/);
     const n41 = v.nodes.find((n) => n.id === '4-1');
     assert.deepEqual([n41.due, n41.dueFmt, n41.dueText, n41.dueDays, n41.xp, n41.legal], ['2027-11-20', '2027年11月20日', '还有357天（2027年11月20日）', 357, 30, true]);
     assert.equal(v.nodes.find((n) => n.id === '1-1').state, 'done');
@@ -85,9 +91,10 @@ test('网页用的接口：路线的 view、提醒的日期文字、判断的链
 });
 
 test('网页文件里没有规则逻辑和节点数据：只调接口；合并用的 /merge.js 能取到', async () => {
-  const html = require('./web-source').pageSource('index.html'); // HTML 和它引用的 /index.js 一起看
-  for (const re of [/function (compute|progress|nextQuest|reminders|advice|prCheck|hspPoints|launchView|evDue|jobFit|cny|addMonths|yearsBetween)\(/, /var (NODES|EXTRA|CARRIERS|RENT|EVRULES|STATUS_NAME|SYS|DEF|JOBS|CITY|LINKS|CATS)=\[\s*[[{\x22]|var (EVRULES|STATUS_NAME|DEF|CITY|RATE|EXTRA)=[{\x22\d]/, /住民登记：定下住所后14天内到区役所办理/, /乐天移动/]) assert.doesNotMatch(html, re);
-  for (const p of ['/plan', '/reminders', '/advice', '/pr-check', '/options/', '/nodes?full=1', '/links', '/event-types', '/city', '/chat']) assert.ok(html.includes('"' + p) || html.includes(p + '"'), '应当调用 ' + p);
+  // HTML 和它引用的 /index.js 一起看；缴费记录的 /ledger.js 是打开那一页时才加载的，也一起看
+  const html = require('./web-source').pageSource('index.html') + '\n' + require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'web', 'ledger.js'), 'utf8');
+  for (const re of [/function (compute|progress|nextQuest|reminders|advice|prCheck|hspPoints|launchView|evDue|jobFit|cny|addMonths|yearsBetween|roadmap|goalGaps|yearSummary|pathsPR|keepClean|reviewOf|ledgerView|prTimeline|prCoverage|ruleDue|ledgerPeriods|slotOf)\(/, /var (NODES|EXTRA|CARRIERS|RENT|EVRULES|STATUS_NAME|SYS|DEF|JOBS|CITY|LINKS|CATS)=\[\s*[[{\x22]|var (EVRULES|STATUS_NAME|DEF|CITY|RATE|EXTRA)=[{\x22\d]/, /住民登记：定下住所后14天内到区役所办理/, /乐天移动/]) assert.doesNotMatch(html, re);
+  for (const p of ['/plan', '/reminders', '/advice', '/pr-check', '/options/', '/nodes?full=1', '/links', '/event-types', '/city', '/chat', '/roadmap', '/year-summary', '/ledger', '/pr-timeline', '/ledger/backfill']) assert.ok(html.includes('"' + p) || html.includes(p + '"'), '应当调用 ' + p);
   assert.match(html, /<script src="\/merge\.js"><\/script>/);
   assert.doesNotMatch(html, /history:/, '助手只发新的一句，不带历史');
   const s = await start();

@@ -1,0 +1,198 @@
+/* 在留导航 网页端：缴费记录（#ledger）和永驻体检里的“从今天到最早时点”。
+   每一期、期限、过了期限没有、永驻要看的计数都由服务器算（GET /ledger、/pr-timeline），这里不内嵌规则，只显示和收集用户自己的记录。
+   不记金额，不能上传图片；“收据放在哪里”只写地方（服务器会拒绝账号、卡号这类号码，页面把服务器的说明原样显示，输入保留）。
+   用到 index.js 里的全局函数（P、save、el、$、toast、announce、ymdText），index.js 在这个文件之后加载，函数在用户操作时才调用。 */
+(function(){
+  var H=null,V=null,OPEN=null,BF=null; // H：index.js 给的 api、uid、why、flush、openNode；V：GET /ledger 的结果；OPEN：正在填的那一期（"kind/period/paid|due"）
+  var STATUS={paid:["已记缴纳","ok"],company:["公司代扣","ok"],exempt:["免除或猶予",""],none:["不是对象",""],due:["还没到期","info"],overdue:["过了期限还没记录缴纳","bad"],unrecorded:["还没记录",""]};
+  var METHOD=[["","不填"],["furikae","口座振替（从账户扣）"],["conbini","便利店"],["bank","银行窗口"],["card","信用卡"],["app","手机支付"],["window","区役所等窗口"],["other","其他"]];
+  var KIND=[["pension","年金"],["health","医疗保险（国保或公司的）"],["jumin","住民税"]];
+  function today(){return (window.VIEW&&VIEW.today)||new Date(Date.now()+324e5).toISOString().slice(0,10)}
+  function say(id,t){var m=$(id);if(m)m.textContent=t||""}
+  function btn(t,cls,k,fn){var b=el("button",cls||"ghost",t);b.type="button";if(k)b.setAttribute("data-k",k);b.onclick=fn;return b}
+  function sel(id,label,list,cur){var l=el("label",null,label);l.htmlFor=id;var s=el("select");s.id=id;list.forEach(function(o){var e=el("option",null,o[1]);e.value=o[0];s.appendChild(e)});if(cur!=null)s.value=cur;l.appendChild(s);return l}
+  function dateIn(id,label,cur,max){var l=el("label",null,label);l.htmlFor=id;var i=el("input");i.type="date";i.id=id;i.value=cur||"";if(max)i.max=max;l.appendChild(i);return l}
+  function radios(fs,name,list,cur){list.forEach(function(o){var l=el("label","check"),r=el("input");r.type="radio";r.name=name;r.value=o[0];r.id=name+"-"+o[0];r.checked=cur===o[0];l.htmlFor=r.id;l.appendChild(r);l.appendChild(document.createTextNode(o[1]));fs.appendChild(l)})}
+  function picked(name){var r=document.querySelector('input[name="'+name+'"]:checked');return r?r.value:""}
+  function group(title,cls){var fs=el("fieldset","st-sub"+(cls?" "+cls:""));fs.appendChild(el("legend",null,title));return fs}
+  // 记了、删了、补记了之后：缴费记录重读，路线、提醒、永驻体检也跟着重读（服务器按新的记录算）
+  // （index.js 的 refresh 在缴费记录这一页开着时会顺带重读它，不重复读）
+  function reload(){return H.refresh?Promise.resolve(H.refresh()):load()}
+  function load(){
+    if(!H||!H.uid())return Promise.resolve();
+    var id=H.uid();say("lg-msg","正在读取…");
+    return H.api("GET","/users/"+id+"/ledger").then(function(v){if(H.uid()!==id)return;V=v;say("lg-msg","");draw()}).catch(function(e){say("lg-msg","没有读出来："+H.why(e))});
+  }
+  function put(kind,period,body,msgId){
+    return H.api("PUT","/users/"+H.uid()+"/ledger/"+kind+"/"+encodeURIComponent(period),body).then(function(){OPEN=null;toast("已记下");return reload()}).catch(function(e){say(msgId,H.why(e));throw e});
+  }
+  /* ---------- 第一次：三个问题 ---------- */
+  // 年金和医保：设置过缴费记录的，或开始的问题里已经答过（公司给你上社保：上了／没有）的，预先选好；答“不清楚”或没答的留空
+  function insAnswer(){
+    if(P.ledgerOn)return P.ins?"yes":"no";
+    var a="";try{a=localStorage.getItem("zairyu-ins-answer")||""}catch(e){}
+    if(P.ins===true)return "yes";
+    return a==="no"&&P.ins===false?"no":"";
+  }
+  function setupCard(box){
+    var c=el("div","card lg-setup");c.id="lg-setup-card";
+    c.appendChild(el("h3",null,"先回答三个问题"));
+    c.appendChild(el("small",null,"按你的回答列出每一期。资料里写到的纳期只有大阪市的，而且还没逐条核实；没核实的期限写“待核实”，你可以照缴款单自己填。"));
+    var f1=group("住在哪个市");radios(f1,"lg-city",[["osaka-shi","大阪市"],["osaka-other","大阪府的其他市町村"],["other","其他地方"]],P.city);c.appendChild(f1);
+    var f2=group("年金和医保是公司从工资扣吗");radios(f2,"lg-ins",[["yes","是，公司从工资扣（厚生年金和公司的健康保险）"],["no","不是，自己交国民年金和国民健康保险"]],insAnswer());c.appendChild(f2);
+    var f3=group("住民税怎么交");radios(f3,"lg-jumin",[["special","公司从工资扣（工资单上有“住民税”一栏）"],["normal","按缴款单自己交（6月前后寄来纳税通知书）"],["unknown","不知道"]],P.jumin);c.appendChild(f3);
+    var row=el("div","row");row.appendChild(btn("保存","act","lg-setup-save",function(){
+      var city=picked("lg-city"),ins=picked("lg-ins"),ju=picked("lg-jumin");
+      if(!city||!ins||!ju){say("lg-setup-msg","三个问题都要选（不知道住民税怎么交时选“不知道”）");return}
+      P.city=city;P.ins=ins==="yes";P.jumin=ju;save();
+      (H.flush?H.flush():Promise.resolve(true)).then(function(){return load()}).then(function(){toast("已保存，按你的回答列出了每一期");var h=$("lg-h");if(h)h.focus()});
+    }));c.appendChild(row);
+    var m=el("p","lead");m.id="lg-setup-msg";m.setAttribute("role","status");c.appendChild(m);
+    box.appendChild(c);
+  }
+  /* ---------- 一期 ---------- */
+  function slotLine(s){
+    var li=el("li"),d=el("div","lg-slot"),key=s.kind+"/"+s.period;li.setAttribute("data-slot",key);
+    var st=STATUS[s.status]||["",""],title=el("b",null,s.label+"　"+s.periodText);d.appendChild(title);
+    d.appendChild(el("span","tag"+(st[1]?" "+st[1]:""),s.inferred?"按你的设置视为公司代扣":st[0]));
+    if(s.backfill)d.appendChild(el("span","tag","补记"));
+    if(s.dueText)d.appendChild(el("small",null,s.dueText));
+    if(s.status==="paid")d.appendChild(el("small",null,(s.paidOn?"缴纳日："+ymdText(s.paidOn):"补记：")+(s.onTime==="yes"?"（在期限当天或之前）":s.onTime==="late"?"（过了期限）":"（期限待核实或不记得）")+(s.method?"　方式："+(METHOD.filter(function(x){return x[0]===s.method})[0]||["",s.method])[1]:"")+(s.receipt?"　收据："+s.receipt:"")));
+    if(s.inferred)d.appendChild(el("small",null,s.inferNote||""));
+    if(s.coveredBy)d.appendChild(el("small",null,"按你记的“"+s.coveredBy.replace(/^FY(\d{4})$/,"$1年度（全年）")+"”算"));
+    li.appendChild(d);
+    var acts=el("div","row mt0");
+    var self=s.via!=="company"||s.recorded&&s.status!=="company";
+    if(s.status!=="paid"&&s.status!=="company"&&s.status!=="exempt"&&s.status!=="none"&&self){
+      acts.appendChild(btn("我交了","act","lg-paid-"+key,function(){OPEN=key+"/paid";draw();var i=$("lg-f-date");if(i)i.focus()}));
+      if(!s.due||s.dueSrc==="user")acts.appendChild(btn(s.dueSrc==="user"?"改缴款单上的期限":"填写缴款单上的期限","ghost","lg-due-"+key,function(){OPEN=key+"/due";draw();var i=$("lg-f-due");if(i)i.focus()}));
+    }else if(s.status==="paid")acts.appendChild(btn("改","ghost","lg-edit-"+key,function(){OPEN=key+"/paid";draw();var i=$("lg-f-date");if(i)i.focus()}));
+    if(s.recorded)acts.appendChild(btn("删除这一期的记录","ghost","lg-del-"+key,function(){
+      H.api("DELETE","/users/"+H.uid()+"/ledger/"+s.kind+"/"+encodeURIComponent(s.period)).then(function(){toast("已删除这一期的记录");return reload()}).catch(function(e){toast(H.why(e))})}));
+    if(acts.childNodes.length)li.appendChild(acts);
+    if(OPEN===key+"/paid")li.appendChild(paidForm(s));
+    if(OPEN===key+"/due")li.appendChild(dueForm(s));
+    return li;
+  }
+  function paidForm(s){
+    var f=el("form","q lg-form");f.setAttribute("data-nosubmit","");f.addEventListener("submit",function(e){e.preventDefault()});
+    f.appendChild(dateIn("lg-f-date","缴纳日",s.paidOn||today(),today()));
+    f.appendChild(sel("lg-f-method","怎么交的",METHOD,s.method||""));
+    var l=el("label",null,"收据放在哪里（例：蓝色文件夹）");l.htmlFor="lg-f-receipt";var i=el("input");i.type="text";i.id="lg-f-receipt";i.maxLength=60;i.value=s.receipt||"";i.setAttribute("aria-describedby","lg-f-hint");l.appendChild(i);f.appendChild(l);
+    var hint=el("small",null,"不要写账号、卡号等号码，也不能上传照片。");hint.id="lg-f-hint";f.appendChild(hint);
+    var row=el("div","row");
+    row.appendChild(btn("保存","act","lg-f-save",function(){
+      var b={via:"self",paidOn:$("lg-f-date").value};if(!b.paidOn){say("lg-f-msg","请选缴纳日");return}
+      if($("lg-f-method").value)b.method=$("lg-f-method").value;if(i.value.trim())b.receipt=i.value.trim();
+      put(s.kind,s.period,b,"lg-f-msg").catch(function(){});
+    }));
+    row.appendChild(btn("取消","ghost","lg-f-cancel",function(){OPEN=null;draw()}));f.appendChild(row);
+    var m=el("p","lead");m.id="lg-f-msg";m.setAttribute("role","status");f.appendChild(m);
+    return f;
+  }
+  function dueForm(s){
+    var f=el("form","q lg-form");f.setAttribute("data-nosubmit","");f.addEventListener("submit",function(e){e.preventDefault()});
+    f.appendChild(dateIn("lg-f-due","缴款单上写的期限（纳期限）",s.dueSrc==="user"?s.due:""));
+    var row=el("div","row");
+    row.appendChild(btn("保存","act","lg-f-due-save",function(){var d=$("lg-f-due").value;if(!d){say("lg-f-msg","请选缴款单上的期限");return}
+      var b={via:"self",due:d};if(s.method)b.method=s.method;if(s.receipt)b.receipt=s.receipt;put(s.kind,s.period,b,"lg-f-msg").catch(function(){})}));
+    row.appendChild(btn("取消","ghost","lg-f-cancel",function(){OPEN=null;draw()}));f.appendChild(row);
+    var m=el("p","lead");m.id="lg-f-msg";m.setAttribute("role","status");f.appendChild(m);
+    return f;
+  }
+  /* ---------- 添加一期（照缴款单填） ---------- */
+  function years(){var y=+today().slice(0,4),o=[];for(var i=y+1;i>=y-5;i--)o.push([String(i),i+"年"]);return o}
+  function months(){var o=[];for(var i=1;i<=12;i++)o.push([(i<10?"0":"")+i,i+"月"]);return o}
+  function addCard(box){
+    var d=el("details","lg-more");d.id="lg-add";if(OPEN==="add")d.open=true;d.addEventListener("toggle",function(){if(d.open)OPEN="add";else if(OPEN==="add")OPEN=null});
+    d.appendChild(el("summary",null,"添加一期（照缴款单填）"));
+    d.appendChild(el("p","lead","上面没有列出的期（例如大阪市以外的国保、住民税）：照缴款单上的那一期添加，期限也照缴款单填。"));
+    var f=el("form","q");f.setAttribute("data-nosubmit","");f.addEventListener("submit",function(e){e.preventDefault()});
+    f.appendChild(sel("lg-a-kind","种类",KIND,"health"));
+    f.appendChild(sel("lg-a-year","年份（住民税写年度：6月到翌年5月算一个年度）",years(),today().slice(0,4)));
+    f.appendChild(sel("lg-a-month","月份（年金写哪个月份的保险料；国保写这一期的期限在几月）",months(),today().slice(5,7)));
+    f.appendChild(sel("lg-a-n","住民税的第几期",[["1","第1期"],["2","第2期"],["3","第3期"],["4","第4期"]],"1"));
+    f.appendChild(dateIn("lg-a-due","缴款单上写的期限",""));
+    d.appendChild(f);
+    var row=el("div","row");row.appendChild(btn("添加","act","lg-a-save",function(){
+      var k=$("lg-a-kind").value,p=k==="jumin"?"FY"+$("lg-a-year").value+"-"+$("lg-a-n").value:$("lg-a-year").value+"-"+$("lg-a-month").value,b={via:"self"};
+      if($("lg-a-due").value)b.due=$("lg-a-due").value;
+      put(k,p,b,"lg-a-msg").then(function(){OPEN=null}).catch(function(){});
+    }));d.appendChild(row);
+    var m=el("p","lead");m.id="lg-a-msg";m.setAttribute("role","status");d.appendChild(m);
+    box.appendChild(d);
+  }
+  /* ---------- 补记以前的：先预览，再勾“是我自己的记录”，才补记 ---------- */
+  function backfillCard(box){
+    var d=el("details","lg-more");d.id="lg-bf";if(OPEN==="bf")d.open=true;d.addEventListener("toggle",function(){if(d.open)OPEN="bf";else if(OPEN==="bf")OPEN=null});
+    d.appendChild(el("summary",null,"补记以前的"));
+    d.appendChild(el("p","lead","以前交过的很多期可以一次补记。只记你自己的记录（看存折、收据或年金记录），不要照网上查到的写。"));
+    var f=el("form","q");f.setAttribute("data-nosubmit","");f.addEventListener("submit",function(e){e.preventDefault()});
+    var b0=BF||{};
+    f.appendChild(sel("lg-b-kind","种类",KIND,b0.kind||"pension"));
+    f.appendChild(sel("lg-b-fy","从哪年",years(),(b0.from||"").slice(0,4)||String(+today().slice(0,4)-1)));
+    f.appendChild(sel("lg-b-fm","从几月",months(),(b0.from||"").slice(5,7)||"01"));
+    f.appendChild(sel("lg-b-ty","到哪年",years(),(b0.to||"").slice(0,4)||String(+today().slice(0,4)-1)));
+    f.appendChild(sel("lg-b-tm","到几月",months(),(b0.to||"").slice(5,7)||"12"));
+    d.appendChild(f);
+    var v=group("这些月是");radios(v,"lg-b-via",[["self","自己交的"],["company","公司从工资扣的"],["exempt","免除或缓缴（猶予）"],["none","不是对象（例如不在日本）"]],b0.via||"self");d.appendChild(v);
+    var t=group("自己交的那些，是否都按期交了");t.id="lg-b-ontime";radios(t,"lg-b-on",[["yes","是"],["unknown","不记得"]],b0.onTime||"");d.appendChild(t);
+    var row=el("div","row");row.appendChild(btn("预览","ghost","lg-b-preview",function(){preview()}));d.appendChild(row);
+    var out=el("div");out.id="lg-b-out";d.appendChild(out);
+    if(b0.preview)previewBox(out,b0);
+    var m=el("p","lead");m.id="lg-b-msg";m.setAttribute("role","status");d.appendChild(m);
+    box.appendChild(d);
+  }
+  function bfBody(){return {kind:$("lg-b-kind").value,from:$("lg-b-fy").value+"-"+$("lg-b-fm").value,to:$("lg-b-ty").value+"-"+$("lg-b-tm").value,via:picked("lg-b-via")||"self",onTime:picked("lg-b-on")}}
+  function preview(){
+    var b=bfBody();if(b.via!=="self")delete b.onTime;else if(!b.onTime){say("lg-b-msg","请选是否都按期交了（不记得也可以）");return}
+    b.preview=true;say("lg-b-msg","");
+    H.api("POST","/users/"+H.uid()+"/ledger/backfill",b).then(function(r){BF=Object.assign({},b,{preview:r});OPEN="bf";draw();var c=$("lg-b-ok");if(c)c.focus()}).catch(function(e){say("lg-b-msg",H.why(e))});
+  }
+  function previewBox(out,b){
+    var r=b.preview;out.appendChild(el("p","lead","会补记 "+r.n+" 期："+(r.periods.length?r.periods.join("、"):"（没有）")+(r.skipped.length?"。已经记过、会跳过的："+r.skipped.join("、"):"")));
+    if(!r.n)return;
+    var l=el("label","check"),c=el("input");c.type="checkbox";c.id="lg-b-ok";l.htmlFor="lg-b-ok";l.appendChild(c);l.appendChild(document.createTextNode("我确认这些是我自己的记录（不是网上查到的）"));out.appendChild(l);
+    var go=btn("补记 "+r.n+" 期","act","lg-b-go",function(){
+      if(!c.checked)return;var body=Object.assign({},b);delete body.preview;body.confirm=true;go.disabled=true;
+      H.api("POST","/users/"+H.uid()+"/ledger/backfill",body).then(function(x){BF=null;OPEN=null;toast("已补记 "+x.n+" 期");return reload()}).catch(function(e){go.disabled=false;say("lg-b-msg",H.why(e))});
+    });go.id="lg-b-go";go.disabled=true;c.onchange=function(){go.disabled=!c.checked};out.appendChild(go);
+  }
+  /* ---------- 整页 ---------- */
+  function draw(){
+    var box=$("lg-body");if(!box)return;keepFocus(function(){
+    box.textContent="";var bn=$("lg-banner");bn.hidden=true;bn.textContent="";
+    if(!V){box.appendChild(el("p","lead","正在读取…"));return}
+    if(!V.applicable){box.appendChild(el("p","lead",V.why));return}
+    if(V.setupNeeded.length)setupCard(box);
+    // 过了期限没记录的（设置缴费记录之后才过期的，或你自己填的期限）：页面顶上提示，带资料里的补救说明；更早的只说“还没记录”，不吓人
+    if(V.overdue.length){bn.hidden=false;bn.appendChild(el("b",null,"有 "+V.overdue.length+" 期过了期限还没记录缴纳。"));
+      var seen={};V.overdue.forEach(function(s){var r=s.remedy;if(seen[r.text])return;seen[r.text]=1;var p=el("p",null,"资料写的："+r.text);
+        if(r.node){var a=el("a","gl-node","看 "+r.node);a.href="#route";a.onclick=function(){if(H.openNode)H.openNode(r.node)};p.appendChild(a)}bn.appendChild(p)});
+      bn.appendChild(el("p",null,"已经交了的，点那一期的“我交了”记下日期。"))}
+    else if(V.unrecorded){bn.hidden=false;bn.textContent="有 "+V.unrecorded+" 期还没记录。交过的可以用下面的“补记以前的”一次记下。"}
+    V.kinds.forEach(function(k){
+      var sec=el("section","lg-kind");sec.setAttribute("data-kind",k.kind);
+      sec.appendChild(el("h3",null,k.label+"："+k.viaLabel));if(k.hint)sec.appendChild(el("p","lead",k.hint));
+      var ss=V.slots.filter(function(s){return s.kind===k.kind});
+      var next=ss.filter(function(s){return s.status==="due"}).slice(0,2),od=ss.filter(function(s){return s.status==="overdue"}),past=ss.filter(function(s){return s.status!=="due"&&s.status!=="overdue"}).reverse();
+      var ul=el("ul","rem");next.concat(od).forEach(function(s){ul.appendChild(slotLine(s))});if(ul.childNodes.length)sec.appendChild(ul);
+      if(past.length){var dt=el("details","lg-past");dt.open=past.some(function(s){return OPEN&&OPEN.indexOf(s.kind+"/"+s.period+"/")===0});dt.appendChild(el("summary",null,"以前的 "+past.length+" 期"));var pl=el("ul","rem");past.forEach(function(s){pl.appendChild(slotLine(s))});dt.appendChild(pl);sec.appendChild(dt)}
+      if(!ss.length)sec.appendChild(el("p","lead","还没有要列的期。"));
+      box.appendChild(sec);
+    });
+    addCard(box);backfillCard(box);
+    var cv=$("lg-cov");if(cv)cv.textContent=V.coverage?V.coverage.text:"";
+    });
+  }
+  /* ---------- 永驻体检里的时间线（GET /pr-timeline） ---------- */
+  function drawTimeline(T){
+    var ol=$("tl-list"),ul=$("tl-breaks");if(!ol||!ul)return;ol.textContent="";ul.textContent="";
+    if(!T)return;
+    if(!T.earliest)ol.appendChild(el("li",null,T.why||"算不出最早时点。"));
+    T.milestones.forEach(function(m){var li=el("li"),sp=el("span",null,m.text);if(m.node)sp.appendChild(el("span","tag info",m.node));li.appendChild(sp);li.appendChild(el("time",null,m.dateText));ol.appendChild(li)});
+    T.breaks.forEach(function(b){var li=el("li"),sp=el("span",null,b.text.replace(/^【待核实】/,""));sp.appendChild(el("span","tag info",b.node));if(!b.verified)sp.appendChild(el("span","tag","待核实"));li.appendChild(sp);ul.appendChild(li)});
+    $("tl-note").textContent=T.note||"";
+  }
+  window.ZLedger={init:function(h){H=h},load:load,draw:draw,drawTimeline:drawTimeline,reset:function(){V=null;OPEN=null;BF=null}};
+})();

@@ -33,3 +33,40 @@ test('删除账号：中途失败时整体回滚，不留下删了一半的账�
     assert.ok(!JSON.stringify(store.auditRows()).includes(u.id)); assert.ok(!JSON.stringify(store.auditRows()).includes(qid));
   } finally { store.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('删除账号：每张带 user_id 的表都清空（以后加的表自动查到；留痕表的 user_id 改成空，单独查）', () => {
+  const store = createStore();
+  try {
+    const keep = store.createUser('v'), u = store.createUser('v'), p = store.createProvider({ name: '甲', category: 'gyosei', licenseNo: '1', feeModel: 'fixed_listing' });
+    // 每张表都写一行（用 store 的方法，不经过接口）
+    for (const x of [keep, u]) {
+      store.saveChat(x.id, [{ role: 'user', content: '你好' }]);
+      const ev = store.addEvent(x.id, { type: 'move', date: '2026-11-01' }); store.setEventDone(x.id, ev, '2026-11-05');
+      store.addInquiry(x.id, { providerId: p.id, category: 'gyosei', summary: '想咨询在留更新的手续。' });
+      store.createSession(x.id, 'recover');
+      store.bindEmail(x.id, x.id.slice(0, 8) + '@example.com', 'v');
+      store.createChallenge({ purpose: 'bind', userId: x.id, email: 'c' + x.id.slice(0, 6) + '@example.com', code: '123456' }, 60000);
+      store.enqueueMail({ userId: x.id, kind: 'notice', to: 'n' + x.id.slice(0, 6) + '@example.com', subject: 's', body: 'b' });
+      store.claimReminder(x.id, 'k', '2026-12-01', 7, 'queued');
+      const d = store.createFormDraft(x.id, 'koushin', '2026-12-01', {});
+      store.addFormPending(x.id, d.id, 'reason', { tool: 'save_form_drafts', input: {} });
+      store.logDone(x.id, '1-1', '2026-12-04', '2026-11-28');
+      store.upsertLedger(x.id, { kind: 'pension', period: '2026-10', via: 'self', paidOn: '2026-11-20', onTime: 'unknown', receipt: '蓝色文件夹' });
+    }
+    // 带 user_id 列的表（留痕 audit 除外：删除时 user_id 改成空，下面单独查）
+    const count = () => {
+      const out = {};
+      for (const t of store.userTables()) out[t] = store.countRows(t, u.id);
+      return out;
+    };
+    const before = count();
+    const tables = Object.keys(before);
+    for (const t of ['chat_history', 'events', 'inquiries', 'sessions', 'user_emails', 'email_challenges', 'outbox', 'reminder_sends', 'form_drafts', 'form_pending', 'done_log', 'ledger_items']) assert.ok(tables.includes(t), t);
+    assert.ok(!tables.includes('audit'));
+    for (const t of tables) assert.ok(before[t] > 0, t + ' 要先有这个账号的行，才查得出删没删');
+    store.deleteUser(u.id);
+    for (const [t, n] of Object.entries(count())) assert.equal(n, 0, t + ' 还留着这个账号的行');
+    assert.equal(store.countRows('audit', u.id), 0, '留痕里没有这个账号的 id');
+    for (const t of tables) assert.ok(store.countRows(t, keep.id) > 0, t + '：别的账号的行不能删');
+  } finally { store.close(); }
+});

@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const createEngine = require('./engine');
 const { engineFor: engineOfUser } = require('./state');
-const { createStore, CODE_TTL_MS, PROOF_TTL_MS } = require('./store');
+const { createStore, CODE_TTL_MS, PROOF_TTL_MS, KB_GAP_DAYS } = require('./store');
 
 const { EVENTS_MAX, finishProfilePatch, validateProfilePatch, validateInquiry, validateApplication, assertNoClaims, checkLicense, assertListingText, feeModelOf, LICENSE_RULES, isDate, assertNoSensitive, sensitiveLabel, normalizeEmail, maskEmail, HttpError } = require('./validate');
 const assistant = require('./assistant');
@@ -18,8 +18,8 @@ const forms = require('./forms');
 
 // 使用条款和隐私政策的版本。文本改了就改这个版本号：老用户下次打开时要重新同意，同意之前只能读取或删除自己的数据。
 // TERMS_CHANGES 是给老用户看的“这次改了什么”，和版本号一起改。
-const TERMS_VERSION = '2026-11-27';
-const TERMS_CHANGES = '可以绑定邮箱，用来在换设备或清空浏览器后找回账号（自愿，不绑定也能用）；绑定后我们会保存你的邮箱地址，并通过邮件服务商发送验证码和新设备登录通知。绑定后还可以另外打开“邮件提醒”（默认关闭）：期限前 7 天、前 1 天和当天各发一封邮件，邮件里写明是哪件事、哪一天，随时可以在应用里关掉或点邮件里的链接退订。';
+const TERMS_VERSION = '2026-12-07';
+const TERMS_CHANGES = '新增“长期目标”和“缴费记录”（都可选）：开始时可以回答你的长期打算、家庭类别（不问家人的姓名和证件）和学历、日语、年收、年龄等条件，用来排路线和算积分；缴费记录保存你自己记下的每期缴纳日期、方式和收据放在哪里（不记金额，不能上传图片，不收账号和卡号）。助手回答时会用到这些。我们还按天统计助手答“资料库暂无”的次数和涉及的任务编号，不带账号和对话内容。';
 const HOUR = 60 * 60 * 1000;
 // 服务商条款（web/provider-terms.html）的版本。条款改了就改这个版本号；入驻申请要同意当前版本。
 const PROVIDER_TERMS_VERSION = '2026-11-27';
@@ -67,7 +67,10 @@ const WRITE_LIMITS = {
   // 服务商保存核对每家 1 小时 200 次
   formNew: [{ max: 10, windowMs: HOUR }, { max: 30, windowMs: 24 * HOUR }],
   formUser: [{ max: 120, windowMs: HOUR }, { max: 600, windowMs: 24 * HOUR }],
-  provReview: [{ max: 200, windowMs: HOUR }]
+  provReview: [{ max: 200, windowMs: HOUR }],
+  // 缴费记录：逐期保存每个账号 1 小时 120 次、24 小时 600 次；补记（一次最多 60 期）1 小时 10 次、24 小时 30 次
+  ledgerUser: [{ max: 120, windowMs: HOUR }, { max: 600, windowMs: 24 * HOUR }],
+  ledgerBulk: [{ max: 10, windowMs: HOUR }, { max: 30, windowMs: 24 * HOUR }]
 };
 const CHAT_DAILY_MAX = 5000;
 // 发到“还没验证过的邮箱”的验证码（绑定新邮箱、入驻申请）全站合计每小时的上限：这两种谁都能填任意地址，
@@ -188,8 +191,8 @@ function acceptsGzip(h) {
 // 一行一个 JSON：时间、请求编号、方法、路由的模板（/api/users/:id/plan，不是真实地址）、状态码、耗时。
 // 不写请求体、查询参数（退订链接的令牌在查询参数里）、令牌、邮箱；来源地址只在 TRUST_PROXY=1 时写，并且截短（IPv4 去掉最后一段，IPv6 只留前 3 段）。
 // 路由模板：已知的固定段原样写，其余（账号编号、节点编号、申请编号等）按前一段换成参数名，所以日志里不会出现用户能随意写进去的内容。
-const ROUTE_WORDS = new Set(['admin', 'reject', 'old', 'verify', 'reminders', 'run', 'me', 'invoices', 'inquiries', 'code', 'providers', 'done', 'void', 'status', 'request-changes', 'reply', 'paid', 'approve', 'active', 'notify', 'webhook', 'recover', 'outbox', 'open', 'categories', 'billing', 'applications', 'users', 'unsubscribe', 'terms', 'provider-unsubscribe', 'provider-terms', 'provider-claim', 'provider-apply', 'provider', 'options', 'nodes', 'links', 'health', 'ready', 'event-types', 'auth', 'consent', 'email', 'sessions', 'events', 'state', 'profile', 'tasks', 'plan', 'advice', 'pr-check', 'city', 'chat', 'confirm', 'forms', 'form-drafts', 'form', 'review', 'roadmap', 'year-summary']);
-const ROUTE_PARAM = { users: ':id', tasks: ':nodeId', events: ':eid', options: ':topic', nodes: ':id', inquiries: ':id', providers: ':id', applications: ':id', invoices: ':id', 'provider-apply': ':ref', webhook: ':method', forms: ':formId', 'form-drafts': ':did' };
+const ROUTE_WORDS = new Set(['admin', 'reject', 'old', 'verify', 'reminders', 'run', 'me', 'invoices', 'inquiries', 'code', 'providers', 'done', 'void', 'status', 'request-changes', 'reply', 'paid', 'approve', 'active', 'notify', 'webhook', 'recover', 'outbox', 'open', 'categories', 'billing', 'applications', 'users', 'unsubscribe', 'terms', 'provider-unsubscribe', 'provider-terms', 'provider-claim', 'provider-apply', 'provider', 'options', 'nodes', 'links', 'health', 'ready', 'event-types', 'auth', 'consent', 'email', 'sessions', 'events', 'state', 'profile', 'tasks', 'plan', 'advice', 'pr-check', 'city', 'chat', 'confirm', 'forms', 'form-drafts', 'form', 'review', 'roadmap', 'year-summary', 'ledger', 'backfill', 'pr-timeline', 'kb-gaps']);
+const ROUTE_PARAM = { users: ':id', tasks: ':nodeId', events: ':eid', options: ':topic', nodes: ':id', inquiries: ':id', providers: ':id', applications: ':id', invoices: ':id', 'provider-apply': ':ref', webhook: ':method', forms: ':formId', 'form-drafts': ':did', ledger: ':kind', pension: ':period', health: ':period', jumin: ':period' };
 function routeOf(pathname, webFiles) {
   if (!pathname.startsWith('/api/')) return pathname === '/' ? '/' : webFiles.has(pathname.slice(1)) ? pathname : '/*';
   const seg = pathname.split('/').filter(Boolean);
@@ -263,6 +266,14 @@ function createApp(opts) {
   const provider = (req) => { const p = store.providerByToken(bearer(req)); if (!p) throw new HttpError(401, '需要服务商令牌'); return p; };
   const ref = createEngine({ now: nowOf() }); // 只用来取静态数据
   const nodeIds = new Set(ref.NODES.map((n) => n.id));
+  // “资料库暂无”的回答提到了哪些节点：回答文字里的编号（如 4-9）和工具调用参数里的 id、nodeId，只留存在的编号，排序去重，最多 10 个
+  const kbGapNodes = (r) => {
+    const ids = new Set();
+    for (const m of String(r.text || '').matchAll(/(?<![\d-])([0-6]-\d{1,2})(?![\d-])/g)) if (nodeIds.has(m[1])) ids.add(m[1]);
+    for (const t of r.toolCalls || []) for (const k of ['id', 'nodeId']) { const v = t && t.input && t.input[k]; if (typeof v === 'string' && nodeIds.has(v)) ids.add(v); }
+    const key = (id) => id.split('-').map(Number);
+    return [...ids].sort((a, b) => { const x = key(a), y = key(b); return x[0] - y[0] || x[1] - y[1]; }).slice(0, 10).join(',');
+  };
   const catKeys = new Set(ref.CATS.map((c) => c[0]));
   const evTypes = new Set(Object.keys(ref.EVRULES)); // 用集合判断，'constructor' 这类继承来的键不算事件类型
   // 咨询只能发给此刻在名单上展示的服务商（在架，并且展示费已付或不收费）
@@ -282,6 +293,61 @@ function createApp(opts) {
   // 全站合计的一条（发到还没验证过的邮箱的验证码，见 NEW_ADDR_CODES_PER_HOUR）
   const newAddrRule = () => [{ key: store.rateKey('code-new-all', 'all'), max: newAddrPerHour, windowMs: HOUR }];
   const limit = (rs, msg) => { const wait = store.hit(rs); if (wait) throw tooMany(wait, msg); };
+  // ---- 缴费记录的校验 ----
+  // 一期的内容：{ via, paidOn?, due?, method?, receipt?, onTime? }。paidOn 不晚于今天；有缴纳日时按期与否由服务器算（用期限：你照缴款单填的，或按已核实的资料算的），
+  // 没有缴纳日时 onTime 才由用户说（补记）。receipt 只写收据放在哪里：60 字以内，过敏感检查，不收 7 位以上连着的数字。
+  const LEDGER_KEYS = new Set(['via', 'paidOn', 'due', 'method', 'receipt', 'onTime']);
+  const LEDGER_VIA = ['self', 'company', 'exempt', 'none'], LEDGER_METHOD = ['furikae', 'conbini', 'bank', 'card', 'app', 'window', 'other'], ON_TIME = ['yes', 'late', 'unknown'];
+  // 7 位以上的数字：汉字数字（〇一二…九、零）换成数字，数字之间的空格、标点和符号（/ _ | 等，不论几个）都去掉再数；字母和汉字不算分隔
+  const KANJI_DIGIT = { '〇': '0', '零': '0', '一': '1', '二': '2', '三': '3', '四': '4', '五': '5', '六': '6', '七': '7', '八': '8', '九': '9' };
+  const digitsRun = (t) => /\d{7,}/.test(String(t).normalize('NFKC').replace(/[〇零一二三四五六七八九]/g, (c) => KANJI_DIGIT[c]).replace(/(?<=\d)(?:[^\p{L}\d]|ー)+(?=\d)/gu, ''));
+  const ledgerItemOf = (u, e, kind, period, b) => {
+    if (!b || typeof b !== 'object' || Array.isArray(b)) throw new HttpError(422, '内容须为对象');
+    for (const k of Object.keys(b)) if (!LEDGER_KEYS.has(k)) throw new HttpError(422, '未知字段：' + k);
+    if (!LEDGER_VIA.includes(b.via)) throw new HttpError(422, 'via 须为 self（自己交）、company（公司代扣）、exempt（免除或猶予）、none（不是对象）');
+    const today = jstTodayIso(), self = b.via === 'self';
+    if (b.paidOn != null && (!isDate(b.paidOn) || b.paidOn > today)) throw new HttpError(422, '缴纳日须为 YYYY-MM-DD，且不晚于今天');
+    if (b.due != null && !isDate(b.due)) throw new HttpError(422, '期限须为 YYYY-MM-DD');
+    if (!self && (b.paidOn != null || b.due != null)) throw new HttpError(422, '只有自己交的期才记缴纳日和期限');
+    if (b.method != null && !LEDGER_METHOD.includes(b.method)) throw new HttpError(422, 'method 无效');
+    if (b.receipt != null) {
+      if (typeof b.receipt !== 'string' || b.receipt.length > 60) throw new HttpError(422, '收据放在哪里须为60字以内');
+      assertNoSensitive(b.receipt, '收据放在哪里');
+      if (digitsRun(b.receipt)) throw new HttpError(422, '收据放在哪里：这里只写放在哪里（例如“蓝色文件夹”），不写号码');
+    }
+    if (b.onTime != null && (b.paidOn != null || !ON_TIME.includes(b.onTime))) throw new HttpError(422, b.paidOn != null ? '有缴纳日时，按期与否由服务器按期限算，不用填 onTime' : 'onTime 须为 yes、late、unknown');
+    const had = store.getLedger(u.id, kind, period);
+    // 没传 due 时，留着以前照缴款单填的期限
+    const due = Object.hasOwn(b, 'due') ? (b.due || null) : (had && had.dueSrc === 'user' ? had.due : null);
+    const calcDue = due || e.ledgerRuleDue(kind, period).due;
+    const onTime = !self ? null : b.paidOn ? (calcDue ? (b.paidOn <= calcDue ? 'yes' : 'late') : 'unknown') : (b.onTime || null);
+    return { kind, period, via: b.via, due: self ? due : null, dueSrc: self && due ? 'user' : null, paidOn: self ? (b.paidOn || null) : null, onTime, method: b.method || null, receipt: b.receipt ? b.receipt.trim() : null };
+  };
+  // 补记以前的：先 preview 看会写哪几期（不写库），再带 confirm 写。一次最多 60 期；已经记过的期跳过（overwrite 为 true 时覆盖）
+  const BACKFILL_KEYS = new Set(['kind', 'from', 'to', 'via', 'onTime', 'preview', 'confirm', 'overwrite']);
+  const ledgerBackfill = (u, b) => {
+    for (const k of Object.keys(b)) if (!BACKFILL_KEYS.has(k)) throw new HttpError(422, '未知字段：' + k);
+    const e = engineFor(u), ym = /^\d{4}-(0[1-9]|1[0-2])$/;
+    if (!['pension', 'health', 'jumin'].includes(b.kind)) throw new HttpError(422, 'kind 须为 pension、health、jumin');
+    const thisMonth = jstTodayIso().slice(0, 7);
+    if (!ym.test(b.from) || !ym.test(b.to) || b.from > b.to || b.to > thisMonth) throw new HttpError(422, 'from、to 须为 YYYY-MM，from 不晚于 to，to 不晚于这个月');
+    if (!LEDGER_VIA.includes(b.via)) throw new HttpError(422, 'via 须为 self、company、exempt、none');
+    if (b.via === 'self' && !['yes', 'unknown'].includes(b.onTime)) throw new HttpError(422, '自己交的要说明是否都按期：onTime 须为 yes 或 unknown');
+    // 哪几期由引擎按现在的设置算（住民税自己交的按分期、不补还没到期的期；大阪市国保没有 4 月、5 月那一期）
+    const periods = e.ledgerBackfillPeriods(b.kind, b.from, b.to, b.via);
+    if (periods.length > 60) throw new HttpError(422, '一次最多补记 60 期，请分几次');
+    if (!periods.length) throw new HttpError(422, '这段时间里没有已经到期、可以补记的期（自己交的住民税只补已经到期的期或已经结束的年度）');
+    const skipped = periods.filter((p) => store.getLedger(u.id, b.kind, p));
+    const todo = b.overwrite === true ? periods : periods.filter((p) => !skipped.includes(p));
+    const label = (p) => e.ledgerPeriodText(b.kind, p);
+    if (b.preview === true) return { n: todo.length, periods: todo.map(label), skipped: b.overwrite === true ? [] : skipped.map(label), preview: true };
+    if (b.confirm !== true) throw new HttpError(422, '要先预览并确认：先带 preview: true 看会补记哪几期，确认后再带 confirm: true');
+    limit(rules(wl.ledgerBulk, 'ledger-bulk', u.id), '补记得太频繁');
+    const items = todo.map((p) => ({ kind: b.kind, period: p, via: b.via, onTime: b.via === 'self' ? b.onTime : null }));
+    let n;
+    try { n = store.backfillLedger(u.id, items, b.overwrite === true); } catch (err) { if (err && err.status === 409) throw new HttpError(409, err.message); throw err; }
+    return { n, skipped: b.overwrite === true ? [] : skipped.map(label) };
+  };
   const newCode = () => String(crypto.randomInt(0, 1000000)).padStart(6, '0');
   const BAD_CODE = '验证码不对或已过期。请重新发送验证码再试';
   const codeOf = (b) => { if (!b || typeof b.challengeId !== 'string' || b.challengeId.length > 64 || typeof b.code !== 'string' || !/^\d{6}$/.test(b.code.trim())) throw new HttpError(422, BAD_CODE); return b.code.trim(); };
@@ -476,6 +542,20 @@ function createApp(opts) {
       const to = url.searchParams.get('to');
       return store.listOutbox({ status: url.searchParams.get('status') || undefined, to: to ? to.trim().toLowerCase() : undefined })
         .map((r) => Object.assign({ id: r.id, kind: r.kind, to: sender.dev || !r.to ? r.to : maskEmail(r.to), subject: r.subject, status: r.status, tries: r.tries, lastError: r.lastError, createdAt: r.createdAt, sentAt: r.sentAt }, sender.dev ? { body: r.body } : {}));
+    }
+    // 资料缺口：助手答“资料库暂无”的按天统计（管理员令牌）。from、to 为 YYYY-MM-DD，默认最近 30 天，最长 400 天。
+    // 只有日期、类别、节点编号和次数（没有账号、没有对话内容）；另给按类别、按节点的合计
+    if (seg[1] === 'admin' && seg[2] === 'kb-gaps' && !seg[3] && m === 'GET') {
+      admin(req);
+      const today = jstTodayIso(), back = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') - n * 864e5).toISOString().slice(0, 10);
+      const to = url.searchParams.get('to') || today;
+      if (!isDate(to)) throw new HttpError(422, 'from、to 须为 YYYY-MM-DD，from 不晚于 to');
+      const from = url.searchParams.get('from') || back(to, 29);
+      if (!isDate(from) || from > to) throw new HttpError(422, 'from、to 须为 YYYY-MM-DD，from 不晚于 to');
+      if (from < back(to, KB_GAP_DAYS - 1)) throw new HttpError(422, '一次最多看 ' + KB_GAP_DAYS + ' 天');
+      const rows = store.listKbGaps(from, to), byCategory = {}, byNode = {};
+      for (const x of rows) { byCategory[x.category] = (byCategory[x.category] || 0) + x.n; for (const id of x.nodes ? x.nodes.split(',') : ['']) byNode[id || '（没提到节点）'] = (byNode[id || '（没提到节点）'] || 0) + x.n; }
+      return { from, to, rows, byCategory, byNode, total: rows.reduce((a, x) => a + x.n, 0) };
     }
     // 定时提醒的手动入口（管理员令牌）：现在就跑一轮并把到时间的邮件发掉。运维补跑和端到端检查用；跑多少次都不会重复发。
     if (seg[1] === 'admin' && seg[2] === 'reminders' && seg[3] === 'run' && !seg[4] && m === 'POST') {
@@ -808,7 +888,8 @@ function createApp(opts) {
       // 解除邮箱要先验证原来的邮箱，所以“验证原邮箱以便解除”（action: 'remove'）的两步也算在收回里。
       // 清空助手的对话记录也算收回
       // 删除一份文书准备的草稿也算收回
-      const withdraw = (sub === 'chat' && !seg[4] && m === 'DELETE') || (sub === 'form-drafts' && !!seg[4] && !seg[5] && m === 'DELETE') || sub === 'email' && ((!seg[4] && (m === 'GET' || m === 'DELETE')) || (seg[4] === 'reminders' && !seg[5] && m === 'PUT' && !!body && body.on === false) ||
+      // 删除缴费记录（一期或全部）也算收回
+      const withdraw = (sub === 'chat' && !seg[4] && m === 'DELETE') || (sub === 'ledger' && m === 'DELETE' && (!seg[4] || (!!seg[5] && !seg[6]))) || (sub === 'form-drafts' && !!seg[4] && !seg[5] && m === 'DELETE') || sub === 'email' && ((!seg[4] && (m === 'GET' || m === 'DELETE')) || (seg[4] === 'reminders' && !seg[5] && m === 'PUT' && !!body && body.on === false) ||
         (seg[4] === 'old' && (!seg[5] || (seg[5] === 'verify' && !seg[6])) && m === 'POST' && !!body && body.action === 'remove'));
       if (u.consentVersion !== termsVersion && !withdraw) throw new HttpError(409, '使用条款和隐私政策已更新（版本 ' + termsVersion + '）。请刷新页面，重新确认后继续使用');
       // ---- 邮箱：绑定、查看、解除 ----
@@ -939,6 +1020,35 @@ function createApp(opts) {
           return { id: ev.id, doneOn: on };
         }
       }
+      // ---- 缴费记录（只记日期、方式和收据放在哪里，不记金额，不收图片、账号、卡号） ----
+      if (sub === 'ledger') {
+        if (!seg[4] && m === 'GET') {
+          const from = url.searchParams.get('from'), to = url.searchParams.get('to');
+          if ((from && !isDate(from)) || (to && !isDate(to)) || (from && to && from > to)) throw new HttpError(422, 'from、to 须为 YYYY-MM-DD，from 不晚于 to');
+          // 范围有上限：一次最多看 10 年前到 2 年后（默认是住民税近 5 个年度、年金和医保近 24 个月到 12 个月后），不让一个请求生成几万期
+          const today = jstTodayIso(), lo = (+today.slice(0, 4) - 10) + today.slice(4), hi = (+today.slice(0, 4) + 2) + today.slice(4);
+          if ((from && from < lo) || (to && to > hi) || (from && !to && from > hi) || (to && !from && to < lo)) throw new HttpError(422, 'from、to 须在 ' + lo + ' 至 ' + hi + ' 之间');
+          return engineFor(u).ledgerView(from || null, to || null);
+        }
+        if (!seg[4] && m === 'DELETE') return { n: store.clearLedger(u.id) };
+        if (seg[4] === 'backfill' && !seg[5] && m === 'POST') return ledgerBackfill(u, body || {});
+        if (seg[4] && seg[5] && !seg[6]) {
+          let period;
+          try { period = decodeURIComponent(seg[5]); } catch { period = null; }
+          const kind = seg[4], e = engineFor(u);
+          if (!e.ledgerPeriodOk(kind, period)) throw new HttpError(422, '缴费的种类或期无效（年金、医保写 YYYY-MM，住民税写 FY年度 或 FY年度-第几期）');
+          if (m === 'DELETE') { if (!store.deleteLedger(u.id, kind, period)) throw new HttpError(404, '没有这一期的记录'); return [204, null]; }
+          if (m === 'PUT') {
+            const item = ledgerItemOf(u, e, kind, period, body);
+            limit(rules(wl.ledgerUser, 'ledger-u', u.id), '记录得太频繁');
+            try { store.upsertLedger(u.id, item); } catch (err) { if (err && err.status === 409) throw new HttpError(409, err.message); throw err; }
+            return { item: store.getLedger(u.id, kind, period) };
+          }
+        }
+        throw new HttpError(404, '没有这个接口');
+      }
+      // 从今天到最早时点（永驻）：里程碑和会打断计算的事，只用资料和你记录的日期
+      if (sub === 'pr-timeline' && !seg[4] && m === 'GET') return engineFor(u).prTimeline();
       if (sub === 'state' && m === 'PUT') {
         // 网页端整体同步：概况和已完成的任务一起存。带 version 时只在服务器上还是这个版本时才存，否则 409 并返回现在的内容。
         const b = body || {};
@@ -953,7 +1063,8 @@ function createApp(opts) {
         Object.assign(u.profile, profile); u.done = done;
         const v = store.saveUser(u, 'state.sync', null, expected);
         if (v == null) return conflict(u);
-        for (const k of added) store.logDone(u.id, k, R[k] && R[k].due ? R[k].due.toISOString().slice(0, 10) : null, jstTodayIso());
+        // 参考（ref）不算任务：网页端不会把它标完成，旧页面带来了也不记完成日期
+        for (const k of added) if (!(R[k] && R[k].state === 'ref')) store.logDone(u.id, k, R[k] && R[k].due ? R[k].due.toISOString().slice(0, 10) : null, jstTodayIso());
         for (const k of removed) store.unlogDone(u.id, k);
         return { ok: true, version: v };
       }
@@ -975,6 +1086,8 @@ function createApp(opts) {
         if (on) {
           st = engineFor(u).compute()[seg[4]];
           if (st.state === 'locked') throw new HttpError(409, '这个任务还没解锁：' + (st.note || ''));
+          // 遇到时看的参考（第 6 关、5-5）不算任务，不能标完成
+          if (st.state === 'ref') throw new HttpError(409, '这是遇到时看的参考，不用标记完成');
           doneOn = doneOnOf(u, body && body.on);
           if (u.done[seg[4]] && body && body.on != null) {
             const lg = store.getDoneLog(u.id, seg[4]);
@@ -1067,6 +1180,8 @@ function createApp(opts) {
           } finally { clearTimeout(deadline); }
           // r.messages 已按整轮裁剪（条数、字节和 trimHistory 一样）。账号在这一轮里被删掉了就不再写回
           if (store.getUser(u.id)) store.saveChat(u.id, assistant.trimHistory(r.messages));
+          // 回答里说了“资料库暂无”的，按天记一次（只有日期、类别和提到的节点编号；不带账号和对话内容）。记不上也不影响回答
+          if (!r.refusal && /资料库暂无/.test(r.text || '')) { try { store.bumpKbGap(jstTodayIso(), /^[A-G]$/.test(r.category || '') ? r.category : '?', kbGapNodes(r)); } catch (e) { console.error('资料缺口的统计没有记上：' + e.message); } }
           // draft：助手准备的咨询草稿（没有则为 null）。草稿没有发送，网页端显示给用户核对，用户同意后调 POST /inquiries。
           // pending：等用户确认的改动（对话里出现过服务商写的文字之后，助手改数据要用户在页面上点确认，确认时调 POST /chat/confirm）
           // formDraft：这一轮碰过的文书准备草稿 { draftId, formId }（页面上给“打开文书准备”的卡片）；hidden：回答里出现了稿的全文，已换成固定文字
@@ -1080,6 +1195,7 @@ function createApp(opts) {
         const b = body || {};
         if (typeof b.tool !== 'string' || !assistant.WRITE_TOOLS.has(b.tool) || (!formsOn && assistant.FORM_TOOLS.has(b.tool))) throw new HttpError(422, 'tool 无效');
         if (b.tool === 'add_event') limit(rules(wl.evUser, 'ev-u', u.id), '记录得太频繁');
+        if (b.tool === 'record_payment') limit(rules(wl.ledgerUser, 'ledger-u', u.id), '记录得太频繁');
         if (assistant.FORM_TOOLS.has(b.tool)) limit(rules(wl.formUser, 'form-u', u.id), '修改得太频繁');
         const ctx = { user: u, store, now: nowOf(), forms: formsOn, formPolicy };
         try {

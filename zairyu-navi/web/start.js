@@ -28,7 +28,10 @@
     var row=el("div","row");
     var nx=el("button","act",last?"看我的路线图":"下一步");nx.type="button";nx.id="st-next-"+n;nx.onclick=function(){next(n,true)};
     var sk=el("button","ghost","先跳过");sk.type="button";sk.id="st-skip-"+n;sk.onclick=function(){next(n,false)};
-    row.appendChild(nx);row.appendChild(sk);fs.appendChild(row);
+    row.appendChild(nx);row.appendChild(sk);
+    // 第一步另有“全部跳过”：“先跳过”在每一步都只跳过这一个问题
+    if(n===0){var all=el("button","ghost","全部跳过，以后再答");all.type="button";all.id="st-skipall";all.onclick=skipAll;row.appendChild(all)}
+    fs.appendChild(row);
   }
   function say(t){var m=$("st-msg");if(m)m.textContent=t}
   // 把这一步的回答写进 P（不合要求时返回说明，不保存）
@@ -51,18 +54,20 @@
       var c={},age=$("st-age").value.trim(),inc=$("st-inc").value.trim();
       if(age&&!(/^\d{1,2}$/.test(age)&&+age>=15&&+age<=80))return "年龄请填 15 至 80 的整数，或者空着";
       if(inc&&!(/^\d{1,4}$/.test(inc)&&+inc<=5000))return "年收请填 0 至 5000 的整数（单位：万日元），或者空着";
-      var edu=$("st-edu").value,jp=$("st-jp").value,exp=$("st-exp").value;
+      var edu=$("st-edu").value,jp=$("st-jp").value,exp=$("st-pexp").value;
       if(edu)c.pEdu=edu;if(exp)c.pExp=exp;if(age)c.pAge=String(+age);if(inc)c.pInc=String(+inc);
       if(jp){P.jp=jp;c.pJp=jp==="n1"||jp==="n2"?jp:"none"}
       var sorted={};Object.keys(c).sort().forEach(function(k){sorted[k]=c[k]});P.cond=sorted;
       P.job=picked("st-job");
       var ins=picked("st-ins");if(ins==="yes")P.ins=true;else if(ins==="no")P.ins=false;
+      // 缴费记录的“年金和医保是公司从工资扣吗”按这里的回答预先选好（答“不清楚”的不选）
+      try{if(ins==="yes"||ins==="no")localStorage.setItem("zairyu-ins-answer",ins);else if(ins)localStorage.removeItem("zairyu-ins-answer")}catch(e){}
       if(age){var a=+age;P.age=a>=20&&a<=59}
     }
     return "";
   }
+  function skipAll(){P.setup="skipped";save();location.hash="#route";toast("已跳过。以后可以在“我的情况”里重新回答")}
   function next(n,keep){
-    if(n===0&&!keep){P.setup="skipped";save();location.hash="#route";toast("已跳过。以后可以在“我的情况”里重新回答");return}
     if(keep){var bad=collect(n);if(bad){say(bad);return}}
     say("");
     if(n===STEPS-1){P.setup="done";save();bind();location.hash="#goal";toast("已保存。路线图按你的回答排好了");return}
@@ -72,14 +77,16 @@
     var box=$("st-form");box.textContent="";
     var f0=fieldset(0,"你现在在哪里","按你现在的情况排出要办的事和期限。");
     var whereNow=P.status==="none"?"cn":P.status?"jp":"";
-    var wrap=el("div");wrap.id="st-jp";
+    var wrap=el("div");wrap.id="st-injp";
     radios(f0,"st-where",[["cn","在中国，还没来日本"],["jp","已经在日本"]],whereNow,function(v){wrap.hidden=v!=="jp"});
     var st=select("st-status","现在的在留资格（看在留卡上「在留資格」一栏）",STATUS_OPTS,P.status&&P.status!=="none"?P.status:"work");wrap.appendChild(st);
     wrap.appendChild(dateIn("st-entry","入境日（这次来日本那天）",P.entry));
     wrap.appendChild(dateIn("st-addr","定下住所的日期（搬进现在住处那天）",P.addr));
     wrap.appendChild(dateIn("st-exp","在留期限（在留卡上的「在留期間（満了日）」）",P.exp));
     wrap.appendChild(dateIn("st-arrive","从哪天开始在日本连续住（不填就按入境日）",P.arrive));
-    wrap.appendChild(dateIn("st-work","取得现在这类签证的日期（工作类签证，可以不填）",P.work));
+    var wkL=dateIn("st-work","开始持有工作类签证（就劳资格）的日期（第一次以工作类签证入境的就是入境日；可以不填）",P.work);wrap.appendChild(wkL);
+    // 工作类签证（技人国、高度专门职、经营·管理）还没填这一栏时，按入境日先填上，用户可以改
+    wrap.querySelector("#st-entry").addEventListener("change",function(){var w=wkL.querySelector("input"),en=this.value,sv=$("st-status")?$("st-status").value:"";if(!w.value&&en&&["work","hsp","biz"].indexOf(sv)>=0){w.value=en;say("已按入境日先填了“开始持有工作类签证的日期”，不对的话可以改")}});
     wrap.hidden=whereNow!=="jp";f0.appendChild(wrap);buttons(f0,0);box.appendChild(f0);
 
     var f1=fieldset(1,"你的长期打算","选一个最接近的就行，以后可以改。这里只是整理资料的方向，不是对能否获批的判断。");
@@ -106,7 +113,7 @@
     var ins=el("fieldset","st-sub");ins.appendChild(el("legend",null,"公司给你上社保吗（厚生年金和公司的健康保险）"));radios(ins,"st-ins",[["yes","上了"],["no","没有，自己加入国保和国民年金"],["unknown","不清楚"]],"");f3.appendChild(ins);
     f3.appendChild(numIn("st-inc","年收（万日元，税前）",c.pInc));
     f3.appendChild(numIn("st-age","年龄（岁）",c.pAge));
-    f3.appendChild(select("st-exp","和工作相关的工作年数",EXP,c.pExp));
+    f3.appendChild(select("st-pexp","和工作相关的工作年数",EXP,c.pExp));
     buttons(f3,3,true);box.appendChild(f3);
     built=true;
   }
@@ -120,10 +127,12 @@
   function restart(){built=false;step=0;draw()}
 
   /* ---------- 目标：我的路线图（数据来自 GET /roadmap） ---------- */
+  // 点任务编号：打开闯关页并把焦点和画面移到这个任务的详情（index.js 的 openNode）
+  function openIt(id){if(window.openNode)openNode(id);else{window.SEL=id;if(window.renderRoute)renderRoute()}}
   function tagSpan(ok,text){return el("span","tag"+(ok?" ok":""),text)}
   function dataLine(box,label,text,node,verified){
     var p=el("p","gl-line");p.appendChild(el("b",null,label+"："));p.appendChild(document.createTextNode(text));
-    if(node){var a=el("a","gl-node","看 "+node);a.href="#route";a.setAttribute("data-node",node);a.onclick=function(){window.SEL=node;if(window.renderRoute)renderRoute()};p.appendChild(a)}
+    if(node){var a=el("a","gl-node","看 "+node);a.href="#route";a.setAttribute("data-node",node);a.onclick=function(){openIt(node)};p.appendChild(a)}
     if(verified===false)p.appendChild(tagSpan(false,"待核实"));
     box.appendChild(p);
   }
@@ -131,8 +140,8 @@
     var sec=el("div","gl-nodes");sec.appendChild(el("h3",null,title));var ul=el("ul","rem");
     list.forEach(function(n){var li=el("li"),sp=el("span");
       if(!n.id){sp.appendChild(el("b",null,n.title+"　"));sp.appendChild(document.createTextNode(n.text||"资料整理中"));li.appendChild(sp);ul.appendChild(li);return}
-      var a=el("a",null,n.id+" "+n.title);a.href="#route";a.onclick=function(){window.SEL=n.id;if(window.renderRoute)renderRoute()};sp.appendChild(a);
-      var st={todo:"待办",done:"已标记完成",locked:"未解锁",na:"不适用"}[n.state]||"";if(st)sp.appendChild(el("span","tag info",st));
+      var a=el("a",null,n.id+" "+n.title);a.href="#route";a.onclick=function(){openIt(n.id)};sp.appendChild(a);
+      var st={todo:"待办",done:"已标记完成",locked:"未解锁",na:"不适用",ref:"遇到时看"}[n.state]||"";if(st)sp.appendChild(el("span","tag info",st));
       if(n.pending)sp.appendChild(el("span","tag","资料整理中"));
       if(n.review)sp.appendChild(el("span","badge review",n.review.text));
       li.appendChild(sp);ul.appendChild(li)});
@@ -157,12 +166,18 @@
     if(R.holdOrSwitch){var hs=el("p","lead");hs.appendChild(el("b",null,"现在的身份和到永住的年数："));hs.appendChild(document.createTextNode(R.holdOrSwitch.text));box.appendChild(hs)}
     if(R.keep&&R.keep.length){
       box.appendChild(el("h3",null,"每年要守住的"));var ul=el("ul","rem");
-      R.keep.forEach(function(k){var li=el("li"),d=el("div");d.appendChild(el("b",null,k.title));dataLine(d,"资料写的",k.dataText,k.dataNode,k.dataVerified);dataLine(d,"你记录的",k.mine.replace(/^你记录的：/,""));li.appendChild(d);ul.appendChild(li)});
+      R.keep.forEach(function(k){var li=el("li"),d=el("div");d.appendChild(el("b",null,k.title));dataLine(d,"资料写的",k.dataText,k.dataNode,k.dataVerified);dataLine(d,"你记录的",k.mine.replace(/^你记录的：/,""));li.appendChild(d);
+        // 缴费：逐期记在“缴费记录”里
+        if(k.href==="#ledger"){var a=el("a",null,"去缴费记录");a.href="#ledger";a.id="gl-ledger-link";li.appendChild(a)}
+        ul.appendChild(li)});
       box.appendChild(ul);
     }
     if(R.facts&&R.facts.length){
       box.appendChild(el("h3",null,"资料写的要点"));var fl=el("ul","rem");
-      R.facts.forEach(function(f){var li=el("li"),d=el("div");dataLine(d,f.key,f.text,f.node,f.verified);li.appendChild(d);fl.appendChild(li)});box.appendChild(fl);
+      R.facts.forEach(function(f){var li=el("li"),d=el("div");dataLine(d,f.key,f.text,f.node,f.verified);
+        // 资料整理中的只给概要和官方链接
+        (f.links||[]).forEach(function(x){if(!/^https:\/\//.test(x[1]))return;var a=el("a","src-link",x[0]);a.href=x[1];a.target="_blank";a.rel="noopener";d.appendChild(a)});
+        li.appendChild(d);fl.appendChild(li)});box.appendChild(fl);
     }
     if(R.compare){
       box.appendChild(el("h3",null,"几条路的对比（只列资料写的条件）"));

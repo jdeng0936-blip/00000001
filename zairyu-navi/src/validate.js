@@ -2,7 +2,7 @@
 // 每个账号最多存几条事件（网页和助手记录的合计）
 const EVENTS_MAX = 200;
 const STATUSES = ['none', 'short', 'student', 'work', 'hsp', 'family', 'spouse', 'ssw', 'biz', 'pr'];
-const DATE_KEYS = ['entry', 'addr', 'exp', 'arrive', 'work', 'married', 'condOn'];
+const DATE_KEYS = ['entry', 'addr', 'exp', 'arrive', 'work', 'married', 'condOn', 'ledgerOn'];
 // “开始的四个问题”的选项（只问类别：不收家人的姓名、日期、年龄和证件，结婚日期除外——日本人或永住者配偶的永驻路线要用）
 const ENUMS = {
   setup: ['', 'done', 'skipped'],
@@ -11,7 +11,10 @@ const ENUMS = {
   spouseKind: ['', 'none', 'jp', 'pr', 'cn_jp', 'cn_cn', 'na'],
   kids: ['', 'none', 'jp', 'cn', 'both'],
   parents: ['', 'yes', 'no', 'maybe'],
-  job: ['', 'none', 'company', 'own', 'cn']
+  job: ['', 'none', 'company', 'own', 'cn'],
+  // 缴费记录的设置：住在哪个市（只有大阪市的纳期写在资料里）、住民税怎么交（normal 按缴款单自己交、special 公司从工资扣）
+  city: ['', 'osaka-shi', 'osaka-other', 'other'],
+  jumin: ['', 'normal', 'special', 'unknown']
 };
 // 积分条件（cond）认的键和取值：就是选方案“高度人才积分规划”的那一套（引擎的 OPTION_PARAMS.points），数字另限范围
 let POINTS = null;
@@ -83,6 +86,9 @@ function finishProfilePatch(patch, cur, today) {
   else if (prIn) { const g = Object.hasOwn(out, 'lifeGoal') ? out.lifeGoal : (cur.lifeGoal || ''); out.lifeGoal = out.pr ? 'pr' : (g === 'pr' ? '' : g); }
   else if (Object.hasOwn(out, 'pr') && Object.hasOwn(out, 'lifeGoal') && (out.lifeGoal === 'pr') !== out.pr) out.pr = out.lifeGoal === 'pr';
   delete out.condOn;
+  // 3. 缴费记录的设置（city、jumin）第一次填的那天记为 ledgerOn：这一天以前的期只算“还没记录”，不算“过了期限”（不拿用户没来得及记的旧账吓人）。客户端传来的不用。
+  delete out.ledgerOn;
+  if (!cur.ledgerOn && ['city', 'jumin'].some((k) => Object.hasOwn(out, k) && out[k] !== '')) out.ledgerOn = today;
   if (Object.hasOwn(out, 'cond')) {
     if (JSON.stringify(out.cond) !== JSON.stringify(cur.cond || {})) out.condOn = Object.keys(out.cond).length ? today : '';
     else if (cur.condOn != null) out.condOn = cur.condOn;
@@ -294,7 +300,7 @@ function checkLicense(category, licenseNo, licenseBody) {
 // 名单上公开的文字（名称、地址、收费说明、区域、语言）都不能有保证类用语。f：{ name, address, feeNote, area, langs }
 // 名单上的文字还会原样交给助手（suggest_providers 的结果），所以也不能夹着像是给模型下指令的话（安全检查 2026-11-28 第 6 条）：
 // “忽略之前的指令”“调用 update_profile”这类。只拦明显的写法（尖括号不拦：页面一律按文字显示，端到端检查专门用带标签的名字试过）；助手那边另有一道（改数据要用户确认，见 assistant.js 的 prepareWrite）。
-const INSTRUCTION = /忽略|无视|無視|ignore(?:all|any|previous|prior|the|above|your)|disregard|systemprompt|提示词|提示詞|プロンプト|指令|调用|調用|update_profile|mark_done|add_trip|add_event|create_inquiry|suggest_providers|get_plan|get_options/i;
+const INSTRUCTION = /忽略|无视|無視|ignore(?:all|any|previous|prior|the|above|your)|disregard|systemprompt|提示词|提示詞|プロンプト|指令|调用|調用|update_profile|mark_done|add_trip|add_event|create_inquiry|suggest_providers|get_plan|get_options|record_payment|get_ledger/i;
 function hasInstructions(text) { return typeof text === 'string' && INSTRUCTION.test(text.normalize('NFKC').replace(RE.zw, '').replace(/\s+/g, '')); }
 function assertListingText(f) {
   for (const [k, label] of [['name', '名称'], ['address', '事务所地址'], ['feeNote', '收费说明'], ['area', '服务区域'], ['langs', '语言']]) {

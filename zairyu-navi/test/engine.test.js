@@ -6,14 +6,16 @@ const { EMPTY_PROFILE } = require('../src/store');
 const NOW = '2026-11-26';
 const eng = (profile, done, plan) => createEngine({ profile: Object.assign({}, EMPTY_PROFILE, profile), done, plan, now: NOW });
 
-test('节点数据：26个节点，每条数据都有核实标记', () => {
+test('节点数据：35个节点，每条数据都有核实标记', () => {
   const e = eng({});
-  assert.equal(e.NODES.length, 26);
+  // PART 3 加了 5-4、5-5 和第 6 关的 6-1 至 6-7（docs/content-drafts）
+  assert.equal(e.NODES.length, 35);
   for (const n of require('../data/nodes.json')) {
     assert.ok(n.t && n.sum && Array.isArray(n.rows) && n.rows.length, n.id);
     for (const r of n.rows) assert.ok((r.length === 3 || (r.length === 4 && r[3] === 1)) && (r[2] === 0 || r[2] === 1), n.id + ' ' + r[0]);
     assert.ok(n.cost && n.time && Array.isArray(n.steps) && n.steps.length, n.id + ' 缺少费用、用时或步骤');
-    assert.ok(e.isDate(n.checked) && n.checked <= '2026-11-27', n.id + ' 要有核对日期（checked，页面上每个节点按它显示）');
+    // 核对日期不晚于这一轮内容导入的日子（PART 2 加缴费记录用的行时把 1-3、1-4、4-4、5-2 改成了 2026-12-07）
+    assert.ok(e.isDate(n.checked) && n.checked <= '2026-12-07', n.id + ' 要有核对日期（checked，页面上每个节点按它显示）');
   }
 });
 
@@ -143,7 +145,8 @@ test('上线规则 2：待核实超过一半的节点显示“资料整理中”
   const raw = require('../data/nodes.json'), e = eng({});
   const expect = raw.filter((n) => n.rows.filter((r) => !r[2]).length * 2 > n.rows.length).map((n) => n.id);
   assert.deepEqual(e.NODES.filter((n) => n.pending).map((n) => n.id), expect);
-  assert.deepEqual(expect, ['3-2'], '本轮核实后只剩 3-2；变了要同步 docs/compliance-review.md 第二节');
+  // PART 3 新加的节点没有人工抽查过（r[2] 全是 0），上线时都是资料整理中（负责人已接受，见 docs/content-drafts/README.md 第 3 节）
+  assert.deepEqual(expect, ['3-2', '5-4', '5-5', '6-1', '6-2', '6-3', '6-4', '6-5', '6-6', '6-7'], '变了要同步 docs/compliance-review.md 第二节');
   for (const n of e.NODES.filter((x) => x.pending)) {
     assert.deepEqual(n.rows, []); assert.equal(n.cost, '资料整理中'); assert.equal(n.time, '资料整理中'); assert.ok(n.src.length > 0, '要给官方链接');
     assert.deepEqual(n.steps, ['资料整理中：步骤还没对照官方页面核实，请看官方链接'], n.id + ' 的步骤也不显示（3-2 的步骤曾经带着待核实行里的考场和预约规则）');
@@ -155,7 +158,7 @@ test('上线规则 2：待核实超过一半的节点显示“资料整理中”
 test('配偶身份：永驻体检按婚姻3年加在留1年算，并提示2027年4月的变更', () => {
   const r = eng({ status: 'spouse', pr: true, arrive: '2025-06-01', married: '2023-01-10', jp: 'n2' }).prCheck();
   const names = r.rows.map((x) => x[0]);
-  assert.ok(names.includes('婚姻持续年数')); assert.ok(!names.includes('就労或居住资格年数'));
+  assert.ok(names.includes('婚姻持续年数')); assert.ok(!names.includes('就劳或居住资格年数'));
   const m = r.rows.find((x) => x[0] === '婚姻持续年数');
   assert.equal(m[2], 'ok'); assert.match(m[1], /2027年4月1日/); assert.match(m[1], /待核实/); assert.doesNotMatch(m[1], /婚姻5年|在留3年/, '新年数没有核实，不显示');
   assert.equal(r.rows.find((x) => x[0] === '在留年数')[2], 'ok');
@@ -170,7 +173,7 @@ test('配偶身份：路线里的申报任务提示离婚或配偶去世时14天
 
 test('特定技能：就劳5年那一项提示不算在内；找工作提示只能做所属行业', () => {
   const e = eng({ status: 'ssw', pr: true, arrive: '2019-01-01', work: '2019-01-01', jp: 'n2' });
-  const row = e.prCheck().rows.find((x) => x[0] === '就労或居住资格年数');
+  const row = e.prCheck().rows.find((x) => x[0] === '就劳或居住资格年数');
   assert.equal(row[2], 'warn'); assert.match(row[1], /不算在内/);
   assert.equal(e.jobFit('全职', 'pro')[0], 'warn');
 });
@@ -221,12 +224,12 @@ test('月份加减：目标月没有这一天时取月末，不滚到下个月',
 test('永驻体检：年数在周年当天就算达标，和 when、建议里的说法一致', () => {
   const p = { status: 'work', pr: true, arrive: '2016-11-27', work: '2021-11-27', jp: 'n2' };
   const on = at('2026-11-27T03:00:00Z', p), r = on.prCheck();
-  assert.equal(state(r, '在留年数'), 'ok'); assert.equal(state(r, '就労或居住资格年数'), 'ok');
+  assert.equal(state(r, '在留年数'), 'ok'); assert.equal(state(r, '就劳或居住资格年数'), 'ok');
   assert.match(r.rows[0][1], /现10\.0年/); assert.equal(r.rows[0][3], 1);
   assert.equal(r.whenDate, '2026-11-27');
   assert.match(on.advice().find((x) => x[0] === '永驻最早什么时候')[1], /年数条件已满/);
   const before = at('2026-11-26T03:00:00Z', p), rb = before.prCheck();
-  assert.equal(state(rb, '在留年数'), 'bad'); assert.equal(state(rb, '就労或居住资格年数'), 'bad');
+  assert.equal(state(rb, '在留年数'), 'bad'); assert.equal(state(rb, '就劳或居住资格年数'), 'bad');
   assert.match(rb.rows[0][1], /现9\.9年/, '差一天时不能显示成10.0年');
   assert.equal(rb.whenDate, '2026-11-27');
   assert.match(before.advice().find((x) => x[0] === '永驻最早什么时候')[1], /2026年11月27日.*还有 1 天/);
@@ -237,7 +240,7 @@ test('永驻体检：年数在周年当天就算达标，和 when、建议里的
 test('永驻体检：身份是高度专门职、积分没填时按70分（3年）算，不按10年和就劳5年', () => {
   const e = at('2026-11-27T03:00:00Z', { status: 'hsp', pr: true, arrive: '2023-01-01', work: '2023-01-01', hsp: '0', jp: 'n2' }), r = e.prCheck();
   assert.match(r.rows[0][1], /需连续3年/); assert.equal(r.rows[0][2], 'ok');
-  assert.ok(!r.rows.some((x) => x[0] === '就労或居住资格年数'));
+  assert.ok(!r.rows.some((x) => x[0] === '就劳或居住资格年数'));
   assert.equal(r.whenDate, '2026-01-01'); assert.equal(r.needY, 3);
   assert.match(e.advice().find((x) => x[0] === '永驻最早什么时候')[1], /在留 3 年/);
   for (const hsp of ['', undefined]) assert.equal(at('2026-11-27', { status: 'hsp', pr: true, arrive: '2025-01-01', hsp, jp: 'n2' }).prCheck().whenDate, '2028-01-01');
@@ -247,7 +250,7 @@ test('永驻体检：身份是高度专门职、积分没填时按70分（3年�
 
 test('永驻体检：缺日期、特定技能、长期出国或有不达标的项目时，不给出已经过去的“最早时点”', () => {
   const cases = [
-    [{ status: 'work', arrive: '2010-01-01', work: '' }, /就劳或居住资格的日期/],
+    [{ status: 'work', arrive: '2010-01-01', work: '' }, /开始持有工作类签证（就劳资格）的日期.*永驻体检/],
     [{ status: 'spouse', arrive: '2020-01-01', married: '' }, /结婚日期/],
     [{ status: 'ssw', arrive: '2015-01-01', work: '2020-01-01' }, /特定技能1号/],
     [{ status: 'work', arrive: '2010-01-01', work: '2012-01-01', trips: [['2020-01-01', '2022-06-01']] }, /出国时间较长/],
@@ -397,9 +400,17 @@ test('提示词：工具没有返回期限时不让助手下“没有法定届�
 });
 
 // 数字、金额、日期、期间：按 NFKC 统一全角，日期按整个“年月日”取
-const numTokens = (s) => s.normalize('NFKC').match(/\d+年\d+月(?:\d+日)?|\d+月\d+日|\d[\d,.]*(?:万日元|日元|元|%|个月|天|岁|分|年度|年|日)?/g) || [];
+const numTokens = (s) => s.normalize('NFKC').match(/\d+年\d+月(?:\d+日)?|\d+月\d+日|\d[\d,.]*(?:万日元|日元|元|%|个月|天|岁|分|年度|年|日|月|期|次)?/g) || [];
+// 一段文字里有没有这个数字：带单位的按前后不挨着数字的子串找；光是数字（如“第1期”的 1）只和那段文字里切出来的数字比，
+// 不把“2026年度”里的 6、“1月1日”里的 1 当成泄露（PART 2 加的纳期行有很多一位数）
+const hasToken = (txt, t) => {
+  const s = txt.normalize('NFKC'), esc = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (/^[\d,.]+$/.test(t)) return numTokens(s).includes(t);
+  return new RegExp('(?<![\\d,.])' + esc + '(?![\\d])').test(s);
+};
 // 已知不是泄露的：1-4 依据的标题是指南本身的改定日（5-1 已核实的“适用时期”也写着），和待核实行讲的“免除期间怎么评价”不是一回事
-const LEAK_OK = { '1-4': ['2026年10月1日'] };
+// 4-4 依据的标题“2026年8月最终改订”是国税厅资料的改订月，和待核实的纳期限（第2期8月末）不是一回事
+const LEAK_OK = { '1-4': ['2026年10月1日'], '4-4': ['8月'] };
 test('上线规则 1、2 不能被绕过：待核实行里隐去的数字，也不出现在同一节点的概要、费用、用时、步骤和依据标题里', () => {
   const raw = require('../data/nodes.json'), e = eng({}), bad = [];
   for (const n of raw) {
@@ -410,7 +421,7 @@ test('上线规则 1、2 不能被绕过：待核实行里隐去的数字，也�
     const fields = { sum: v.sum, cost: v.cost, time: v.time, steps: v.steps.join('\n'), src: v.src.map((x) => x[0]).join('\n') };
     for (const r of hidden) for (const t of new Set(numTokens(r[1]))) {
       if (ok.includes(t) || (LEAK_OK[n.id] || []).includes(t)) continue; // 同一节点已核实的行里也有，不算泄露
-      for (const [k, txt] of Object.entries(fields)) if (txt.normalize('NFKC').includes(t)) bad.push(n.id + ' ' + r[0] + ' → ' + k + ' 里有 ' + t);
+      for (const [k, txt] of Object.entries(fields)) if (hasToken(txt, t)) bad.push(n.id + ' ' + r[0] + ' → ' + k + ' 里有 ' + t);
     }
   }
   assert.deepEqual(bad, []);
@@ -501,4 +512,112 @@ test('积分卡片：不把“可作为永驻申请的在留期间要件之一�
     assert.doesNotMatch(all, /可申请永驻/);
   }
   assert.match(e.options('points', { pEdu: '25', pAge: '29', pInc: '800', pExp: '10', pJp: 'n1', pJd: 'yes', pTop: 'yes' }).options[0].sub, /要件之一/);
+});
+
+test('引擎只在一处按账号建（src/state.js 的 engineState）：src/ 里别的 createEngine({ 只有取静态数据和不带账号的几处', () => {
+  const fs = require('node:fs'), path = require('node:path'), dir = path.join(__dirname, '..', 'src');
+  const hits = [];
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.js'))) {
+    fs.readFileSync(path.join(dir, f), 'utf8').split('\n').forEach((l, i) => { if (/createEngine\(/.test(l) && !/function createEngine|require\(|^\s*\/\//.test(l)) hits.push(f + ':' + l.trim().slice(0, 90)); });
+  }
+  // 允许的：state.js（按账号建）；server.js 的 ref（静态数据）；billing、notifier（静态数据）；assistant 取 OPTION_PARAMS；forms 按表格里的日期单算一个期限（没有账号）
+  const allowed = [/^state\.js:/, /^server\.js:const ref = createEngine\(\{ now: nowOf\(\) \}\)/, /^billing\.js:const REF = createEngine\(\{\}\)/, /^notifier\.js:const REF = createEngine\(\{\}\)/, /^assistant\.js:const OPTION_PARAMS = createEngine\(\)\.OPTION_PARAMS/, /^forms\.js:const e = createEngine\(\{ profile: \{ status: 'work', addr: v\('move_date'\) \}/, /^validate\.js:.*require\('\.\/engine'\)\(\)/];
+  const bad = hits.filter((h) => !allowed.some((re) => re.test(h)));
+  assert.deepEqual(bad, [], '按账号建引擎请用 src/state.js 的 engineState：\n' + bad.join('\n'));
+  // eval/sub.js 也用 engineState（eval/run.js 的提示词指纹是固定的测试用户，没有库）
+  assert.match(fs.readFileSync(path.join(__dirname, '..', 'eval', 'sub.js'), 'utf8'), /engineFor\(store, user, NOW\)/);
+});
+
+test('engineState：带上事件、标记完成的日期（done_log）和以后的缴费记录', () => {
+  const { createStore } = require('../src/store');
+  const { engineState } = require('../src/state');
+  const st = createStore(), u = st.createUser('t');
+  st.addEvent(u.id, { type: 'move', date: '2026-11-01' }); st.logDone(u.id, '1-1', '2026-12-04', '2026-11-25');
+  const s = engineState(st, st.getUser(u.id), '2026-11-27');
+  assert.equal(s.events.length, 1); assert.equal(s.events[0].doneOn, null);
+  assert.deepEqual(s.doneLog.map((x) => Object.assign({}, x)), [{ nodeId: '1-1', doneOn: '2026-11-25', dueOn: '2026-12-04' }]);
+  assert.deepEqual(s.ledger, []); assert.equal(s.now, '2026-11-27');
+  st.close();
+});
+
+// ---------- PART 3：新节点（5-4、5-5、第 6 关“生活事件”）的状态规则和数据 ----------
+const PERSONAS = require('./fixtures/personas.json');
+const PNAMES = Object.keys(PERSONAS).filter((k) => !k.startsWith('_'));
+const at3 = (profile, extra) => createEngine(Object.assign({ profile: Object.assign({}, EMPTY_PROFILE, { cond: {} }, profile), now: '2026-11-27' }, extra || {}));
+
+test('PART 3：每个节点在六个人物下都有状态（progress 不读到 undefined），参考节点的状态是 ref', () => {
+  for (const name of PNAMES) {
+    const e = at3(PERSONAS[name]), R = e.compute();
+    for (const n of e.NODES) assert.ok(R[n.id] && ['todo', 'done', 'locked', 'na', 'ref'].includes(R[n.id].state), name + ' ' + n.id);
+    const pg = e.progress(R);
+    assert.ok(Number.isFinite(pg.xp) && Number.isFinite(pg.max) && pg.clear.length === 7, name);
+    for (const n of e.NODES.filter((x) => x.s === 6 || x.id === '5-5')) assert.ok(['ref', 'na', 'locked'].includes(R[n.id].state), name + ' ' + n.id + ' 是参考，不是待办');
+  }
+});
+
+test('PART 3：第 6 关和 5-5 不算经验值、不通关、不进等级和“下一关”，也不进给助手的待办', () => {
+  const e = at3(Object.assign({}, PERSONAS.work, { lifeGoal: 'nat' }));
+  const R = e.compute(), pg = e.progress(R), v = e.routeView();
+  assert.equal(pg.clear[6], false); assert.deepEqual(v.countStages, [0, 1, 2, 3, 4, 5]);
+  for (const n of v.nodes.filter((x) => x.stage === 6 || x.id === '5-5')) { assert.equal(n.xp, 0, n.id); assert.equal(n.ref, true, n.id); }
+  // 第 1 至 5 关全标完成（有在留卡的人第 0 关是“已过此阶段”）：第 1 至 5 关都通关，不被第 6 关卡住
+  const all = {}; for (const n of e.NODES) all[n.id] = true;
+  const full = at3(Object.assign({}, PERSONAS.work, { status: 'pr', lifeGoal: 'pr' }), { done: all });
+  const fp = full.progress(full.compute());
+  assert.deepEqual(fp.clear.slice(1, 6), [true, true, true, true, true]); assert.equal(fp.level, 6); assert.equal(fp.clear[6], false);
+  assert.ok(full.NODES.filter((n) => n.s === 6).every((n) => full.compute()[n.id].state !== 'done'), '参考节点不能标完成');
+  const nq = e.nextQuest(R); assert.ok(!nq || (nq.s !== 6 && nq.id !== '5-5'));
+  const plan = e.plan();
+  assert.ok(plan.tasks.every((t) => t.state !== 'ref' && !/^6-/.test(t.id) && t.id !== '5-5'), '助手的待办里没有交通事故这类参考');
+  assert.ok(plan.refs.some((t) => t.id === '6-4') && plan.refs.some((t) => t.id === '5-5'));
+});
+
+test('PART 3：参考节点按记录提示（换工作、离婚、在留期限快到、想接父母）；人在中国也能看接家人', () => {
+  const work = PERSONAS.work;
+  assert.match(at3(work, { events: [{ type: 'job_change', date: '2026-11-01' }] }).compute()['6-1'].note, /你记录了换工作或离职/);
+  assert.equal(at3(work, { events: [{ type: 'job_change', date: '2026-05-01' }] }).compute()['6-1'].note, '失业或离职时看', '90 天以前的不提');
+  // 新婚的日本人配偶：离婚那一项是“遇到时看”的参考，不是待办
+  assert.equal(at3(PERSONAS.spouse_jp).compute()['6-2'].state, 'ref');
+  assert.equal(at3(work).compute()['6-2'].state, 'na');
+  assert.match(at3(work, { events: [{ type: 'divorce', date: '2026-11-01' }] }).compute()['6-2'].note, /你记录了离婚/);
+  const near = at3(Object.assign({}, work, { exp: '2026-12-10' })).compute()['6-3'];
+  assert.equal(near.state, 'ref'); assert.match(near.note, /快到了/); assert.equal(near.due.toISOString().slice(0, 10), '2026-12-10');
+  assert.match(at3(Object.assign({}, work, { exp: '2026-11-01' })).compute()['6-3'].note, /已经过了/);
+  const china = at3(PERSONAS.in_china).compute();
+  assert.equal(china['6-5'].state, 'ref'); assert.match(china['6-5'].note, /你说过想接父母来/);
+  assert.equal(china['6-1'].state, 'locked', '其余生活事件等拿到在留卡');
+  assert.equal(at3(PERSONAS.family).compute()['6-7'].note, '你打算回国：年金怎么办看这一项');
+  assert.equal(at3(PERSONAS.biz).compute()['5-5'].state, 'na', '选了长期工作的不显示入籍和永住的区别');
+  assert.equal(at3(PERSONAS.work).compute()['5-4'].state, 'todo', '永住目标的人有 5-4');
+});
+
+test('PART 3：新节点的数据（官方链接、4-9 的脱退一时金、5-1 迟交的评价、长期目标和服务商链接的编号）', () => {
+  const raw = require('../data/nodes.json'), e = eng({}), ids = new Set(e.NODES.map((n) => n.id));
+  // 资料整理中的节点也要给官方链接
+  for (const n of e.NODES.filter((x) => x.pending)) assert.ok(n.src.some((s) => /^https:\/\//.test(s[1])), n.id);
+  for (const id of ['5-4', '5-5', '6-1', '6-2', '6-3', '6-4', '6-5', '6-6', '6-7']) assert.ok(ids.has(id), id);
+  // 4-9：“上限8年”和“公布后4年以内”分开写；15 行里 7 行待核实，不超过一半
+  const r49 = raw.find((n) => n.id === '4-9');
+  const cap = r49.rows.find((r) => /上限/.test(r[0]) && /8年/.test(r[0]));
+  assert.ok(cap); assert.doesNotMatch(cap[1], /公布后4年以内/);
+  assert.match(r49.rows.find((r) => r[0] === '再入国许可期间不支付脱退一时金')[1], /公布后4年以内/);
+  assert.ok(!r49.rows.some((r) => r[0] === '上限提高到8年、再入国许可期间不支付'), '旧的一行已经换掉');
+  assert.equal(r49.rows.length, 15); assert.equal(r49.rows.filter((r) => !r[2]).length, 7);
+  // 5-1 迟交的评价：只说“可能被消极评价”，永驻时间线的“可能打断”里照原话，不说重新起算
+  const late = raw.find((n) => n.id === '5-1').rows.find((r) => r[0] === '迟交的评价');
+  assert.equal(late[2], 0); assert.match(late[1], /可能被消极评价/); assert.doesNotMatch(late[1], /原则上会被|一定/);
+  const tl = at3(PERSONAS.work).prTimeline();
+  assert.ok(tl.breaks.some((b) => /可能被消极评价/.test(b.text) && b.verified === false));
+  assert.ok(tl.breaks.every((b) => !/重新起算|清零|重置/.test(b.text)));
+  // 4-2：去掉“发布前需对照 e-Gov 核对”
+  assert.doesNotMatch(JSON.stringify(raw.find((n) => n.id === '4-2').rows), /发布前/);
+  // 长期打算的节点、服务商链接的节点都存在；5-5（帰化文书由哪种士业做还没确认）和 6-6（只有民间来源）不挂服务商
+  for (const g of Object.keys(e.GOAL_NODES)) for (const id of e.GOAL_NODES[g]) assert.ok(ids.has(id), g + ' ' + id);
+  for (const l of e.LINKS) if (!['co', 'deg'].includes(l[0])) assert.ok(ids.has(l[0]), 'LINKS ' + l[0]);
+  assert.deepEqual(e.linksOf('5-5'), []); assert.deepEqual(e.linksOf('6-6'), []);
+  assert.ok(e.linksOf('5-4').some((l) => l[1] === 'gyosei'));
+  // 买房（6-6）不出现银行的名字
+  assert.doesNotMatch(JSON.stringify(raw.find((n) => n.id === '6-6')), /銀行|银行」|イオン|SBI|新生/);
+  // 5-5 的概要和对比里不推荐任何一方
+  assert.doesNotMatch(raw.find((n) => n.id === '5-5').sum, /更好|更适合|推荐|建议/);
 });

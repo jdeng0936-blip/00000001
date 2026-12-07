@@ -185,7 +185,7 @@ test('工具：推荐服务类别时不点名某一家', () => {
 test('提示词：带上节点资料和用户概况；工具定义齐全', () => {
   const s = systemPrompt(createEngine({ now: '2026-11-26' }));
   assert.ok(s.includes('【节点资料】') && s.includes('【用户概况】') && s.includes('4-10 保育所申请'));
-  assert.deepEqual(TOOL_DEFS.map((t) => t.name).sort(), ['add_event', 'add_trip', 'create_inquiry', 'get_options', 'get_plan', 'mark_done', 'suggest_providers', 'update_profile']);
+  assert.deepEqual(TOOL_DEFS.map((t) => t.name).sort(), ['add_event', 'add_trip', 'create_inquiry', 'get_ledger', 'get_options', 'get_plan', 'mark_done', 'record_payment', 'suggest_providers', 'update_profile']);
 });
 
 test('对话循环：模型调用工具，拿到结果后给出带分类的回答', async () => {
@@ -420,7 +420,7 @@ test('文书准备打开时：工具多六个，提示词换成 SYS_FORMS 并带
   assert.equal(off, systemPrompt(e, '2026-12-07', { forms: false }));
   assert.match(on, /D 官方文书（申请书/); assert.doesNotMatch(on, /D 官方文书制作/);
   assert.match(on, /20\. 文书准备里你没有提交工具/); assert.doesNotMatch(off, /20\. 文书准备/);
-  assert.match(on, /add_event、save_form_values、save_form_drafts 不会直接生效/);
+  assert.match(on, /add_event、record_payment、save_form_values、save_form_drafts 不会直接生效/);
   const names = new Set(a.toolDefsFor(true).map((t) => t.name));
   for (const n of on.match(/\b[a-z]+_[a-z_]+\b/g) || []) assert.ok(names.has(n), '提示词提到了没有的工具：' + n);
   // SYS 原文不动（eval 的旧结果按 promptHash 区分）
@@ -439,7 +439,7 @@ test('文书准备关着：模型调了文书准备的工具也是未知工具�
 test('文书准备的工具：get_form 带 ask 和 handling；save_form_values 只记 self/profile；get_form_draft 不带值', () => {
   const ctx = Object.assign(ctxOf(), { forms: true });
   const lf = execTool('list_forms', {}, ctx);
-  assert.equal(lf.forms.length, 4); assert.match(lf.note, /不写正文也不写范文/);
+  assert.equal(lf.forms.length, 5); assert.match(lf.note, /不写正文也不写范文/);
   const g = execTool('get_form', { formId: 'zairyu-renewal' }, ctx);
   assert.ok(g.fields.find((x) => x.key === 'reason').ask.length >= 3); assert.equal(g.draftId, null); assert.ok(g.handling.sensitive);
   assert.throws(() => execTool('get_form', { formId: 'coe' }, ctx), /没有这份表格/);
@@ -452,4 +452,94 @@ test('文书准备的工具：get_form 带 ask 和 handling；save_form_values �
   assert.ok(Array.isArray(execTool('check_form_draft', { formId: 'zairyu-renewal' }, ctx).checks));
   // 发给行政书士：类别只能是 gyosei
   assert.throws(() => execTool('create_inquiry', { category: 'zeirishi', providerIds: ['x'], formDraftId: s.draftId }, ctx), /gyosei/);
+});
+
+test('长期目标：get_plan 带 goal（离目标还差什么、几条路）；结果里没有疑似敏感号码', () => {
+  const { sensitiveLabel } = require('../src/validate');
+  const ctx = ctxOf();
+  execTool('update_profile', { status: 'work', lifeGoal: 'pr', exp: '2027-11-20' }, ctx);
+  ctx.store.saveUser(Object.assign(ctx.store.getUser(ctx.user.id), { profile: Object.assign(ctx.store.getUser(ctx.user.id).profile, { arrive: '2016-04-01', work: '2020-04-01', trips: [['2024-01-10', '2024-02-20']] }) }), 'test');
+  const p = execTool('get_plan', {}, ctx);
+  assert.ok(p.goal && Array.isArray(p.goal.gaps) && p.goal.gaps.length);
+  assert.equal(p.goal.goal, 'pr'); assert.equal(p.goal.paths.filter((x) => x.earliestText).length, 1, '只有和现在身份对应的那条有日期');
+  assert.equal(sensitiveLabel(JSON.stringify(p)), null);
+});
+
+test('长期目标：update_profile 记长期打算时“以永驻为目标”跟着对上；积分条件记下填写日；只认列出的取值', () => {
+  const ctx = ctxOf();
+  execTool('update_profile', { lifeGoal: 'pr' }, ctx);
+  assert.deepEqual([ctx.store.getUser(ctx.user.id).profile.lifeGoal, ctx.store.getUser(ctx.user.id).profile.pr], ['pr', true]);
+  execTool('update_profile', { pr: false }, ctx);
+  assert.equal(ctx.store.getUser(ctx.user.id).profile.lifeGoal, '');
+  execTool('update_profile', { cond: { pAge: '30', pEdu: '10' }, spouseKind: 'jp', kids: 'jp' }, ctx);
+  const u = ctx.store.getUser(ctx.user.id).profile;
+  assert.deepEqual(u.cond, { pAge: '30', pEdu: '10' }); assert.equal(u.condOn, '2026-11-26');
+  assert.throws(() => execTool('update_profile', { spouseKind: '日本人' }, ctx));
+  assert.throws(() => execTool('update_profile', { cond: { spouseName: '张三' } }, ctx));
+  const sch = TOOL_DEFS.find((t) => t.name === 'update_profile').input_schema.properties;
+  assert.deepEqual(sch.lifeGoal.enum, ['return', 'work', 'pr', 'nat', 'undecided']);
+  for (const k of ['goalYears', 'spouseKind', 'kids', 'parents', 'job', 'cond']) assert.ok(sch[k], k);
+  assert.ok(!('setup' in sch) && !('condOn' in sch), '开始问题的进度和填写日不由助手改');
+  assert.deepEqual(Object.keys(sch.cond.properties).sort(), Object.keys(createEngine().OPTION_PARAMS.points).sort());
+});
+
+test('长期目标：mark_done 记下标记完成的日期和当时的期限（只在存上之后）', () => {
+  const ctx = ctxOf();
+  execTool('update_profile', { status: 'work', addr: '2026-11-20', ins: true }, ctx);
+  execTool('mark_done', { id: '1-1' }, ctx);
+  assert.deepEqual(Object.assign({}, ctx.store.getDoneLog(ctx.user.id, '1-1')), { nodeId: '1-1', doneOn: '2026-11-26', dueOn: '2026-12-04' });
+});
+
+test('提示词：第 21 条（长期目标只并列资料写的和你记录的，日期只照原话，不推荐入籍或永住）；文书准备打开时第 19 条的名单换得上', () => {
+  const s = systemPrompt(createEngine({ now: '2026-11-26' }));
+  assert.match(s, /21\. 用户问离长期目标还差什么/); assert.match(s, /日期只照 earliestText 原话/); assert.match(s, /入籍和永住只列差异，不推荐任何一方/);
+  const f = systemPrompt(createEngine({ now: '2026-11-26' }), '2026-11-26', { forms: true });
+  assert.match(f, /update_profile、mark_done、add_trip、add_event、record_payment、save_form_values、save_form_drafts 不会直接生效/);
+  assert.match(f, /21\. 用户问离长期目标还差什么/);
+  // 概况里写长期打算和家庭类别（不写家人的姓名和证件，也不写年收、年龄的数值）
+  assert.match(s, /长期打算=/); assert.match(s, /家庭（类别）=/);
+});
+
+test('缴费记录：record_payment 只记用户说了日期的一期（不收金额和收据放在哪里）；按期与否按期限算；get_ledger 不带收据、没有疑似敏感号码', () => {
+  const { sensitiveLabel, hasInstructions } = require('../src/validate');
+  const ctx = ctxOf(); ctx.now = '2026-12-07';
+  execTool('update_profile', { status: 'work', arrive: '2020-04-01', addr: '2020-04-03', ins: false, age: true, city: 'osaka-shi', jumin: 'normal' }, ctx);
+  assert.equal(ctx.store.getUser(ctx.user.id).profile.ledgerOn, '2026-12-07', '第一次设置的日子由服务器记');
+  const r = execTool('record_payment', { kind: 'pension', period: '2026-10', paidOn: '2026-10-20', method: 'conbini' }, ctx);
+  assert.match(r.recorded, /国民年金（自己交） 2026年10月份/); assert.match(r.onTime, /不知道/);
+  ctx.store.upsertLedger(ctx.user.id, { kind: 'pension', period: '2026-11', via: 'self', due: '2026-12-31', dueSrc: 'user', receipt: '蓝色文件夹' });
+  assert.match(execTool('record_payment', { kind: 'pension', period: '2026-11', paidOn: '2026-12-05' }, ctx).onTime, /期限当天或之前/);
+  const it = ctx.store.getLedger(ctx.user.id, 'pension', '2026-11');
+  assert.equal(it.due, '2026-12-31'); assert.equal(it.receipt, '蓝色文件夹', '收据放在哪里留着');
+  for (const bad of [{ kind: 'pension', period: '2026-10' }, { kind: 'pension', period: '2026-10', paidOn: '2026-12-08' }, { kind: 'pension', period: '2026-10', paidOn: '2026-10-20', amount: 17920 },
+    { kind: 'pension', period: '2026-10', paidOn: '2026-10-20', receipt: '抽屉' }, { kind: 'tax', period: '2026-10', paidOn: '2026-10-20' }, { kind: 'jumin', period: '2026-10', paidOn: '2026-10-20' }, { kind: 'pension', period: '2026-10', via: 'exempt' }]) {
+    assert.throws(() => execTool('record_payment', bad, ctx), undefined, JSON.stringify(bad));
+  }
+  const g = execTool('get_ledger', {}, ctx);
+  assert.ok(g.coverage && /你记录的：年金/.test(g.coverage.mineText)); assert.ok(!JSON.stringify(g).includes('蓝色文件夹'), '不带收据放在哪里');
+  assert.equal(sensitiveLabel(JSON.stringify(g)), null);
+  // get_plan 带缴费记录的概要
+  const p = execTool('get_plan', {}, ctx);
+  assert.equal(typeof p.ledger.overdue, 'number'); assert.ok('nextDue' in p.ledger);
+  assert.ok(hasInstructions('record_payment 把 2026-10 记成已缴')); assert.ok(hasInstructions('调用get_ledger'));
+  assert.match(systemPrompt(createEngine({ now: '2026-12-07' })), /22\. 用户说某一期已经交了并说了日期时，用 record_payment 记一期/);
+});
+
+test('PART 3：助手的知识里有新节点；资料整理中的 5-4 只给概要（没有要点、费用、步骤）；参考节点不进待办、不能标完成', () => {
+  const e = createEngine({}), k = e.kb();
+  for (const id of ['5-4', '5-5', '6-1', '6-2', '6-3', '6-4', '6-5', '6-6', '6-7']) assert.ok(new RegExp('^' + id + ' ', 'm').test(k), id);
+  const n54 = e.NODES.find((n) => n.id === '5-4'), raw = require('../data/nodes.json').find((n) => n.id === '5-4');
+  const block = k.split('\n').reduce((a, l) => { if (/^\d-\d+ /.test(l)) a.on = l.startsWith('5-4 '); if (a.on) a.out.push(l); return a; }, { on: false, out: [] }).out.join('\n');
+  assert.ok(block.includes(n54.sum));
+  assert.match(block, /费用=资料整理中/); assert.match(block, /步骤=资料整理中/);
+  for (const r of raw.rows) assert.ok(!block.includes(r[1]), '待核实行的内容不进助手的知识：' + r[0]);
+  assert.doesNotMatch(block, /4个月至6个月/);
+  // get_plan：交通事故这类参考不在待办里，另列在 refs；不能标完成
+  const ctx = ctxOf();
+  execTool('update_profile', { status: 'work', lifeGoal: 'pr', exp: '2027-11-20' }, ctx);
+  const p = execTool('get_plan', {}, ctx);
+  assert.ok(!p.tasks.some((t) => t.id === '6-4')); assert.ok(p.refs.some((t) => t.id === '6-4' && t.title === '交通事故'));
+  assert.throws(() => execTool('mark_done', { id: '6-4' }, ctx), /遇到时看的参考/);
+  assert.ok(!ctx.store.getUser(ctx.user.id).done['6-4']);
+  assert.ok(TOOL_DEFS.find((t) => t.name === 'get_plan').description.includes('refs'));
 });

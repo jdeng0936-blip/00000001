@@ -9,10 +9,13 @@ const base = process.env.BASE || 'http://localhost:8787';
 const assert = require('node:assert/strict');
 const keepGoing = process.env.E2E_KEEP_GOING === '1';
 const failed = [];
+// E2E_ONLY=正则：只跑名字对得上的步骤（排查用；后面的步骤多半依赖前面的，单独跑不一定能过）。E2E_VERBOSE=1 时失败的说明整段打出来。
+const only = process.env.E2E_ONLY ? new RegExp(process.env.E2E_ONLY) : null;
 async function step(name, fn) {
+  if (only && !only.test(name)) return;
   try { await fn(); console.log('通过：' + name); } catch (e) {
     if (!keepGoing) throw new Error(name + '：' + e.message);
-    failed.push(name); console.log('失败：' + name + '：' + String(e.message).split('\n')[0]);
+    failed.push(name); console.log('失败：' + name + '：' + (process.env.E2E_VERBOSE === '1' ? String(e.message).slice(0, 3000) : String(e.message).split('\n')[0]));
   }
 }
 (async () => {
@@ -31,10 +34,10 @@ async function step(name, fn) {
   const json = async (path, opt) => (await fetch(base + path, opt)).json();
   const go = (hash) => p.evaluate((x) => { location.hash = x; }, hash);
   const apiReady = (page) => page.waitForFunction(() => window.ZAIRYU_API === true, null, { timeout: 8000 });
-  // 新账号同意之后先到“开始的四个问题”（#start）：不关心这几个问题的步骤点“先跳过”，回到闯关页
+  // 新账号同意之后先到“开始的四个问题”（#start）：不关心这几个问题的步骤点“全部跳过”，回到闯关页
   const skipStart = async (page) => {
-    await page.waitForFunction(() => location.hash === '#start' && !!document.getElementById('st-skip-0'), null, { timeout: 5000 });
-    await page.click('#st-skip-0');
+    await page.waitForFunction(() => location.hash === '#start' && !!document.getElementById('st-skipall'), null, { timeout: 5000 });
+    await page.click('#st-skipall');
     await page.waitForFunction(() => location.hash === '#route', null, { timeout: 5000 });
   };
   let acct, h, get, plan, provA, provB;
@@ -386,6 +389,7 @@ async function step(name, fn) {
     await tabTo('#st-entry'); await gx.fill('#st-entry', isoDay(-5));
     await tabTo('#st-addr'); await gx.fill('#st-addr', isoDay(-3));
     await tabTo('#st-exp'); await gx.fill('#st-exp', isoDay(360));
+    await tabTo('#st-work'); await gx.fill('#st-work', isoDay(-5));
     await tabTo('#st-next-0'); await gx.keyboard.press('Enter');
     await gx.waitForFunction(() => !document.getElementById('st-1').hidden && document.activeElement && document.activeElement.id === 'st-h-1', null, { timeout: 5000 });
     assert.match(await gx.innerText('#st-count'), /第 2 步/);
@@ -409,7 +413,7 @@ async function step(name, fn) {
     await gx.waitForFunction(() => /年收请填/.test(document.getElementById('st-msg').textContent), null, { timeout: 3000 });
     await gx.fill('#st-inc', ''); await gx.focus('#st-inc'); await gx.keyboard.type('500');
     await tabTo('#st-age'); await gx.keyboard.type('30');
-    await tabTo('#st-exp'); for (let i = 0; i < 3; i++) await gx.keyboard.press('ArrowDown');
+    await tabTo('#st-pexp'); for (let i = 0; i < 3; i++) await gx.keyboard.press('ArrowDown');
     await tabTo('#st-next-3'); await gx.keyboard.press('Enter');
     await gx.waitForFunction(() => location.hash === '#goal', null, { timeout: 5000 });
     await gx.waitForTimeout(800);
@@ -424,6 +428,7 @@ async function step(name, fn) {
     assert.match(g, /资料写的条件/); assert.match(g, /你记录的情况/); assert.match(g, /不是能否获批的判断/);
     assert.doesNotMatch(g, /能批|获批了|你符合|你够了/);
     assert.equal(await gx.locator('.gl-path[data-path="general"] .gl-when').count(), 1, '和现在身份对应的那条路给出按年数条件算的日期');
+    assert.match(await gx.innerText('.gl-path[data-path="general"] .gl-when'), new RegExp('最早（按年数条件算，在留 10 年等）：' + (+isoDay(-5).slice(0, 4) + 10) + '年'));
     assert.equal(await gx.locator('.gl-path[data-path="hsp"] .gl-when').count(), 0, '别的路不给日期');
     assert.match(await gx.innerText('.gl-path[data-path="hsp"]'), /自测 \d+ 分（积分以入管审查为准）/);
     // 首页最先看到的是最要紧的一件（住民登记和它的期限），然后才是离目标还差什么
@@ -435,12 +440,13 @@ async function step(name, fn) {
     assert.equal(await gx.isVisible('#gap-start'), false, '答完了就不再提示回答');
   });
 
-  await step('离目标还差什么会随任务更新：把永驻的两个任务标完成后，这一项变成“已记录”', async () => {
+  await step('离目标还差什么会随任务更新：把永驻的三个任务标完成后，这一项变成“已记录”', async () => {
     const tag = () => gx.innerText('#gaps [data-gap="tasks"]');
-    assert.match(await tag(), /待办/); assert.match(await tag(), /完成 0 \/ 2/);
-    for (const id of ['5-1', '5-2']) assert.equal((await fetch(`${base}/api/users/${ga.id}/tasks/${id}/done`, { method: 'PUT', headers: gh, body: JSON.stringify({ done: true }) })).status, 200);
+    // 永驻的任务：5-1、5-2 和 PART 3 加的 5-4（永住申请的递交和审查）
+    assert.match(await tag(), /待办/); assert.match(await tag(), /完成 0 \/ 3/);
+    for (const id of ['5-1', '5-2', '5-4']) assert.equal((await fetch(`${base}/api/users/${ga.id}/tasks/${id}/done`, { method: 'PUT', headers: gh, body: JSON.stringify({ done: true }) })).status, 200);
     await gx.reload(); await apiReady(gx);
-    await gx.waitForFunction(() => { const e = document.querySelector('#gaps [data-gap="tasks"]'); return e && /完成 2 \/ 2/.test(e.textContent); }, null, { timeout: 5000 });
+    await gx.waitForFunction(() => { const e = document.querySelector('#gaps [data-gap="tasks"]'); return e && /完成 3 \/ 3/.test(e.textContent); }, null, { timeout: 5000 });
     assert.match(await tag(), /已记录/); assert.doesNotMatch(await tag(), /已满足|✓/);
     // 任务详情里有标记完成的日期，可以改
     await gx.evaluate(() => { SEL = '5-1'; renderRoute(); });
@@ -455,6 +461,50 @@ async function step(name, fn) {
     assert.equal(await gx.locator('#detail .badge.review').count(), 0);
   });
 
+  await step('生活事件关：第 6 关写“遇到时看”，没有通关徽章和进度条；看 6-1 不改等级、不能标完成；5-4 是资料整理中，只给官方链接', async () => {
+    await gx.evaluate(() => { location.hash = '#route'; });
+    await gx.waitForSelector('.stage.ref', { timeout: 5000 });
+    const col = gx.locator('.stage.ref');
+    assert.equal(await col.count(), 1);
+    const ct = await col.innerText();
+    assert.match(ct, /第6关 生活事件/); assert.match(ct, /遇到时看/); assert.doesNotMatch(ct, /通关|经验/);
+    assert.equal(await col.locator('.sbar').count(), 0, '没有进度条');
+    assert.doesNotMatch(await gx.innerText('#h-badges'), /生活事件/, '没有关卡徽章');
+    const lv = await gx.innerText('#h-lv'), xp = await gx.innerText('#h-nums');
+    await col.locator('summary').click();
+    await col.locator('[data-k="node-6-1"]').click();
+    await gx.waitForFunction(() => /失业和离职以后/.test(document.querySelector('#detail h2').textContent), null, { timeout: 5000 });
+    const d = await gx.innerText('#detail');
+    assert.match(d, /遇到时看的参考，不算进度/); assert.doesNotMatch(d, /办完了，领/);
+    assert.equal(await gx.innerText('#h-lv'), lv); assert.equal(await gx.innerText('#h-nums'), xp);
+    await gx.evaluate(() => { SEL = '5-4'; renderRoute(); });
+    const d54 = await gx.innerText('#detail');
+    assert.match(d54, /永住申请的递交和审查/); assert.match(d54, /资料整理中/);
+    assert.ok(await gx.locator('#detail a[href^="https://www.moj.go.jp/"]').count() >= 1, '给入管厅的官方链接');
+  });
+
+  await step('长期打算是入籍：路线图先列入籍自己的资料（5-5 资料整理中，给概要和官方链接），永住体检等不显示；点 5-5 跳到任务详情；参考任务的期限一栏不写 note', async () => {
+    const patch = (b) => fetch(`${base}/api/users/${ga.id}/profile`, { method: 'PATCH', headers: gh, body: JSON.stringify(b) });
+    assert.equal((await patch({ lifeGoal: 'nat' })).status, 200);
+    await gx.reload(); await apiReady(gx);
+    await gx.evaluate(() => { location.hash = '#goal'; });
+    await gx.waitForFunction(() => /入籍（帰化）的条件/.test(document.getElementById('gl-body').textContent), null, { timeout: 5000 });
+    const g = await gx.innerText('#gl-body');
+    assert.ok(g.indexOf('入籍（帰化）的条件') < g.indexOf('永住的在留年数'), '入籍自己的资料在前');
+    assert.match(g, /只是对照，不是入籍的条件/); assert.doesNotMatch(g, /1-3 国民健康保险\s*不适用/);
+    for (const id of ['pr-check', 'pr-tl', 'pr-more']) assert.equal(await gx.isVisible('#' + id), false, id + ' 只针对永住');
+    await gx.locator('#gl-body a[data-node="5-5"]').first().click();
+    await gx.waitForFunction(() => location.hash === '#route' && /入籍/.test(document.querySelector('#detail h2').textContent) && document.activeElement === document.querySelector('#detail h2'), null, { timeout: 5000 });
+    await gx.waitForFunction(() => { const r = document.getElementById('detail').getBoundingClientRect(); return r.top < innerHeight && r.bottom > 0; }, null, { timeout: 5000 });
+    const d = await gx.innerText('#detail');
+    assert.match(d, /期限\s*遇到时才办，没有固定期限/);
+    assert.equal((await patch({ lifeGoal: 'pr' })).status, 200);
+    await gx.reload(); await apiReady(gx);
+    await gx.evaluate(() => { location.hash = '#goal'; });
+    await gx.waitForFunction(() => !document.getElementById('pr-check').hidden, null, { timeout: 5000 });
+    assert.equal(await gx.isVisible('#pr-only'), false, '打算是永住时不用另外说明');
+  });
+
   await step('这一年帮你守住了什么：标记“我已经办了”之后，展开就看到按你自己的记录整理的句子', async () => {
     const ev = await (await fetch(`${base}/api/users/${ga.id}/events`, { method: 'POST', headers: gh, body: JSON.stringify({ type: 'job_change', date: isoDay(-20) }) })).json();
     assert.ok(ev.id);
@@ -467,9 +517,94 @@ async function step(name, fn) {
     await gx.evaluate(() => { location.hash = '#route'; document.getElementById('ys').open = true; });
     await gx.waitForFunction(() => document.querySelectorAll('#ys-list li').length >= 2, null, { timeout: 5000 });
     const t = await gx.innerText('#ys');
-    assert.match(t, /你在本应用里标记完成了 2 件任务/); assert.match(t, /在期限内标了“我已经办了”的有 0 个/);
+    assert.match(t, /你在本应用里标记完成了 3 件任务/); assert.match(t, /在期限内标了“我已经办了”的有 0 个/);
     assert.match(t, /不代表入管、区役所或年金机构的记录/);
     await gc.close();
+  });
+
+  // ---- 缴费记录（#ledger）：设置三个问题、期限待核实、照缴款单填期限、我交了（收据放在哪里不收号码）、补记要预览和确认、永驻体检按记录计数、时间线、逾期 ----
+  let lc, lx, la, lh;
+  await step('缴费记录：回答三个问题后列出每一期；期限没核实的写“待核实”，可以照缴款单填；“我交了”时收据写号码被拒、输入保留；补记先预览、勾确认才补记；永驻体检的缴费一行按记录计数，时间线排出来', async () => {
+    lc = await b.newContext({ viewport: { width: 390, height: 844 } }); lx = await lc.newPage(); lx.on('pageerror', (e) => errs.push(e.message));
+    await lx.goto(base + '/'); await lx.waitForSelector('#consent-ok', { timeout: 5000 }); await lx.click('#consent-ok'); await apiReady(lx); await skipStart(lx);
+    la = await lx.evaluate(() => JSON.parse(localStorage.getItem('zairyu-account'))); lh = { authorization: 'Bearer ' + la.token, 'content-type': 'application/json' };
+    const prof = { status: 'work', entry: isoDay(-400), addr: isoDay(-398), arrive: isoDay(-400), work: isoDay(-400), exp: isoDay(300), lifeGoal: 'pr', setup: 'done' };
+    assert.equal((await fetch(`${base}/api/users/${la.id}/profile`, { method: 'PATCH', headers: lh, body: JSON.stringify(prof) })).status, 200);
+    await lx.evaluate(() => { location.hash = '#ledger'; }); await lx.reload(); await apiReady(lx);
+    await lx.waitForSelector('#lg-setup-card', { timeout: 5000 });
+    assert.equal(await lx.locator('#nav a[href="#ledger"]').count(), 0, '缴费记录不占导航，从目标和提醒进来');
+    await lx.check('#lg-city-osaka-shi'); await lx.check('#lg-ins-no'); await lx.check('#lg-jumin-normal');
+    await lx.click('[data-k="lg-setup-save"]');
+    await lx.waitForFunction(() => !document.getElementById('lg-setup-card') && !!document.querySelector('.lg-kind[data-kind="pension"] li'), null, { timeout: 8000 });
+    const u = await json(`/api/users/${la.id}`, { headers: lh });
+    assert.deepEqual([u.profile.city, u.profile.jumin, u.profile.ins, u.profile.ledgerOn], ['osaka-shi', 'normal', false, isoDay(0)]);
+    const body = await lx.innerText('#lg-body');
+    assert.match(body, /国民年金（自己交）/); assert.match(body, /待核实：以纳付书或纳税通知书上的日期为准/);
+    assert.match(body, /添加一期/, '国保、住民税的纳期没核实：不列分期，请用户照缴款单添加');
+    assert.doesNotMatch(body, /10次|2026年11月2日|翌月末日/, '待核实的纳期不漏出来');
+    // 照缴款单填期限
+    const dueBtn = lx.locator('.lg-kind[data-kind="pension"] [data-k^="lg-due-pension/"]').first();
+    const slotKey = (await dueBtn.getAttribute('data-k')).replace('lg-due-', '');
+    await dueBtn.click(); await lx.fill('#lg-f-due', isoDay(20)); await lx.click('[data-k="lg-f-due-save"]');
+    await lx.waitForFunction((k) => { const li = document.querySelector('[data-slot="' + k + '"]'); return li && /你照缴款单填的/.test(li.textContent); }, slotKey, { timeout: 5000 });
+    // 我交了：收据写了号码，服务器拒绝，说明原样显示，输入留着
+    await lx.click('[data-k="lg-paid-' + slotKey + '"]');
+    assert.equal(await lx.inputValue('#lg-f-date'), isoDay(0));
+    assert.match(await lx.innerText('.lg-form'), /不要写账号、卡号等号码，也不能上传照片/);
+    await lx.selectOption('#lg-f-method', 'conbini'); await lx.fill('#lg-f-receipt', '1234567'); await lx.click('[data-k="lg-f-save"]');
+    await lx.waitForFunction(() => /不写号码|疑似/.test(document.getElementById('lg-f-msg').textContent), null, { timeout: 5000 });
+    assert.equal(await lx.inputValue('#lg-f-receipt'), '1234567', '输入保留');
+    await lx.fill('#lg-f-receipt', '蓝色文件夹'); await lx.click('[data-k="lg-f-save"]');
+    await lx.waitForFunction((k) => { const li = document.querySelector('[data-slot="' + k + '"]'); return li && /收据：蓝色文件夹/.test(li.textContent) && /在期限当天或之前/.test(li.textContent); }, slotKey, { timeout: 5000 });
+    // 补记以前的：预览 → 勾“是我自己的记录” → 补记
+    await lx.click('#lg-bf summary');
+    const from = isoDay(-300).slice(0, 7), to = isoDay(-240).slice(0, 7);
+    await lx.selectOption('#lg-b-kind', 'pension'); await lx.selectOption('#lg-b-fy', from.slice(0, 4)); await lx.selectOption('#lg-b-fm', from.slice(5)); await lx.selectOption('#lg-b-ty', to.slice(0, 4)); await lx.selectOption('#lg-b-tm', to.slice(5));
+    await lx.check('#lg-b-via-self'); await lx.check('#lg-b-on-yes'); await lx.click('[data-k="lg-b-preview"]');
+    await lx.waitForSelector('#lg-b-ok', { timeout: 5000 });
+    const n = +/会补记 (\d+) 期/.exec(await lx.innerText('#lg-b-out'))[1];
+    assert.ok(n >= 2, '预览列出会补记的期');
+    assert.equal(await lx.isDisabled('#lg-b-go'), true, '没勾确认不能补记');
+    assert.equal((await json(`/api/users/${la.id}/ledger`, { headers: lh })).slots.filter((x) => x.backfill).length, 0, '预览不写');
+    await lx.check('#lg-b-ok'); assert.equal(await lx.isDisabled('#lg-b-go'), false); await lx.click('#lg-b-go');
+    await lx.waitForFunction(() => !document.getElementById('lg-b-out') || !document.getElementById('lg-b-ok'), null, { timeout: 5000 });
+    const v = await json(`/api/users/${la.id}/ledger`, { headers: lh });
+    assert.equal(v.slots.filter((x) => x.backfill).length, n);
+    assert.match(await lx.innerText('#lg-cov'), /你记录的：年金 \d+个月中：记录 \d+个月/);
+    // 永驻体检：缴费一行按记录计数（不是“达到”），时间线排出来
+    await lx.click('#lg-pr-link');
+    await lx.waitForFunction(() => /税和社保按期缴纳/.test(document.getElementById('pr-out').textContent) && document.querySelectorAll('#tl-list li').length >= 2, null, { timeout: 8000 });
+    const row = await lx.innerText('#pr-out');
+    assert.match(row, /你记录的：年金 \d+个月中：记录 \d+个月（按期 \d+/); assert.match(row, /待确认/);
+    const tl = await lx.innerText('#pr-tl');
+    assert.match(tl, /今天/); assert.match(tl, /最早时点（按年数条件算/); assert.match(tl, /这些情况可能打断计算/); assert.match(tl, /待核实/);
+    assert.doesNotMatch(tl + row, /能批|获批了|你符合|你够了|重新起算.*迟交|迟交.*重新起算/);
+  });
+
+  await step('缴费记录：用户照缴款单填的期限过了还没记缴纳，顶上提示“过了期限”，带资料里的补救说明和任务链接；提醒页有“缴费逾期”', async () => {
+    const per = isoDay(-60).slice(0, 7);
+    assert.equal((await fetch(`${base}/api/users/${la.id}/ledger/pension/${per}`, { method: 'PUT', headers: lh, body: JSON.stringify({ via: 'self', due: isoDay(-3) }) })).status, 200);
+    await lx.evaluate(() => { location.hash = '#ledger'; }); await lx.reload(); await apiReady(lx);
+    await lx.waitForSelector('#lg-banner:not([hidden])', { timeout: 5000 });
+    const bn = await lx.innerText('#lg-banner');
+    assert.match(bn, /有 1 期过了期限还没记录缴纳/); assert.match(bn, /资料写的：待核实/); assert.match(bn, /看 1-4/);
+    await lx.click('#lg-banner a.gl-node');
+    await lx.waitForFunction(() => location.hash === '#route' && /国民年金/.test(document.getElementById('detail').textContent), null, { timeout: 5000 });
+    await lx.evaluate(() => { location.hash = '#reminders'; });
+    await lx.waitForFunction(() => /缴费逾期/.test(document.getElementById('rem').textContent), null, { timeout: 5000 });
+    assert.ok(await lx.locator('#rem-ledger-link').isVisible());
+  });
+
+  await step('缴费记录：住在大阪市以外时国保、住民税照缴款单“添加一期”，期限照填', async () => {
+    assert.equal((await fetch(`${base}/api/users/${la.id}/profile`, { method: 'PATCH', headers: lh, body: JSON.stringify({ city: 'other' }) })).status, 200);
+    await lx.evaluate(() => { location.hash = '#ledger'; }); await lx.reload(); await apiReady(lx);
+    await lx.waitForSelector('.lg-kind[data-kind="health"]', { timeout: 5000 });
+    assert.match(await lx.innerText('.lg-kind[data-kind="health"]'), /添加一期/);
+    await lx.click('#lg-add summary');
+    await lx.selectOption('#lg-a-kind', 'health'); await lx.selectOption('#lg-a-year', isoDay(0).slice(0, 4)); await lx.selectOption('#lg-a-month', isoDay(0).slice(5, 7)); await lx.fill('#lg-a-due', isoDay(10));
+    await lx.click('[data-k="lg-a-save"]');
+    await lx.waitForFunction(() => { const k = document.querySelector('.lg-kind[data-kind="health"]'); return k && /你照缴款单填的/.test(k.textContent); }, null, { timeout: 5000 });
+    await lc.close();
   });
 
   // ---- 文书准备（e2e/run.js 用 forms: true 起服务器；判断栏的写法直接写进库里，代替助手） ----
@@ -592,13 +727,14 @@ async function step(name, fn) {
     await p2.goto(base + '/'); await apiReady(p2);
     const before = await get();
     const saved = async (page) => { await page.waitForFunction(() => document.getElementById('sync-state').hidden && !localStorage.getItem('zairyu-unsaved'), null, { timeout: 8000 }); };
-    // 这台改在留期满日；另一台（读到的还是旧版本）勾“以永驻为目标”
+    // 这台改在留期满日；另一台（读到的还是旧版本）把“长期打算”改成永住（旧的“以永驻为目标”跟着对上）
     await go('#route'); await p.evaluate(() => { document.getElementById('prof').open = true; });
     await p.fill('#f-exp', '2027-11-20'); await p.dispatchEvent('#f-exp', 'change'); await saved(p);
     await p2.evaluate(() => { document.getElementById('prof').open = true; });
-    await p2.setChecked('#f-pr', !before.profile.pr); await saved(p2);
+    const goal2 = before.profile.lifeGoal === 'pr' ? 'work' : 'pr';
+    await p2.selectOption('#f-goal', goal2); await saved(p2);
     let u = await get();
-    assert.equal(u.profile.exp, '2027-11-20', '先存的那台改的还在'); assert.equal(u.profile.pr, !before.profile.pr, '后存的那台改的也存上了');
+    assert.equal(u.profile.exp, '2027-11-20', '先存的那台改的还在'); assert.equal(u.profile.lifeGoal, goal2, '后存的那台改的也存上了'); assert.equal(u.profile.pr, goal2 === 'pr', '两项对齐');
     assert.equal(u.version, before.version + 2);
     assert.equal(await p2.inputValue('#f-exp'), '2027-11-20', '后存的那台合并后显示了另一台改的');
     // 同一项：另一台先把身份改成留学，这台（版本已经过时）改成永住者的配偶
@@ -607,16 +743,16 @@ async function step(name, fn) {
     await p.selectOption('#f-status', 'spouse'); await saved(p);
     u = await get();
     assert.equal(u.profile.status, 'spouse', '后存的那台刚改的为准');
-    assert.equal(u.profile.pr, !before.profile.pr, '另一台改的别的项没被盖掉');
+    assert.equal(u.profile.lifeGoal, goal2, '另一台改的别的项没被盖掉'); assert.equal(u.profile.pr, goal2 === 'pr');
     await p.waitForFunction(() => /另一台设备也改了同样的项（当前身份）/.test(document.getElementById('toast').textContent), null, { timeout: 5000 });
     // 另一台刷新后看到合并的结果
     await p2.reload(); await apiReady(p2);
     assert.equal(await p2.evaluate(() => P.status), 'spouse');
     await ctx2.close();
     // 恢复原样，后面的步骤接着用
-    await p.evaluate((x) => { P.status = x.status; P.exp = x.exp; P.pr = x.pr; save(); bind(); }, before.profile); await saved(p);
+    await p.evaluate((x) => { P.status = x.status; P.exp = x.exp; P.pr = x.pr; P.lifeGoal = x.lifeGoal; save(); bind(); }, before.profile); await saved(p);
     u = await get();
-    assert.deepEqual([u.profile.status, u.profile.exp, u.profile.pr], [before.profile.status, before.profile.exp, before.profile.pr]);
+    assert.deepEqual([u.profile.status, u.profile.exp, u.profile.pr, u.profile.lifeGoal], [before.profile.status, before.profile.exp, before.profile.pr, before.profile.lifeGoal]);
   });
 
   await step('打开页面时服务器出错（500）：账号留着，显示重试，重试后读回原来的内容', async () => {
@@ -1088,6 +1224,23 @@ async function step(name, fn) {
 
   // 无障碍和手机布局：e2e/a11y.js 在浏览器里查（不加依赖）。每个页面、每种状态在手机（390×844）和电脑（1280×800）、浅色和深色下各查一遍，
   // 有问题就列出来（哪个元素、量到多少、要求多少）。截图放在 /tmp/e2e-a11y-*.png。
+  await step('资料缺口：管理后台“资料缺口”按天列出助手答“资料库暂无”的类别、提到的任务和次数（e2e/run.js 先经 store 记了一条；真的对话路径在 test/server-kbgap.test.js）；没有账号和对话内容', async () => {
+    const c = await b.newContext({ viewport: { width: 390, height: 844 } });
+    const x = await c.newPage(); x.on('pageerror', (e) => errs.push(e.message));
+    await x.goto(base + '/admin.html');
+    await x.fill('#adm-token', REVIEWER); await x.click('#adm-go'); await x.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+    await x.click('#tab-gaps');
+    await x.waitForSelector('#gaps table.gaps tr[data-cat="A"]', { timeout: 5000 });
+    assert.equal(await x.getAttribute('#tab-gaps', 'aria-pressed'), 'true');
+    const cells = await x.locator('#gaps tr[data-cat="A"] td').allInnerTexts();
+    assert.equal(cells[1], 'A 流程说明'); assert.equal(cells[2], '4-9'); assert.equal(cells[3], '1');
+    assert.match(await x.innerText('#gap-msg'), /共 1 次/);
+    const api = await json('/api/admin/kb-gaps', { headers: { authorization: 'Bearer ' + REVIEWER } });
+    assert.deepEqual(Object.keys(api.rows[0]).sort(), ['category', 'day', 'n', 'nodes'], '只有日期、类别、任务编号和次数');
+    assert.equal((await fetch(base + '/api/admin/kb-gaps')).status, 401);
+    await c.close();
+  });
+
   await step('无障碍和手机布局：所有页面在手机和电脑、浅色和深色下都没有横向滚动；点按目标、字号、标签、对比度（WCAG AA）、标题顺序和对话框都合格', async () => {
     const { audit } = require('./a11y');
     // 工作台要有一条咨询（才有回复框）：用接口建一个账号发给 provA
@@ -1118,10 +1271,13 @@ async function step(name, fn) {
       await check('start-4');
       await x.evaluate(() => { P.status = 'work'; P.entry = '2026-11-18'; P.addr = '2026-11-20'; P.trips = [['2026-01-02', '2026-01-10']]; P.lifeGoal = 'pr'; P.pr = true; P.arrive = '2019-04-01'; P.work = '2021-04-01'; P.setup = 'done'; save(); bind(); renderAll(); location.hash = '#route'; });
       await x.waitForFunction(() => VIEW && VIEW.done === 0 && document.querySelectorAll('.node').length > 5 && VIEW.goal.goal === 'pr', null, { timeout: 5000 });
-      for (const v of ['route', 'goal', 'goal-undecided', 'plans', 'city', 'docs', 'reminders', 'providers']) {
+      for (const v of ['route', 'goal', 'goal-undecided', 'ledger', 'plans', 'city', 'docs', 'reminders', 'providers']) {
         await x.evaluate((h) => { location.hash = h; }, '#' + v.replace('-undecided', ''));
-        if (v === 'route') { await x.evaluate(() => { document.getElementById('prof').open = true; document.querySelector('#detail details').open = true; document.getElementById('ys').open = true; }); await x.waitForSelector('#em-addr', { timeout: 5000 }); await x.waitForFunction(() => document.querySelectorAll('#ys-list li').length > 0 && document.querySelectorAll('#gaps li').length > 0, null, { timeout: 5000 }); }
-        if (v === 'goal') await x.waitForSelector('#gl-body .gl-path', { timeout: 5000 });
+        // 闯关页：第 6 关“遇到时看”展开
+        if (v === 'route') { await x.evaluate(() => { document.getElementById('prof').open = true; document.querySelector('#detail details').open = true; document.getElementById('ys').open = true; document.querySelector('.stage.ref details').open = true; }); await x.waitForSelector('#em-addr', { timeout: 5000 }); await x.waitForFunction(() => document.querySelectorAll('#ys-list li').length > 0 && document.querySelectorAll('#gaps li').length > 0, null, { timeout: 5000 }); }
+        if (v === 'goal') { await x.waitForSelector('#gl-body .gl-path', { timeout: 5000 }); await x.waitForFunction(() => document.querySelectorAll('#tl-list li').length >= 2, null, { timeout: 5000 }); }
+        // 缴费记录：设置的三个问题、每一期、添加一期和补记（预览出来、有确认的勾）都打开
+        if (v === 'ledger') { await x.waitForSelector('#lg-setup-card', { timeout: 5000 }); await x.click('#lg-add summary'); await x.click('#lg-bf summary'); await x.check('#lg-b-on-yes'); await x.click('[data-k="lg-b-preview"]'); await x.waitForSelector('#lg-b-ok', { timeout: 5000 }); await x.evaluate(() => { document.querySelectorAll('.lg-past').forEach((d) => { d.open = true; }); }); }
         if (v === 'goal-undecided') { await x.evaluate(() => { P.lifeGoal = 'undecided'; P.pr = false; save(); }); await x.waitForSelector('#gl-body .gl-cmp', { timeout: 5000 }); }
         if (v === 'plans') await x.waitForFunction(() => document.querySelectorAll('#pl-list .card').length > 2, null, { timeout: 5000 });
         if (v === 'docs') { await x.evaluate(() => routeSheet()); }
@@ -1142,6 +1298,7 @@ async function step(name, fn) {
       await check('admin-apps', true);
       await x.click('#tab-providers'); await x.waitForSelector('#providers .card', { timeout: 5000 }); await check('admin-providers');
       await x.click('#tab-invoices'); await x.selectOption('#inv-status', ''); await x.waitForTimeout(300); await check('admin-invoices');
+      await x.click('#tab-gaps'); await x.waitForSelector('#gaps table.gaps', { timeout: 5000 }); await check('admin-kb-gaps', true);
       await c.close();
     }
     assert.deepEqual(problems, [], '无障碍和手机布局的问题：\n' + problems.join('\n'));
@@ -1171,9 +1328,9 @@ async function step(name, fn) {
     }
     await tabTo('#consent-ok'); await x.keyboard.press('Enter'); await apiReady(x);
     assert.equal(await x.evaluate(() => document.querySelector('main').inert), false, '同意之后页面恢复可用');
-    // 同意之后先到“开始的四个问题”：只用键盘点“先跳过”，回到闯关页
-    await x.waitForFunction(() => location.hash === '#start' && !!document.getElementById('st-skip-0'), null, { timeout: 5000 });
-    await tabTo('#st-skip-0'); await x.keyboard.press('Enter');
+    // 同意之后先到“开始的四个问题”：只用键盘点“全部跳过”，回到闯关页
+    await x.waitForFunction(() => location.hash === '#start' && !!document.getElementById('st-skipall'), null, { timeout: 5000 });
+    await tabTo('#st-skipall'); await x.keyboard.press('Enter');
     await x.waitForFunction(() => location.hash === '#route', null, { timeout: 5000 });
     const acc = await x.evaluate(() => JSON.parse(localStorage.getItem('zairyu-account')));
     const ah = { authorization: 'Bearer ' + acc.token };

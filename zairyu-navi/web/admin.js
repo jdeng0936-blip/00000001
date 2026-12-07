@@ -10,7 +10,16 @@ function btn(t,cls,fn){var b=el("button",cls||null,t);b.type="button";b.onclick=
 var fieldN=0;
 function field(lab,input){var w=el("div");var l=el("label",null,lab);if(!input.id)input.id="f"+(++fieldN);l.htmlFor=input.id;w.appendChild(l);w.appendChild(input);return w}
 function note(){var s=el("span","err");s.setAttribute("role","status");return s}
-function tab(name){["apps","providers","invoices"].forEach(function(k){$("sec-"+k).hidden=k!==name;$("tab-"+k).className=k===name?"":"ghost";$("tab-"+k).setAttribute("aria-pressed",String(k===name))});return ({apps:loadApps,providers:loadProviders,invoices:loadInvoices})[name]()}
+function tab(name){["apps","providers","invoices","gaps"].forEach(function(k){$("sec-"+k).hidden=k!==name;$("tab-"+k).className=k===name?"":"ghost";$("tab-"+k).setAttribute("aria-pressed",String(k===name))});return ({apps:loadApps,providers:loadProviders,invoices:loadInvoices,gaps:loadGaps})[name]()}
+// 资料缺口：“资料库暂无”的按天统计（只有日期、类别、任务编号和次数）
+var CLS={A:"A 流程说明",B:"B 事务整理",C:"C 税务判断",D:"D 官方文书",E:"E 在留判断",F:"F 违法或规避",G:"G 范围外","?":"? 没有类别"};
+function loadGaps(){var f=$("gap-from").value,t=$("gap-to").value,q=[];if(f)q.push("from="+encodeURIComponent(f));if(t)q.push("to="+encodeURIComponent(t));var m=$("gap-msg");m.textContent="";
+  return api("GET","/admin/kb-gaps"+(q.length?"?"+q.join("&"):"")).then(function(r){$("gap-from").value=r.from;$("gap-to").value=r.to;var box=$("gaps");box.textContent="";
+    m.textContent=r.from+" 至 "+r.to+"：共 "+r.total+" 次";
+    if(!r.rows.length){box.appendChild(el("p","muted","这段时间没有“资料库暂无”的回答。"));return}
+    var sum=el("p","muted","按类别："+Object.keys(r.byCategory).map(function(k){return (CLS[k]||k)+" "+r.byCategory[k]+" 次"}).join("，")+"。按任务："+Object.keys(r.byNode).map(function(k){return k+" "+r.byNode[k]+" 次"}).join("，")+"。");box.appendChild(sum);
+    var wrap=el("div","tw"),tb=el("table","gaps"),cap=el("caption",null,"每天的“资料库暂无”次数"),hd=el("tr");tb.appendChild(cap);["日期","类别","提到的任务","次数"].forEach(function(h){var th=el("th",null,h);th.scope="col";hd.appendChild(th)});tb.appendChild(hd);
+    r.rows.forEach(function(x){var tr=el("tr");tr.dataset.cat=x.category;[x.day,CLS[x.category]||x.category,x.nodes||"（没提到）",String(x.n)].forEach(function(v){tr.appendChild(el("td",null,v))});tb.appendChild(tr)});wrap.appendChild(tb);box.appendChild(wrap)},function(e){m.textContent=e.message})}
 function appCard(a){
   var c=el("div","card");c.dataset.ref=a.ref;
   c.appendChild(el("b",null,a.name));c.appendChild(document.createTextNode("　"));c.appendChild(el("span","tag",CATS[a.category]||a.category));c.appendChild(el("span","tag",STATUS[a.status]||a.status));
@@ -50,7 +59,7 @@ function loadInvoices(){var st=$("inv-status").value;return api("GET","/admin/in
       var ns=note(),row=el("p");row.appendChild(btn("标记已付款","mark-paid",function(){ns.textContent="";api("POST","/admin/invoices/"+i.id+"/paid",{paidOn:d.value,note:n.value}).then(loadInvoices,function(e){ns.textContent=e.message})}));row.appendChild(document.createTextNode(" "));
       row.appendChild(btn("作废","ghost void",function(){if(!confirm("确定作废这张账单吗？"))return;ns.textContent="";api("POST","/admin/invoices/"+i.id+"/void",{reason:r.value}).then(loadInvoices,function(e){ns.textContent=e.message})}));row.appendChild(ns);c.appendChild(row)}
     box.appendChild(c)})},function(e){$("invoices").textContent=e.message})}
-$("tab-apps").onclick=function(){tab("apps")};$("tab-providers").onclick=function(){tab("providers")};$("tab-invoices").onclick=function(){tab("invoices")};
+$("tab-apps").onclick=function(){tab("apps")};$("tab-providers").onclick=function(){tab("providers")};$("tab-invoices").onclick=function(){tab("invoices")};$("tab-gaps").onclick=function(){tab("gaps")};$("gap-go").onclick=loadGaps;
 $("app-status").onchange=loadApps;$("inv-status").onchange=loadInvoices;
 $("run-now").onclick=function(){var m=$("run-msg");m.textContent="";api("POST","/admin/billing/run").then(function(r){m.textContent="开出 "+r.issued+" 张账单，"+r.reminders+" 封付款提醒，"+r.hidden+" 封不再展示的告知，"+r.notices+" 封新咨询通知；发出 "+r.sent+" 封。"},function(e){m.textContent=e.message})};
 $("adm-go").onclick=function(){T=$("adm-token").value.trim();if(!T){$("adm-msg").textContent="请先填令牌。";return}

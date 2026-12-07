@@ -4,7 +4,7 @@ const { createApp } = require('../src/server');
 
 let base, app;
 const tokens = {};
-const V = '2026-11-27';
+const V = require('../src/server').TERMS_VERSION;
 const adminCall = (method, path, body) => call(method, path, body, 'adm-secret');
 // 登录番号和所属会按类别取一份格式正确的（直接入驻和入驻申请用同一套格式检查）
 const LIC = { gyosei: { licenseNo: '第00000000号', licenseBody: '大阪府行政書士会' }, zeirishi: { licenseNo: '第123456号', licenseBody: '近畿税理士会' } };
@@ -29,9 +29,9 @@ test.before(async () => {
 test.after(() => { app.server.close(); app.store.close(); });
 
 test('健康检查和节点列表', async () => {
-  assert.equal((await call('GET', '/api/health')).body.nodes, 26);
+  assert.equal((await call('GET', '/api/health')).body.nodes, 35);
   const list = (await call('GET', '/api/nodes')).body;
-  assert.equal(list.length, 26);
+  assert.equal(list.length, 35);
   const n = (await call('GET', '/api/nodes/1-1')).body;
   assert.equal(n.t, '住民登记');
   assert.ok(n.rows.every((r) => typeof r.verified === 'boolean'));

@@ -100,7 +100,63 @@
     <p class="lead" id="gl-lead"></p>
     <div id="gl-body"></div>
   </section>
+  <p class="notice" id="pr-only" hidden>下面的永住体检、时间线和对照结果只针对永住（不换国籍，取得永住者的在留资格），不是入籍或其他打算的条件。</p>
+  <section class="panel" id="pr-check">
+    <h2>永住体检</h2>
+    <p class="lead">把你的情况和永住许可指南的标准逐项对照。新指南的具体标准来自二手资料，待合作行政书士核实；结果只供自查，是否符合条件由入管判断。</p>
+    <form class="q" data-nosubmit>
+      <label for="p-arrive">开始在日本连续居住的日期<input type="date" id="p-arrive"></label>
+      <label for="p-married">结婚日期（配偶是日本人或永住者时填）<input type="date" id="p-married"></label>
+      <label for="p-work">开始持有工作类签证（就劳资格）的日期<input type="date" id="p-work"></label>
+      <label for="p-hsp">高度人才计分
+        <select id="p-hsp"><option value="0">不适用或不足70分</option><option value="70">70分以上</option><option value="80">80分以上</option></select></label>
+      <label for="p-jp">日语水平
+        <select id="p-jp"><option value="n1">JLPT N1</option><option value="n2">JLPT N2</option><option value="n3">JLPT N3</option><option value="low">N4 以下或没考过</option></select></label>
+    </form>
+    <p class="lead mt10">税、年金、医保有没有按期交，不在这里勾选：<a href="#ledger" id="pr-ledger-link">在缴费记录里逐期记</a>，下面“对照结果”里的缴费一行按你的记录计数。</p>
+  </section>
+  <section class="panel" id="pr-tl">
+    <h2>从今天到最早时点</h2>
+    <p class="lead" id="tl-note">只用你记录的日期和资料写的条件排，不是能否获批的判断。</p>
+    <ol class="rem" id="tl-list"></ol>
+    <h3>这些情况可能打断计算</h3>
+    <ul class="rem" id="tl-breaks"></ul>
+  </section>
+  <div class="two" id="pr-more">
+    <section class="panel">
+      <h2>出国记录</h2>
+      <div class="tw"><table id="trips"></table></div>
+      <div class="row">
+        <label for="t-from">出国<input type="date" id="t-from"></label>
+        <label for="t-to">回国<input type="date" id="t-to"></label>
+        <button type="button" class="ghost" id="t-add">添加</button>
+      </div>
+    </section>
+    <section class="panel">
+      <h2>对照结果</h2>
+      <div class="tw"><table id="pr-out"></table></div>
+      <p class="lead mt10" id="pr-when"></p>
+    </section>
+  </div>
+</div>
 
+<div class="view" id="v-ledger">
+  <section class="panel">
+    <h2 id="lg-h" tabindex="-1">缴费记录</h2>
+    <p class="lead">把年金、医保、住民税每一期什么时候交的、收据放在哪里记下来；永住申请时要看有没有按期缴纳。只记日期和方式，不记金额，不能上传图片，不写账号和卡号。</p>
+    <div class="notice" id="lg-banner" role="status" hidden></div>
+    <div id="lg-body"></div>
+    <p class="lead" id="lg-msg" role="status"></p>
+  </section>
+  <section class="panel">
+    <h2>永住要看的缴费记录</h2>
+    <p class="lead">只数你记录的期数，不是能否获批的判断。</p>
+    <p id="lg-cov"></p>
+    <p class="lead"><a href="#pr-check" id="lg-pr-link">看永住体检</a></p>
+  </section>
+</div>
+
+<div class="view" id="v-plans">
   <section class="panel">
     <h2>选方案</h2>
     <p class="lead">需要自己做选择的事，按你的情况排出几套方案，写明每套花多少钱、适合谁、要注意什么。每套方案都写明依据是官网还是二手资料，以及核对日期；每项资料都定了下次复核的日期，到期前重新核对。</p>
@@ -153,6 +209,7 @@
   <section class="panel">
     <h2>我的提醒</h2>
     <p class="lead">按你的情况和已完成的任务自动生成，按日期排序。</p>
+    <p class="lead">年金、医保、住民税每一期的期限和交了没有：<a href="#ledger" id="rem-ledger-link">缴费记录</a></p>
     <ul class="rem" id="rem"></ul>
     <div id="rm-mail" hidden></div>
   </section>
@@ -166,37 +223,6 @@
       <tr><td>不代办</td><td>提交给入管等官署的申请文书由合作行政书士办理，税务申报由税理士办理</td></tr>
     </tbody></table>
   </section>
-</div>
-
-  <section class="panel" id="pr-check">
-    <h2>永驻体检</h2>
-    <p class="lead">把你的情况和永住许可指南的标准逐项对照。新指南的具体标准来自二手资料，待合作行政书士核实；结果只供自查，是否符合条件由入管判断。</p>
-    <form class="q" data-nosubmit>
-      <label for="p-arrive">开始在日本连续居住的日期<input type="date" id="p-arrive"></label>
-      <label for="p-married">结婚日期（配偶是日本人或永住者时填）<input type="date" id="p-married"></label>
-      <label for="p-work">取得就労资格的日期<input type="date" id="p-work"></label>
-      <label for="p-hsp">高度人才计分
-        <select id="p-hsp"><option value="0">不适用或不足70分</option><option value="70">70分以上</option><option value="80">80分以上</option></select></label>
-      <label for="p-jp">日语水平
-        <select id="p-jp"><option value="n1">JLPT N1</option><option value="n2">JLPT N2</option><option value="n3">JLPT N3</option><option value="low">N4 以下或没考过</option></select></label>
-    </form>
-  </section>
-  <div class="two">
-    <section class="panel">
-      <h2>出国记录</h2>
-      <div class="tw"><table id="trips"></table></div>
-      <div class="row">
-        <label for="t-from">出国<input type="date" id="t-from"></label>
-        <label for="t-to">回国<input type="date" id="t-to"></label>
-        <button type="button" class="ghost" id="t-add">添加</button>
-      </div>
-    </section>
-    <section class="panel">
-      <h2>对照结果</h2>
-      <div class="tw"><table id="pr-out"></table></div>
-      <p class="lead mt10" id="pr-when"></p>
-    </section>
-  </div>
 </div>
 
 <div class="view" id="v-forms">
