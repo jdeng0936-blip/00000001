@@ -163,3 +163,16 @@ test('旧的库文件（users 表没有 version 列）：打开时补上，旧�
     st.close();
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('合并函数：你最看重什么（priorities）按整体比较（顺序也算）：只有一边改了用那一边的，两边都改了以本机为准并提示', () => {
+  const { merge } = require('../web/merge.js');
+  const base = { profile: { priorities: ['cost'], kids: '' }, done: {} };
+  // 服务器上改了先后，本机没动：用服务器的
+  assert.deepEqual(merge(base, base, { profile: { priorities: ['fast', 'cost'], kids: '' }, done: {} }).profile.priorities, ['fast', 'cost']);
+  // 本机改了，服务器改了别的字段：两边都留下
+  const m = merge(base, { profile: { priorities: ['cost', 'jp'], kids: '' }, done: {} }, { profile: { priorities: ['cost'], kids: 'jp' }, done: {} });
+  assert.deepEqual(m.profile, { priorities: ['cost', 'jp'], kids: 'jp' }); assert.deepEqual(m.conflicts, []);
+  // 两边都改了、改得不一样（只是顺序不同也算不一样）：用本机的，列在 conflicts 里
+  const c = merge(base, { profile: { priorities: ['jp', 'cost'], kids: '' }, done: {} }, { profile: { priorities: ['cost', 'jp'], kids: '' }, done: {} });
+  assert.deepEqual(c.profile.priorities, ['jp', 'cost']); assert.deepEqual(c.conflicts, ['priorities']);
+});

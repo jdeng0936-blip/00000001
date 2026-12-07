@@ -4,7 +4,7 @@
    网页的内容安全策略（CSP）不允许内联的脚本、样式和 on…= 属性：脚本和样式都在单独的文件里；只做页面内操作、不提交的表单带 data-nosubmit（下面统一拦住提交）。 */
 Array.prototype.forEach.call(document.querySelectorAll("form[data-nosubmit]"),function(f){f.addEventListener("submit",function(e){e.preventDefault()})});
 // 新账号、“从零开始”用的空白概况（和服务器的空白概况一样，没有示例人物）
-var EMPTY={status:"none",entry:"",addr:"",exp:"",ins:false,age:true,lic:false,pr:false,arrive:"",work:"",married:"",hsp:"0",jp:"",pay:true,trips:[],setup:"",lifeGoal:"",goalYears:"",spouseKind:"",kids:"",parents:"",job:"",cond:{},condOn:"",city:"",jumin:"",ledgerOn:""};
+var EMPTY={status:"none",entry:"",addr:"",exp:"",ins:false,age:true,lic:false,pr:false,arrive:"",work:"",married:"",hsp:"0",jp:"",pay:true,trips:[],setup:"",lifeGoal:"",goalYears:"",spouseKind:"",kids:"",parents:"",job:"",cond:{},condOn:"",city:"",jumin:"",ledgerOn:"",priorities:[]};
 // 本机缓存：概况、进度、“我的资料”，以及上次和服务器对上的内容 base（多台设备同时修改时合并用，见 /merge.js）
 var KEY="zairyu-demo-v3";
 var P=clone(EMPTY), DONE={}, DOCS=[], BASE=null, SEL=null, DSEL=null, SNOOZE=null;
@@ -275,9 +275,9 @@ function drawPlans(){
   else if(PL.topic==="route"){sel("pq-d","有大学或日本专门学校的学历吗","deg",[["yes","有"],["no","没有"]]);sel("pq-o","有日本公司的录用或雇佣合同吗","offer",[["no","还没有"],["yes","有"]]);sel("pq-p","配偶或父母已在日本长期居留吗","spouse",[["no","没有"],["yes","有"]]);sel("pq-j","配偶是日本人或永住者吗","jsp",[["no","不是"],["yes","是"]])}
   else sel("pq-v","要靠这家公司申请经营·管理签证吗","visa",[["no","不需要，我已有其他在留资格"],["yes","需要"]]);
   if(!ready){$("pl-note").textContent="正在按你的情况排方案…";return}
-  var first=true;
-  OPTS.options.forEach(function(o){var c=el("div","card"+(first&&!o.off&&!o.unconfirmed?" best":""));
-    if(first&&!o.off&&!o.unconfirmed){c.appendChild(el("span","tag info","最适合你现在的情况"));first=false}
+  // 顺序只说明是按什么排的（不标“最好”“推荐”，docs/design-options.md）
+  var lead=el("p","lead cmp-order","按你填的条件排序"+(P.priorities&&P.priorities.length?"；想按你选的重点看，点下面的“并排比较”":""));lead.id="pl-order";list.appendChild(lead);
+  OPTS.options.forEach(function(o){var c=el("div","card");
     c.appendChild(el("h3",null,o.name));c.appendChild(el("div","price",o.price));c.appendChild(el("small",null,o.sub));
     var ul=el("ul");o.pts.forEach(function(p){ul.appendChild(el("li",null,p))});c.appendChild(ul);
     if(o.off)c.appendChild(el("span","tag bad",o.off));
@@ -288,6 +288,8 @@ function drawPlans(){
     // 每套方案的核对日期（data/options.json 的 checkedOn）
     if(o.checkedOn)c.appendChild(el("small","checked-on","核对日期："+ymdText(o.checkedOn)));
     list.appendChild(c)});
+  // 积分、路线：并排比较（按你选的重点排），点了才读
+  if(PL.topic==="points"||PL.topic==="route"){var cb=el("div","panel");cb.id="pl-cmp";var bb=el("button","ghost","并排比较这几种做法");bb.type="button";bb.id="pl-cmp-b";bb.onclick=function(){var qs=Object.keys(cur).map(function(k){return encodeURIComponent(k)+"="+encodeURIComponent(cur[k])}).join("&");openCompare(cb,PL.topic,qs?"?"+qs:"")};cb.appendChild(bb);list.appendChild(cb)}
   $("pl-note").textContent=OPTS.note+(OPTS.rate?" 人民币按"+OPTS.rate.on+"的人民币汇率中间价折算（100日元 = "+OPTS.rate.value+"元），实际以换汇当天为准。":"");
 }
 
@@ -335,6 +337,8 @@ function bind(){
   Object.keys(m).forEach(function(id){var e=$(id),k=m[id],chk=e.type==="checkbox";if(chk)e.checked=!!P[k];else e.value=k==="lifeGoal"?(P.lifeGoal||(P.pr?"pr":"")):(P[k]||"");
     // 长期打算和旧的“以永驻为目标”（pr）一起改，两项保持一致（服务器也会对齐）
     e.onchange=function(){P[k]=chk?e.checked:e.value;if(k==="lifeGoal")P.pr=e.value==="pr";save();SEL=null;renderPR();if(PL.topic==="drive")renderPlans()}});
+  // 你最看重什么（多选、有先后；控件在 start.js，和开始的问题共用）
+  if(window.ZStart&&$("f-prio"))ZStart.prio($("f-prio"),"fp",save);
 }
 function renderAll(){renderLinks();renderCity();renderRoute();renderAdvice();renderInq();renderRem();renderPR();renderPV();renderDocs();renderPlans();renderGoal();if($("drawer").classList.contains("on"))chips()}
 // 目标页（我的路线图）：数据由接后端的部分读（GET /roadmap）
@@ -347,7 +351,9 @@ function prPanels(){var g=P.lifeGoal||(P.pr?"pr":""),on=g===""||g==="pr"||g==="u
 function renderGoal(){prPanels();if(window.ZStart)ZStart.drawGoal(ROAD,{ask:function(){quickInquiry("5-1","gyosei")}})}
 function show(){
   // 永驻体检并进了“目标”页：旧的 #pr-check 打开目标页并滚到永驻体检
-  var v=(location.hash||"#route").slice(1),anchor=null;if(v==="pr-check"){v="goal";anchor="pr-check"}
+  var v=(location.hash||"#route").slice(1),anchor=null,qi=v.indexOf("?"),q=qi>=0?v.slice(qi+1):"";if(qi>=0)v=v.slice(0,qi);if(v==="pr-check"){v="goal";anchor="pr-check"}
+  // #providers?cat=gyosei：比较卡片上的“找行政书士问个别情况”，预先选好类别
+  var cm=/(?:^|&)cat=([a-z]+)/.exec(q);if(v==="providers"&&cm&&$("pv-cat")&&$("pv-cat").value!==cm[1]&&$("pv-cat").querySelector('option[value="'+cm[1]+'"]')){$("pv-cat").value=cm[1];$("pv-cat").dispatchEvent(new Event("change"))}
   if(!$("v-"+v)||(v==="forms"&&$("nav-forms").hidden))v="route";
   Array.prototype.forEach.call(document.querySelectorAll(".view"),function(x){x.classList.toggle("on",x.id==="v-"+v)});
   Array.prototype.forEach.call(document.querySelectorAll("#nav a"),function(a){if(a.getAttribute("href")==="#"+v)a.setAttribute("aria-current","page");else a.removeAttribute("aria-current")});
@@ -364,6 +370,14 @@ function withLedger(fn){
   if(window.ZLedger){if(LGH)fn();return}
   lgWait.push(fn);if(lgWait.length>1)return;
   var s=document.createElement("script");s.src="/ledger.js";s.onload=function(){var w=lgWait;lgWait=[];if(LGH)ZLedger.init(LGH);if(LGH)w.forEach(function(f){f()})};s.onerror=function(){lgWait=[];toast("缴费记录的页面没有加载出来，请刷新")};document.body.appendChild(s);
+}
+// 多方案比较（web/compare.js）：点了才加载和读取（首页的大小有预算）。by：这次临时按哪几项重点排（不保存）；focus：重画后焦点放回的按钮
+var cmpWait=[];
+function withCompare(fn){if(window.ZNCompare){fn();return}cmpWait.push(fn);if(cmpWait.length>1)return;var s=document.createElement("script");s.src="/compare.js";s.onload=function(){var w=cmpWait;cmpWait=[];w.forEach(function(f){f()})};s.onerror=function(){cmpWait=[];toast("比较的页面没有加载出来，请刷新")};document.body.appendChild(s)}
+function openCompare(box,kind,qs,by,focus){
+  if(!SRV){toast("连上服务器后才能比较");return}
+  if(!focus){box.textContent="";box.appendChild(el("p","lead","正在读取比较…"))}
+  SRV.get("/compare/"+kind+(qs||"")+(by?((qs?"&":"?")+"by="+by.join(",")):"")).then(function(v){withCompare(function(){ZNCompare.draw(box,v,{focus:focus,onBy:function(b,k){openCompare(box,kind,qs,b,k)}})})},function(e){box.textContent="";box.appendChild(el("p","lead","比较没有读出来："+SRV.why(e)))});
 }
 // “从零开始”：清空概况和进度（接后端的部分会先确认）
 var fresh0=function(){P=clone(EMPTY);P.status="short";P.pr=true;P.lifeGoal="pr";DONE={};SEL=null;save();bind();renderPR();toast("已从第0关重新开始")};
@@ -791,6 +805,9 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
     var row=el("div","row msg-act");
     if(r.formDraft&&typeof r.formDraft.draftId==="string"&&window.FORMS&&FORMS.on()){var id=r.formDraft.draftId;row.appendChild(actBtn("打开文书准备",function(){closeDrawer();FORMS.open(id).catch(function(e){toast(why(e))})}))}
     if(r.category==="D"||r.category==="E")row.appendChild(actBtn("找行政书士",function(){closeDrawer();$("pv-cat").value="gyosei";PVNODE=null;location.hash="#providers";loadProv().catch(function(e){toast(why(e))})}));
+    // 助手直接记下的（不用确认的那些）：说一声记在哪里，点“改”去改
+    var W={update_profile:["我的情况","#route"],mark_done:["任务进度","#route"],add_trip:["出国记录","#goal"],add_event:["提醒里的期限","#reminders"],record_payment:["缴费记录","#ledger"]},seen={};
+    (r.toolCalls||[]).forEach(function(t){var w=W[t.name];if(!w||!t.ok||t.pending||seen[t.name])return;seen[t.name]=1;var a=el("a",null,"刚记下的："+w[0]+"（改）");a.href=w[1];a.onclick=function(){closeDrawer();if(t.name==="update_profile")$("prof").open=true};row.appendChild(a)});
     if(row.childNodes.length){$("chat").appendChild(row);$("chat").scrollTop=$("chat").scrollHeight}
   }
   function actBtn(t,fn){var b=el("button","ghost",t);b.type="button";b.onclick=fn;return b}

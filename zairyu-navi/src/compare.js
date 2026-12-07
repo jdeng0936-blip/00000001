@@ -71,7 +71,9 @@ function parseMonths(s) {
 }
 
 // ---- 一格 ----
-const https = (l) => Array.isArray(l) && /^https:\/\//.test(l[1]);
+// 官方链接只收 https；地址里碰巧有像个人编号的长串数字（例如国税厅 PDF 的文件名）的不放进来，免得助手的历史被自己的敏感号码过滤拦下
+const { findSensitive } = require('./validate');
+const https = (l) => Array.isArray(l) && /^https:\/\//.test(l[1]) && !findSensitive(String(l[1]));
 function srcOf(n, k) { return (n && n.src ? n.src : []).filter(https).slice(0, k || 2); }
 function noneCell(text) { return { text: text || NONE, basis: 'none' }; }
 function appCell(text, extra) { return Object.assign({ text, basis: 'app' }, extra || {}); }
@@ -188,7 +190,7 @@ function buildGoals(eng) {
     cells.reliability = relCell(eng, K.nodes[goal], K.changes);
     cells.china = selfCheckCell(eng, K.selfCheck);
     cells.pro = proCell(eng, K.nodes[goal]);
-    return { key: goal, title: eng.GOAL_LABEL[goal], sub: n ? n.sum : '', cells, flags: { current: g === goal, pending: !!(n && n.pending) },
+    return { key: goal, title: eng.GOAL_LABEL[goal], sub: n ? n.sum : '', subData: true, cells, flags: { current: g === goal, pending: !!(n && n.pending) },
       links: { src: srcOf(n), nodes: K.nodes[goal], provider: { category: 'gyosei', label: '找行政书士问个别情况' } } };
   });
   return { kind: 'goals', title: K.title, lead: K.lead, dims: K.dims, options, baseOrder: '按资料里的顺序（回国、长期工作、永住、入籍）', note: '这里只并列资料写的条件；哪条适合你属于个别判断，请咨询专业人士。“和中国的关系”一行四个打算列的是同一张自己确认的清单。' };

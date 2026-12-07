@@ -185,7 +185,7 @@ test('工具：推荐服务类别时不点名某一家', () => {
 test('提示词：带上节点资料和用户概况；工具定义齐全', () => {
   const s = systemPrompt(createEngine({ now: '2026-11-26' }));
   assert.ok(s.includes('【节点资料】') && s.includes('【用户概况】') && s.includes('4-10 保育所申请'));
-  assert.deepEqual(TOOL_DEFS.map((t) => t.name).sort(), ['add_event', 'add_trip', 'create_inquiry', 'get_ledger', 'get_options', 'get_plan', 'mark_done', 'record_payment', 'suggest_providers', 'update_profile']);
+  assert.deepEqual(TOOL_DEFS.map((t) => t.name).sort(), ['add_event', 'add_trip', 'compare_options', 'create_inquiry', 'get_ledger', 'get_options', 'get_plan', 'mark_done', 'record_payment', 'suggest_providers', 'update_profile']);
 });
 
 test('对话循环：模型调用工具，拿到结果后给出带分类的回答', async () => {
@@ -259,6 +259,7 @@ test('敏感号码过滤：服务器自己产生的工具结果（路线、方�
     const outs = [execTool('update_profile', { status, entry: '2026-01-10', addr: '2026-01-12', exp: '2027-11-20', ins: false }, ctx), execTool('get_plan', {}, ctx), execTool('add_trip', { out: '2026-03-01', back: '2026-03-20' }, ctx), execTool('suggest_providers', { category: 'gyosei' }, ctx)];
     for (const type of ['job_change', 'move', 'divorce', 'birth']) outs.push(execTool('add_event', { type, date: '2026-11-20' }, ctx));
     for (const topic of ['route', 'degree', 'points', 'phone', 'drive', 'company', 'budget']) outs.push(execTool('get_options', { topic }, ctx));
+    for (const kind of require('../src/compare').KINDS) outs.push(execTool('compare_options', { kind }, ctx));
     const history = [{ role: 'user', content: '你好' }, { role: 'assistant', content: outs.map((o, i) => ({ type: 'tool_use', id: 't' + i, name: 'get_plan', input: { providerIds: ctx.store.listProviders('gyosei').map((p) => p.id) } })) },
       { role: 'user', content: outs.map((o, i) => ({ type: 'tool_result', tool_use_id: 't' + i, content: JSON.stringify(o) })) }];
     for (const t of historyTexts(history)) assert.equal(findSensitive(t), null, status + '：' + t.slice(0, 200));
@@ -542,4 +543,41 @@ test('PART 3：助手的知识里有新节点；资料整理中的 5-4 只给概
   assert.throws(() => execTool('mark_done', { id: '6-4' }, ctx), /遇到时看的参考/);
   assert.ok(!ctx.store.getUser(ctx.user.id).done['6-4']);
   assert.ok(TOOL_DEFS.find((t) => t.name === 'get_plan').description.includes('refs'));
+});
+
+test('多方案比较：compare_options 在两套工具里都有，kind 就是这一期的 compare.KINDS；只读，不在改数据和第三方的名单里', () => {
+  const compare = require('../src/compare');
+  const { TOOL_DEFS_FORMS, WRITE_TOOLS, THIRD_PARTY_TOOLS } = require('../src/assistant');
+  for (const list of [TOOL_DEFS, TOOL_DEFS_FORMS]) {
+    const d = list.find((t) => t.name === 'compare_options');
+    assert.ok(d, '工具列表里有 compare_options');
+    assert.deepEqual(d.input_schema.properties.kind.enum, compare.KINDS);
+    assert.doesNotMatch(d.description, /PART|推荐(?!，)|最适合/, '说明里不写以后的部分，也不说推荐');
+  }
+  assert.equal(WRITE_TOOLS.has('compare_options'), false); assert.equal(THIRD_PARTY_TOOLS.has('compare_options'), false);
+  const ctx = ctxOf();
+  execTool('update_profile', { status: 'work', lifeGoal: 'pr', arrive: '2018-04-01', work: '2018-04-01', priorities: ['cost', 'fast'] }, ctx);
+  assert.deepEqual(ctx.store.getUser(ctx.user.id).profile.priorities, ['cost', 'fast'], 'update_profile 能记看重什么');
+  const v = execTool('compare_options', { kind: 'pr-paths' }, ctx);
+  assert.equal(v.kind, 'pr-paths'); assert.deepEqual(v.priorities, ['cost', 'fast']);
+  assert.ok(v.dims[0].mine, '用户选的重点排在前面');
+  assert.throws(() => execTool('compare_options', { kind: 'nope' }, ctx), /kind 须为/);
+  assert.throws(() => execTool('update_profile', { priorities: ['cost', 'cost'] }, ctx), /priorities/);
+  // update_profile 的工具定义带 priorities，取值就是 validate 的名单
+  const up = TOOL_DEFS.find((t) => t.name === 'update_profile');
+  assert.deepEqual(up.input_schema.properties.priorities.items.enum, require('../src/validate').PRIORITY_KEYS);
+  // 概况里写看重什么（标签，不写键）
+  assert.match(createEngine({ profile: { priorities: ['cost', 'jp'] } }).profileText(), /看重=省钱、日语压力小/);
+  assert.match(createEngine({}).profileText(), /看重=未填/);
+});
+
+test('补充规则第 23 条（多方案比较）在两套提示词里都有；第 19、21 条的替换仍然成立', () => {
+  const { systemPrompt } = require('../src/assistant');
+  for (const on of [false, true]) {
+    const s = systemPrompt(createEngine({}), '2026-12-07', { forms: on });
+    assert.match(s, /23\. 用户问“怎么办”“选哪个”/);
+    assert.match(s, /比较几个打算时用 compare_options（kind 为 goals）/);
+    assert.match(s, /按返回的顺序介绍前两三套（顺序是按条件或用户选的重点排的，不是推荐）/, 'SYS 第10条（两套都有：SYS_FORMS 由 SYS 替换得来）');
+    assert.match(s, on ? /record_payment、save_form_values、save_form_drafts 不会直接生效/ : /record_payment 不会直接生效/);
+  }
 });
