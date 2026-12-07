@@ -362,7 +362,7 @@ test('提示词：第3轮修改（境内变更属 E、C 类写任务编号、待
   assert.match(e.SYS, /E 个别在留判断（[^）]*我现在的在留资格能不能在日本境内直接变更或转换[^）]*）/);
   assert.match(e.SYS, /也不用讲另一条流程的方式暗示结论/);
   assert.match(e.SYS, /按第8条用 suggest_providers（category 为 gyosei）列出行政书士、照原文说 disclosure。资料库有一般流程也仍是 E。/);
-  assert.match(e.SYS, /问的是用户本人的在留资格能不能变更、能不能批的，属于 E）/);
+  assert.match(e.SYS, /问的是用户本人的在留资格能不能变更、能不能批的，属于 E；用户报了自己的条件、只问现在多少分、还差几分、怎么加分的，属于 A/);
   // C1：C 类要说明条件在哪个任务
   assert.match(e.SYS, /并说明这些条件在哪个任务（写编号和名称/);
   // D5、N17：待核实按行

@@ -488,3 +488,12 @@ test('取得学历：在线学位那张卡也不写加分数字（能否算分�
     if (c) assert.doesNotMatch(c.name + c.price + c.sub + c.pts.join(''), /\d+ ?分/);
   }
 });
+
+test('积分卡片：不把“可作为永驻申请的在留期间要件之一”改写成“满几年可申请永驻”（第1条）', () => {
+  const e = eng({});
+  for (const p of [{ pEdu: '10', pAge: '32', pInc: '500', pExp: '5', pLang: 'both' }, { pEdu: '25', pAge: '29', pInc: '800', pExp: '10', pJp: 'n1', pJd: 'yes', pTop: 'yes' }]) {
+    const all = e.options('points', p).options.map((o) => o.name + o.price + o.sub + o.pts.join('')).join('\n');
+    assert.doesNotMatch(all, /可申请永驻/);
+  }
+  assert.match(e.options('points', { pEdu: '25', pAge: '29', pInc: '800', pExp: '10', pJp: 'n1', pJd: 'yes', pTop: 'yes' }).options[0].sub, /要件之一/);
+});
