@@ -1,0 +1,910 @@
+{
+ "version": "2026-12-07",
+ "note": "栏目名称和含义按公开资料的一般知识整理，未对照现行样式；verified 为 false 的表格页面显示“待核实”。行政书士确认后逐份改 verified、basis、checkedOn（实际有人打开来源核对的那一天）和 nextReviewOn。",
+ "forms": [
+  {
+   "id": "zairyu-renewal",
+   "ja": "在留期間更新許可申請書",
+   "zh": "在留期间更新许可申请书",
+   "office": "地方出入国在留管理局",
+   "nodeId": "4-1",
+   "verified": false,
+   "basis": "unchecked",
+   "unverifiedNote": "栏目按公开资料的一般知识整理，未对照现行样式，尚未经行政书士确认（待核实）。“所属機関等作成用”由公司填写，这里不收录。",
+   "src": [
+    [
+     "入管厅：在留期间更新许可申请",
+     "https://www.moj.go.jp/isa/applications/procedures/16-3.html"
+    ]
+   ],
+   "checkedOn": "2026-12-07",
+   "nextReviewOn": "2027-01-06",
+   "paperOnly": [
+    "申請人署名",
+    "申請書作成年月日",
+    "写真",
+    "取次者・代理人欄"
+   ],
+   "sections": [
+    {
+     "id": "A",
+     "ja": "申請人等作成用1",
+     "zh": "申请人填写部分1"
+    },
+    {
+     "id": "B",
+     "ja": "申請人等作成用2（技術・人文知識・国際業務等）",
+     "zh": "申请人填写部分2（技人国等就劳资格）"
+    },
+    {
+     "id": "C",
+     "ja": "添付する説明文書",
+     "zh": "附上的说明文书"
+    }
+   ],
+   "fields": [
+    {
+     "key": "nationality",
+     "section": "A",
+     "ja": "国籍・地域",
+     "zh": "国籍或地区",
+     "type": "self",
+     "input": "text",
+     "explain": "按护照上的国籍写。"
+    },
+    {
+     "key": "birth_date",
+     "section": "A",
+     "ja": "生年月日",
+     "zh": "出生日期",
+     "type": "self",
+     "input": "date",
+     "explain": "和护照上的一致。"
+    },
+    {
+     "key": "name",
+     "section": "A",
+     "ja": "氏名",
+     "zh": "姓名",
+     "type": "self",
+     "input": "text",
+     "explain": "按护照上的罗马字写。",
+     "unsure": true,
+     "notes": "是否另有汉字栏待核实"
+    },
+    {
+     "key": "sex",
+     "section": "A",
+     "ja": "性別",
+     "zh": "性别",
+     "type": "self",
+     "input": "select",
+     "options": [
+      "男",
+      "女"
+     ],
+     "explain": "按护照上的性别选。"
+    },
+    {
+     "key": "birthplace",
+     "section": "A",
+     "ja": "出生地",
+     "zh": "出生地",
+     "type": "self",
+     "input": "text",
+     "explain": "出生的省、市。"
+    },
+    {
+     "key": "marital",
+     "section": "A",
+     "ja": "配偶者の有無",
+     "zh": "有无配偶",
+     "type": "self",
+     "input": "select",
+     "options": [
+      "有",
+      "無"
+     ],
+     "explain": "写填表时的状态。“我的情况”里有结婚日期时也不自动填，请自己确认。"
+    },
+    {
+     "key": "occupation",
+     "section": "A",
+     "ja": "職業",
+     "zh": "职业",
+     "type": "self",
+     "input": "text",
+     "explain": "现在的职业。",
+     "unsure": true,
+     "notes": "写法由行政书士确认"
+    },
+    {
+     "key": "home_address",
+     "section": "A",
+     "ja": "本国における居住地",
+     "zh": "在中国的住址",
+     "type": "self",
+     "input": "text",
+     "explain": "在中国的住址。"
+    },
+    {
+     "key": "jp_address",
+     "section": "A",
+     "ja": "住居地",
+     "zh": "在日本的住址",
+     "type": "self",
+     "input": "text",
+     "explain": "和在留卡背面登记的住址一致。"
+    },
+    {
+     "key": "phone",
+     "section": "A",
+     "ja": "電話番号・携帯電話番号",
+     "zh": "电话",
+     "type": "self",
+     "input": "text",
+     "explain": "能联系到你的电话。"
+    },
+    {
+     "key": "passport_no",
+     "section": "A",
+     "ja": "旅券番号",
+     "zh": "护照号码",
+     "type": "sensitive",
+     "explain": "这一栏不在这里收集，由本人或行政书士在纸面上填写。"
+    },
+    {
+     "key": "passport_expiry",
+     "section": "A",
+     "ja": "旅券有効期限",
+     "zh": "护照有效期",
+     "type": "self",
+     "input": "date",
+     "explain": "护照上的有效期限。"
+    },
+    {
+     "key": "current_status",
+     "section": "A",
+     "ja": "現に有する在留資格",
+     "zh": "现在的在留资格",
+     "type": "profile",
+     "profileKey": "status",
+     "input": "text",
+     "explain": "来自“我的情况”，请确认是否和在留卡上写的一致。"
+    },
+    {
+     "key": "current_period",
+     "section": "A",
+     "ja": "在留期間",
+     "zh": "现在的在留期间",
+     "type": "self",
+     "input": "text",
+     "explain": "在留卡上写的期间（例如 3年）。"
+    },
+    {
+     "key": "current_expiry",
+     "section": "A",
+     "ja": "在留期間の満了日",
+     "zh": "在留期满日",
+     "type": "profile",
+     "profileKey": "exp",
+     "input": "date",
+     "explain": "来自“我的情况”，请和在留卡核对。"
+    },
+    {
+     "key": "card_no",
+     "section": "A",
+     "ja": "在留カード番号",
+     "zh": "在留卡号码",
+     "type": "sensitive",
+     "explain": "这一栏不在这里收集，由本人或行政书士在纸面上填写。"
+    },
+    {
+     "key": "desired_period",
+     "section": "A",
+     "ja": "希望する在留期間",
+     "zh": "希望的在留期间",
+     "type": "self",
+     "input": "text",
+     "explain": "写你自己的希望；实际给几年由入管决定。写法由行政书士确认。"
+    },
+    {
+     "key": "reason",
+     "section": "A",
+     "ja": "更新の理由",
+     "zh": "更新的理由",
+     "type": "judgment",
+     "input": "textarea",
+     "draftMax": 300,
+     "explain": "写为什么要继续在日本。这一栏需要专业判断：助手问清你的事实后写几个写法，交行政书士选择、修改和确认。",
+     "ask": [
+      "现在在做什么工作（或学业），从什么时候开始？",
+      "接下来还打算在日本做什么、大概待多久？",
+      "现在的单位（或学校）会继续雇用（在籍）吗？",
+      "在日本有没有一起生活的家人？",
+      "和上次申请相比，工作内容、单位、住址有没有变化？"
+     ]
+    },
+    {
+     "key": "criminal",
+     "section": "A",
+     "ja": "犯罪を理由とする処分を受けたことの有無",
+     "zh": "有无因犯罪受过处分",
+     "type": "sensitive",
+     "explain": "属于需要特别注意的个人信息，这里不收集，由本人和行政书士确认后在纸面上填写。",
+     "unsure": true,
+     "notes": "是否包括交通违法和国外的处分，由行政书士说明"
+    },
+    {
+     "key": "relatives",
+     "section": "A",
+     "ja": "在日親族及び同居者",
+     "zh": "在日本的亲属和同住的人",
+     "type": "self",
+     "input": "textarea",
+     "explain": "续柄、姓名、出生日期、国籍、是否同住、工作或学校；没有就写“无”。这是你家人的个人信息，请在取得他们同意的范围内填写。"
+    },
+    {
+     "key": "relatives_card",
+     "section": "A",
+     "ja": "在日親族等の在留カード番号",
+     "zh": "亲属的在留卡号码",
+     "type": "sensitive",
+     "explain": "这一栏不在这里收集，由本人或行政书士在纸面上填写。"
+    },
+    {
+     "key": "employer_name",
+     "section": "B",
+     "ja": "勤務先名称",
+     "zh": "工作单位名称",
+     "type": "self",
+     "input": "text",
+     "explain": "工作单位的正式名称。",
+     "unsure": true,
+     "appliesTo": [
+      "work"
+     ]
+    },
+    {
+     "key": "employer_branch",
+     "section": "B",
+     "ja": "支店・事業所名",
+     "zh": "分支机构名称",
+     "type": "self",
+     "input": "text",
+     "explain": "在分店或分支机构工作时写。",
+     "unsure": true,
+     "appliesTo": [
+      "work"
+     ]
+    },
+    {
+     "key": "employer_address",
+     "section": "B",
+     "ja": "勤務先所在地",
+     "zh": "工作单位地址",
+     "type": "self",
+     "input": "text",
+     "explain": "你实际上班的地址。",
+     "unsure": true,
+     "appliesTo": [
+      "work"
+     ]
+    },
+    {
+     "key": "employer_phone",
+     "section": "B",
+     "ja": "勤務先電話番号",
+     "zh": "工作单位电话",
+     "type": "self",
+     "input": "text",
+     "explain": "工作单位的电话。",
+     "unsure": true,
+     "appliesTo": [
+      "work"
+     ]
+    },
+    {
+     "key": "education",
+     "section": "B",
+     "ja": "最終学歴",
+     "zh": "最终学历",
+     "type": "self",
+     "input": "select",
+     "options": [
+      "大学院（博士）",
+      "大学院（修士）",
+      "大学",
+      "短期大学",
+      "専門学校",
+      "その他"
+     ],
+     "explain": "最后毕业的学校的种类。",
+     "unsure": true,
+     "appliesTo": [
+      "work"
+     ]
+    },
+    {
+     "key": "major",
+     "section": "B",
+     "ja": "専攻・専門分野",
+     "zh": "专业",
+     "type": "self",
+     "input": "text",
+     "explain": "毕业证上的专业。",
+     "unsure": true,
+     "appliesTo": [
+      "work"
+     ]
+    },
+    {
+     "key": "it_cert",
+     "section": "B",
+     "ja": "情報処理技術者資格又は試験合格の有無",
+     "zh": "有无信息处理类资格",
+     "type": "self",
+     "input": "text",
+     "explain": "有的写名称，没有写“無”。",
+     "unsure": true,
+     "appliesTo": [
+      "work"
+     ]
+    },
+    {
+     "key": "work_history",
+     "section": "B",
+     "ja": "職歴",
+     "zh": "工作经历",
+     "type": "self",
+     "input": "textarea",
+     "explain": "按时间写：年月、单位、职务。",
+     "unsure": true,
+     "appliesTo": [
+      "work"
+     ]
+    },
+    {
+     "key": "activity",
+     "section": "B",
+     "ja": "活動内容（職務内容）",
+     "zh": "在日本做的工作内容",
+     "type": "judgment",
+     "input": "textarea",
+     "draftMax": 600,
+     "explain": "只写你实际做的事。这一栏需要专业判断：助手问清事实后写几个写法，交行政书士。",
+     "ask": [
+      "你的职位名称是什么？",
+      "每天主要做哪几项工作？大概各占多少时间？",
+      "工作里用到你所学专业或以前经历的哪些知识？",
+      "有没有带人、对接客户、翻译之类的具体职责？"
+     ],
+     "unsure": true,
+     "notes": "这一栏在申请人部分还是所属机关部分待核实",
+     "appliesTo": [
+      "work"
+     ]
+    },
+    {
+     "key": "renewal_letter",
+     "section": "C",
+     "ja": "理由書（必要な場合の添付）",
+     "zh": "理由书（需要时附上）",
+     "type": "judgment",
+     "input": "textarea",
+     "draftMax": 1200,
+     "explain": "只在行政书士认为需要时附上。助手按你说的事实写几个写法，交行政书士。",
+     "ask": [
+      "行政书士说为什么需要理由书？",
+      "和这个原因有关的经过（时间、发生了什么）？",
+      "现在的情况和今后的打算？",
+      "你能提交哪些材料来说明这些事实？"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "juminhyo-tennyu",
+   "ja": "住民異動届（転入）",
+   "zh": "住民异动届（转入）",
+   "office": "大阪市各区役所",
+   "nodeId": "1-1",
+   "verified": false,
+   "basis": "unchecked",
+   "unverifiedNote": "栏目按公开资料的一般知识整理，未对照现行样式，尚未经行政书士确认（待核实）。各市区町村的样式不一样，以区役所窗口的样式为准。",
+   "src": [
+    [
+     "总务省：外国人住民的转入和转出手续",
+     "https://www.soumu.go.jp/main_sosiki/jichi_gyousei/c-gyousei/zairyu/move-in_move-out.html"
+    ],
+    [
+     "入管厅：新规上陆后的住居地届出",
+     "https://www.moj.go.jp/isa/applications/procedures/nyuukokukanri10_00021.html"
+    ]
+   ],
+   "checkedOn": "2026-12-07",
+   "nextReviewOn": "2027-01-06",
+   "paperOnly": [
+    "届出日",
+    "届出人署名",
+    "本人確認書類欄"
+   ],
+   "sections": [
+    {
+     "id": "A",
+     "ja": "届出の内容",
+     "zh": "届出的内容"
+    },
+    {
+     "id": "B",
+     "ja": "異動する人",
+     "zh": "搬家的人"
+    }
+   ],
+   "fields": [
+    {
+     "key": "notifier",
+     "section": "A",
+     "ja": "届出人",
+     "zh": "谁来办",
+     "type": "self",
+     "input": "select",
+     "options": [
+      "本人",
+      "世帯主",
+      "代理人"
+     ],
+     "explain": "谁去窗口办。"
+    },
+    {
+     "key": "move_date",
+     "section": "A",
+     "ja": "異動日（住み始めた日）",
+     "zh": "开始住的日期",
+     "type": "profile",
+     "profileKey": "addr",
+     "input": "date",
+     "explain": "来自“我的情况”里定下住所的日期，请确认。期限是这一天起 14 天内（1-1）。"
+    },
+    {
+     "key": "new_address",
+     "section": "A",
+     "ja": "新住所（方書を含む）",
+     "zh": "新住址（含楼名和房间号）",
+     "type": "self",
+     "input": "text",
+     "explain": "楼名和房间号也要写。"
+    },
+    {
+     "key": "new_householder",
+     "section": "A",
+     "ja": "新しい世帯主",
+     "zh": "新的户主",
+     "type": "self",
+     "input": "text",
+     "explain": "一个人住就写本人。"
+    },
+    {
+     "key": "prev_address",
+     "section": "A",
+     "ja": "前住所",
+     "zh": "之前的住址",
+     "type": "self",
+     "input": "text",
+     "explain": "之前住的地方。",
+     "unsure": true,
+     "notes": "从国外直接来的怎么写，以窗口说明为准"
+    },
+    {
+     "key": "name",
+     "section": "B",
+     "ja": "氏名",
+     "zh": "姓名",
+     "type": "self",
+     "input": "text",
+     "explain": "和在留卡一致。"
+    },
+    {
+     "key": "furigana",
+     "section": "B",
+     "ja": "フリガナ",
+     "zh": "片假名读音",
+     "type": "self",
+     "input": "text",
+     "explain": "姓名的片假名读音。",
+     "unsure": true
+    },
+    {
+     "key": "birth_date",
+     "section": "B",
+     "ja": "生年月日",
+     "zh": "出生日期",
+     "type": "self",
+     "input": "date",
+     "explain": "和在留卡一致。"
+    },
+    {
+     "key": "sex",
+     "section": "B",
+     "ja": "性別",
+     "zh": "性别",
+     "type": "self",
+     "input": "select",
+     "options": [
+      "男",
+      "女"
+     ],
+     "explain": "和在留卡一致。"
+    },
+    {
+     "key": "relation",
+     "section": "B",
+     "ja": "世帯主との続柄",
+     "zh": "和户主的关系",
+     "type": "self",
+     "input": "text",
+     "explain": "本人是户主就写“世帯主”。作为非户主加入家庭时，要另交关系证明原件和日文译文（1-1，待核实）。"
+    },
+    {
+     "key": "nationality",
+     "section": "B",
+     "ja": "国籍・地域",
+     "zh": "国籍或地区",
+     "type": "self",
+     "input": "text",
+     "explain": "和在留卡一致。"
+    },
+    {
+     "key": "card_no",
+     "section": "B",
+     "ja": "在留カード番号",
+     "zh": "在留卡号码",
+     "type": "sensitive",
+     "explain": "这一栏不在这里收集，由本人或行政书士在纸面上填写。"
+    },
+    {
+     "key": "status",
+     "section": "B",
+     "ja": "在留資格",
+     "zh": "在留资格",
+     "type": "profile",
+     "profileKey": "status",
+     "input": "text",
+     "explain": "来自“我的情况”，请和在留卡核对。"
+    },
+    {
+     "key": "period",
+     "section": "B",
+     "ja": "在留期間",
+     "zh": "在留期间",
+     "type": "self",
+     "input": "text",
+     "explain": "在留卡上写的期间。"
+    },
+    {
+     "key": "expiry",
+     "section": "B",
+     "ja": "在留期間の満了日",
+     "zh": "在留期满日",
+     "type": "profile",
+     "profileKey": "exp",
+     "input": "date",
+     "explain": "来自“我的情况”，请和在留卡核对。"
+    },
+    {
+     "key": "category",
+     "section": "B",
+     "ja": "30条の45規定区分",
+     "zh": "外国人住民的区分",
+     "type": "self",
+     "input": "text",
+     "explain": "持在留卡的人一般是“中長期在留者”，窗口会按在留卡确认。",
+     "unsure": true
+    },
+    {
+     "key": "mynumber",
+     "section": "B",
+     "ja": "個人番号",
+     "zh": "个人编号",
+     "type": "sensitive",
+     "explain": "这一栏不在这里收集，由本人或行政书士在纸面上填写。第一次转入时还没有个人编号。"
+    }
+   ]
+  },
+  {
+   "id": "hoiku-moushikomi",
+   "ja": "保育施設等利用申込書",
+   "zh": "保育设施利用申请书",
+   "office": "大阪市各区役所",
+   "nodeId": "4-10",
+   "verified": false,
+   "basis": "unchecked",
+   "unverifiedNote": "栏目按公开资料的一般知识整理，未对照现行样式，尚未经行政书士确认（待核实）。以大阪市的利用指南和区役所窗口的样式为准。就労証明書是另一份文件，由公司填写。",
+   "src": [
+    [
+     "大阪市：2027年度保育设施利用指南",
+     "https://www.city.osaka.lg.jp/kodomo/page/0000682656.html"
+    ]
+   ],
+   "checkedOn": "2026-12-07",
+   "nextReviewOn": "2027-01-06",
+   "paperOnly": [
+    "署名",
+    "申込日",
+    "同意欄"
+   ],
+   "sections": [
+    {
+     "id": "A",
+     "ja": "保護者",
+     "zh": "家长"
+    },
+    {
+     "id": "B",
+     "ja": "児童",
+     "zh": "孩子"
+    },
+    {
+     "id": "C",
+     "ja": "保育の必要性・世帯",
+     "zh": "需要保育的理由和家庭"
+    }
+   ],
+   "fields": [
+    {
+     "key": "applicant_name",
+     "section": "A",
+     "ja": "保護者氏名",
+     "zh": "家长姓名",
+     "type": "self",
+     "input": "text",
+     "explain": "提出申请的家长的姓名。"
+    },
+    {
+     "key": "applicant_address",
+     "section": "A",
+     "ja": "住所",
+     "zh": "住址",
+     "type": "self",
+     "input": "text",
+     "explain": "住民票上的住址。"
+    },
+    {
+     "key": "applicant_phone",
+     "section": "A",
+     "ja": "連絡先電話番号",
+     "zh": "联系电话",
+     "type": "self",
+     "input": "text",
+     "explain": "白天能联系到的电话。"
+    },
+    {
+     "key": "child_name",
+     "section": "B",
+     "ja": "児童氏名・フリガナ",
+     "zh": "孩子姓名和读音",
+     "type": "self",
+     "input": "text",
+     "explain": "孩子的姓名和片假名读音。"
+    },
+    {
+     "key": "child_birth",
+     "section": "B",
+     "ja": "児童生年月日",
+     "zh": "孩子出生日期",
+     "type": "self",
+     "input": "date",
+     "explain": "孩子的出生日期。"
+    },
+    {
+     "key": "child_sex",
+     "section": "B",
+     "ja": "児童性別",
+     "zh": "孩子性别",
+     "type": "self",
+     "input": "select",
+     "options": [
+      "男",
+      "女"
+     ],
+     "explain": "孩子的性别。"
+    },
+    {
+     "key": "desired_start",
+     "section": "B",
+     "ja": "入所希望年月日",
+     "zh": "希望入所日期",
+     "type": "self",
+     "input": "date",
+     "explain": "4 月入所和年度中途入所的日程见 4-10。"
+    },
+    {
+     "key": "desired_facilities",
+     "section": "B",
+     "ja": "希望施設",
+     "zh": "希望的设施（按顺序）",
+     "type": "self",
+     "input": "textarea",
+     "explain": "按希望的顺序写设施名称。",
+     "unsure": true,
+     "notes": "可以写几个，以大阪市指南为准"
+    },
+    {
+     "key": "need_reason",
+     "section": "C",
+     "ja": "保育を必要とする事由（父・母）",
+     "zh": "需要保育的理由",
+     "type": "self",
+     "input": "select",
+     "options": [
+      "就労",
+      "妊娠・出産",
+      "介護",
+      "求職活動",
+      "就学",
+      "その他（窗口或行政书士确认）"
+     ],
+     "explain": "疾病、障碍这类理由不在这里选（属于需要特别注意的个人信息），请选“その他”，直接和窗口或行政书士说明。"
+    },
+    {
+     "key": "work_info",
+     "section": "C",
+     "ja": "勤務先・勤務時間",
+     "zh": "工作单位和工作时间",
+     "type": "self",
+     "input": "textarea",
+     "explain": "单位名称、每周几天、几点到几点。就労証明書由公司另写。"
+    },
+    {
+     "key": "household",
+     "section": "C",
+     "ja": "世帯の状況",
+     "zh": "同住的家人",
+     "type": "self",
+     "input": "textarea",
+     "explain": "同住家人的姓名、关系、出生日期、工作。这是你家人的个人信息，请在取得他们同意的范围内填写。"
+    },
+    {
+     "key": "siblings",
+     "section": "C",
+     "ja": "兄弟姉妹の在園状況",
+     "zh": "兄弟姐妹的入园情况",
+     "type": "self",
+     "input": "text",
+     "explain": "兄弟姐妹在哪个设施，没有写“无”。"
+    },
+    {
+     "key": "health",
+     "section": "C",
+     "ja": "児童の健康状態・障がい等",
+     "zh": "孩子的健康和障碍情况",
+     "type": "sensitive",
+     "explain": "属于需要特别注意的个人信息，这里不收集，由本人在纸面上填写。"
+    },
+    {
+     "key": "mynumber",
+     "section": "C",
+     "ja": "個人番号（保護者・児童）",
+     "zh": "个人编号",
+     "type": "sensitive",
+     "explain": "这一栏不在这里收集，由本人或行政书士在纸面上填写。"
+    },
+    {
+     "key": "special_note",
+     "section": "C",
+     "ja": "特記事項（家庭状況の補足）",
+     "zh": "补充说明家庭情况",
+     "type": "judgment",
+     "input": "textarea",
+     "draftMax": 600,
+     "explain": "只写事实，不夸大困难。助手问清事实后写几个写法，交行政书士。",
+     "ask": [
+      "家里有几个人、平时谁照看孩子？",
+      "父母的上下班时间（有没有夜班、周末班）？",
+      "附近有没有能帮忙照看孩子的亲属？",
+      "还有什么希望保育所知道的家庭情况（不写健康、障碍方面的内容）？"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "riyusho-pr",
+   "ja": "永住許可申請の理由書",
+   "zh": "永住许可申请的理由书",
+   "office": "地方出入国在留管理局",
+   "nodeId": "5-2",
+   "verified": false,
+   "basis": "unchecked",
+   "unverifiedNote": "栏目按公开资料的一般知识整理，未对照现行样式，尚未经行政书士确认（待核实）。理由书没有固定的样式，要写哪些内容以入管厅的说明和行政书士的意见为准。",
+   "src": [
+    [
+     "入管厅：永住许可申请（就労资格）",
+     "https://www.moj.go.jp/isa/applications/procedures/zairyu_eijyu03.html"
+    ]
+   ],
+   "checkedOn": "2026-12-07",
+   "nextReviewOn": "2027-01-06",
+   "paperOnly": [
+    "署名",
+    "作成年月日"
+   ],
+   "sections": [
+    {
+     "id": "A",
+     "ja": "基本事項",
+     "zh": "基本情况"
+    },
+    {
+     "id": "B",
+     "ja": "理由書本文",
+     "zh": "理由书正文"
+    }
+   ],
+   "fields": [
+    {
+     "key": "name",
+     "section": "A",
+     "ja": "氏名",
+     "zh": "姓名",
+     "type": "self",
+     "input": "text",
+     "explain": "和在留卡一致。"
+    },
+    {
+     "key": "arrived",
+     "section": "A",
+     "ja": "来日年月",
+     "zh": "来日本的年月",
+     "type": "self",
+     "input": "text",
+     "explain": "第一次以中长期在留来日本的年月。"
+    },
+    {
+     "key": "current_status",
+     "section": "A",
+     "ja": "現在の在留資格",
+     "zh": "现在的在留资格",
+     "type": "profile",
+     "profileKey": "status",
+     "input": "text",
+     "explain": "来自“我的情况”，请和在留卡核对。"
+    },
+    {
+     "key": "occupation",
+     "section": "A",
+     "ja": "職業・勤務先",
+     "zh": "职业和工作单位",
+     "type": "self",
+     "input": "text",
+     "explain": "现在的职业和单位名称。"
+    },
+    {
+     "key": "family",
+     "section": "A",
+     "ja": "家族構成",
+     "zh": "家庭成员",
+     "type": "self",
+     "input": "textarea",
+     "explain": "配偶、孩子等，是否同住。这是你家人的个人信息，请在取得他们同意的范围内填写。"
+    },
+    {
+     "key": "letter",
+     "section": "B",
+     "ja": "理由書",
+     "zh": "理由书",
+     "type": "judgment",
+     "input": "textarea",
+     "draftMax": 800,
+     "explain": "说明为什么希望永住。这一栏需要专业判断：助手问清事实后写几个写法，交行政书士选择、修改和确认。",
+     "ask": [
+      "什么时候来日本？期间在留资格怎么变化？",
+      "现在的工作和单位，做了多久？",
+      "家庭情况（配偶、孩子、是否同住）？",
+      "为什么希望在日本长期生活？",
+      "在日本的生活基础（住房、社区活动、税和年金按期缴纳等你自己能说明的事实）？"
+     ]
+    }
+   ]
+  }
+ ]
+}

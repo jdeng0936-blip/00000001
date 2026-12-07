@@ -83,12 +83,27 @@ function createStore(file, opts) {
     CREATE TABLE IF NOT EXISTS invoice_reminders (invoice_id TEXT NOT NULL, stage TEXT NOT NULL, outbox_id TEXT, created_at TEXT NOT NULL, PRIMARY KEY (invoice_id, stage));
     -- provider_notices：新咨询通知。pending_since：还没通知的第一条新咨询的时间；win_start、win_end：排进发件箱的那一封统计的时间段。
     CREATE TABLE IF NOT EXISTS provider_notices (provider_id TEXT PRIMARY KEY, pending_since TEXT, last_sent_at TEXT, outbox_id TEXT, win_start TEXT, win_end TEXT);
+    -- 下面三张表是“文书准备”用的（src/forms.js）。删除账号时一并删除（deleteUser）；内容不进留痕。
+    -- form_drafts：用户自己的基础资料（vals：{ key: { v, src, status, reason?, at } }）和助手写的判断栏备选稿（judgment）。version 每保存一次加一。
+    CREATE TABLE IF NOT EXISTS form_drafts (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, form_id TEXT NOT NULL, form_checked_on TEXT NOT NULL, vals TEXT NOT NULL, judgment TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 0);
+    CREATE INDEX IF NOT EXISTS form_drafts_user ON form_drafts (user_id);
+    -- form_reviews：行政书士对快照（inquiries.form_snapshot）的核对。confirmed_by 是确认那一刻服务商名称、登录番号、所属会的副本；attested_at 是确认时的声明（已和本人联系、亲自核对）。
+    CREATE TABLE IF NOT EXISTS form_reviews (inquiry_id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, fields TEXT NOT NULL, judgment TEXT NOT NULL, note TEXT, confirmed_at TEXT, confirmed_by TEXT, attested_at TEXT, updated_at TEXT NOT NULL);
+    -- form_pending：对话里出现过服务商的文字之后，助手写的稿不经过网页往返（不把全文发到浏览器），先存在这里，用户点确认时按编号取出（24 小时过期）。
+    CREATE TABLE IF NOT EXISTS form_pending (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, draft_id TEXT, field TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL);
   `;
   db.exec(schemaSql);
   const SCHEMA_NAMES = [...schemaSql.matchAll(/CREATE (?:UNIQUE )?(?:TABLE|INDEX) IF NOT EXISTS (\w+)/g)].map((m) => m[1]);
   // 多台设备同时修改：users.version 每保存一次加一，网页端带着它保存，过时了服务器返回 409 和最新的内容。
   // 旧的库文件没有这一列，打开时补上（旧账号从 0 起）。
   if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'version')) db.exec('ALTER TABLE users ADD COLUMN version INTEGER NOT NULL DEFAULT 0');
+  // 文书准备：咨询带上草稿编号和发出那一刻的快照。旧库没有这两列，打开时补上（旧咨询为空）。
+  const cols = (t) => db.prepare('PRAGMA table_info(' + t + ')').all().map((c) => c.name);
+  const icols = cols('inquiries');
+  if (!icols.includes('form_draft_id')) db.exec('ALTER TABLE inquiries ADD COLUMN form_draft_id TEXT');
+  if (!icols.includes('form_snapshot')) db.exec('ALTER TABLE inquiries ADD COLUMN form_snapshot TEXT');
+  if (!cols('form_reviews').includes('attested_at')) db.exec('ALTER TABLE form_reviews ADD COLUMN attested_at TEXT');
+  const migrated = () => cols('users').includes('version') && ['form_draft_id', 'form_snapshot'].every((c) => cols('inquiries').includes(c)) && cols('form_reviews').includes('attested_at');
   const now = () => new Date(clock()).toISOString();
   const isoOf = (ms) => new Date(ms).toISOString();
   const hash = (t) => crypto.createHash('sha256').update(t).digest('hex');
@@ -117,6 +132,16 @@ function createStore(file, opts) {
   };
   const dropRate = (v) => db.prepare("DELETE FROM rate_events WHERE bucket LIKE '%:' || ? || '%'").run(hash(v));
   const repliesOf = (id) => db.prepare('SELECT text, created_at AS createdAt FROM replies WHERE inquiry_id=? ORDER BY created_at').all(id);
+  // 文书准备
+  const drow = (d) => d && { id: d.id, userId: d.user_id, formId: d.form_id, formCheckedOn: d.form_checked_on, vals: JSON.parse(d.vals), judgment: JSON.parse(d.judgment), createdAt: d.created_at, updatedAt: d.updated_at, version: d.version };
+  const rrow = (r) => ({ fields: JSON.parse(r.fields), judgment: JSON.parse(r.judgment), note: r.note || '', confirmedAt: r.confirmed_at || null, confirmedBy: r.confirmed_by ? JSON.parse(r.confirmed_by) : null, attestedAt: r.attested_at || null });
+  // 咨询列表里的 form（表格名）和 review（确认时间和名称）；快照本身不放进列表
+  const inqUser = (id) => { const r = db.prepare('SELECT user_id FROM inquiries WHERE id=?').get(id); return r ? r.user_id : null; };
+  const formTag = (q) => {
+    const snap = q.snap ? JSON.parse(q.snap) : null; delete q.snap;
+    const r = snap ? db.prepare('SELECT confirmed_at, confirmed_by FROM form_reviews WHERE inquiry_id=?').get(q.id) : null;
+    return Object.assign(q, { form: snap ? { formId: snap.formId, ja: snap.ja, zh: snap.zh } : null, review: r && r.confirmed_at ? { confirmedAt: r.confirmed_at, by: { name: JSON.parse(r.confirmed_by).name } } : null });
+  };
 
   return {
     EMPTY_PROFILE,
@@ -175,9 +200,13 @@ function createStore(file, opts) {
       try {
         for (const q of db.prepare('SELECT id FROM inquiries WHERE user_id=?').all(id)) {
           db.prepare('DELETE FROM replies WHERE inquiry_id=?').run(q.id);
-          // 服务商回复时留下的痕迹不带用户 id，但带咨询 id，一并清掉
-          db.prepare("UPDATE audit SET detail=NULL WHERE action='inquiry.reply' AND detail=?").run(JSON.stringify({ id: q.id }));
+          db.prepare('DELETE FROM form_reviews WHERE inquiry_id=?').run(q.id);
+          // 服务商回复、核对文书准备时留下的痕迹不带用户 id，但带咨询 id，一并清掉
+          db.prepare("UPDATE audit SET detail=NULL WHERE action IN ('inquiry.reply','form.review.save','form.review.confirm','form.review.unconfirm') AND detail=?").run(JSON.stringify({ id: q.id }));
         }
+        // 文书准备的草稿和等确认的稿；发出去的快照在 inquiries 那一行里，下面随咨询一起删
+        db.prepare('DELETE FROM form_drafts WHERE user_id=?').run(id);
+        db.prepare('DELETE FROM form_pending WHERE user_id=?').run(id);
         db.prepare('DELETE FROM inquiries WHERE user_id=?').run(id);
         db.prepare('DELETE FROM events WHERE user_id=?').run(id);
         db.prepare('DELETE FROM chat_history WHERE user_id=?').run(id);
@@ -515,6 +544,8 @@ function createStore(file, opts) {
       this.dropStaleCodes();
       db.prepare("UPDATE outbox SET body='' WHERE kind='code' AND status<>'queued' AND body<>'' AND created_at<?").run(isoOf(t - 60 * 60 * 1000));
       db.prepare("UPDATE outbox SET body='', to_addr='', headers=NULL WHERE status<>'queued' AND to_addr<>'' AND created_at<?").run(isoOf(t - 30 * DAY));
+      // 助手写的、等用户确认的稿 24 小时后删掉
+      db.prepare('DELETE FROM form_pending WHERE created_at<?').run(isoOf(t - DAY));
       // 被拒绝、撤回的入驻申请 90 天后整行删掉（邮箱、地址、理由都不留）
       db.prepare("DELETE FROM provider_applications WHERE status IN ('rejected','withdrawn') AND updated_at<?").run(isoOf(t - 90 * DAY));
     },
@@ -828,26 +859,110 @@ function createStore(file, opts) {
     addInquiry(userId, q) {
       const id = crypto.randomUUID(), t = now(); // 咨询的时间和“要通知”的起点用同一个时刻，通知统计的时间段才一定包含这一条
       this.tx(() => {
-        db.prepare('INSERT INTO inquiries VALUES (?,?,?,?,?,?,?,?,?)').run(id, userId, q.providerId, q.nodeId || null, q.category, q.summary, t, 'sent', t);
+        db.prepare('INSERT INTO inquiries (id,user_id,provider_id,node_id,category,summary,consent_at,status,created_at,form_draft_id,form_snapshot) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(id, userId, q.providerId, q.nodeId || null, q.category, q.summary, t, 'sent', t, q.formDraftId || null, q.formSnapshot ? JSON.stringify(q.formSnapshot) : null);
         if (db.prepare('SELECT 1 FROM provider_contacts WHERE provider_id=? AND notify_on=1 AND bounced_at IS NULL').get(q.providerId)) {
           db.prepare('INSERT INTO provider_notices (provider_id,pending_since) VALUES (?,?) ON CONFLICT(provider_id) DO UPDATE SET pending_since=COALESCE(pending_since, excluded.pending_since)').run(q.providerId, t);
         }
-        log(userId, 'inquiry.create', { id, category: q.category, providerId: q.providerId });
+        log(userId, 'inquiry.create', Object.assign({ id, category: q.category, providerId: q.providerId }, q.formSnapshot ? { form: true } : {})); // 不写表格名（“保育”这类名字本身就透露有孩子）
       });
       return id;
     },
     // 这个账号已经把同样的摘要发给过这家服务商、对方还没关掉（重复发的不再收）
     hasOpenInquiry(userId, providerId, summary) { return !!db.prepare("SELECT 1 FROM inquiries WHERE user_id=? AND provider_id=? AND summary=? AND status<>'closed'").get(userId, providerId, summary); },
+    // form：带着文书准备的那条写表格名；review：行政书士确认过的写确认时间和名称
     listInquiries(userId) {
-      return db.prepare('SELECT i.id, i.node_id AS nodeId, i.category, i.summary, i.status, i.created_at AS createdAt, p.name AS providerName FROM inquiries i JOIN providers p ON p.id=i.provider_id WHERE i.user_id=? ORDER BY i.created_at').all(userId)
-        .map((q) => Object.assign(q, { replies: repliesOf(q.id) }));
+      return db.prepare('SELECT i.id, i.node_id AS nodeId, i.category, i.summary, i.status, i.created_at AS createdAt, i.form_draft_id AS formDraftId, i.form_snapshot AS snap, p.name AS providerName FROM inquiries i JOIN providers p ON p.id=i.provider_id WHERE i.user_id=? ORDER BY i.created_at').all(userId)
+        .map((q) => formTag(Object.assign(q, { replies: repliesOf(q.id) })));
     },
     // 服务商看到的咨询不带用户的 id，只有咨询本身。
     listInquiriesFor(providerId) {
-      return db.prepare('SELECT id, node_id AS nodeId, category, summary, status, created_at AS createdAt FROM inquiries WHERE provider_id=? ORDER BY created_at DESC').all(providerId)
-        .map((q) => Object.assign(q, { replies: repliesOf(q.id) }));
+      return db.prepare('SELECT id, node_id AS nodeId, category, summary, status, created_at AS createdAt, form_snapshot AS snap FROM inquiries WHERE provider_id=? ORDER BY created_at DESC').all(providerId)
+        .map((q) => formTag(Object.assign(q, { replies: repliesOf(q.id) })));
     },
     inquiryOf(providerId, id) { return db.prepare('SELECT id, status FROM inquiries WHERE provider_id=? AND id=?').get(providerId, id); },
+    // ---- 文书准备 ----
+    createFormDraft(userId, formId, checkedOn, vals) {
+      const id = crypto.randomUUID(), t = now();
+      db.prepare('INSERT INTO form_drafts (id,user_id,form_id,form_checked_on,vals,judgment,created_at,updated_at,version) VALUES (?,?,?,?,?,?,?,?,0)').run(id, userId, formId, checkedOn, JSON.stringify(vals || {}), '{}', t, t);
+      log(userId, 'form.draft.create', {}); // 不写表格名
+      return this.getFormDraft(userId, id);
+    },
+    countFormDrafts(userId) { return db.prepare('SELECT COUNT(*) AS n FROM form_drafts WHERE user_id=?').get(userId).n; },
+    // 不是这个用户的返回 null
+    getFormDraft(userId, id) { return drow(db.prepare('SELECT * FROM form_drafts WHERE id=? AND user_id=?').get(String(id), userId)); },
+    latestFormDraft(userId, formId) { return drow(db.prepare('SELECT * FROM form_drafts WHERE user_id=? AND form_id=? ORDER BY updated_at DESC, rowid DESC LIMIT 1').get(userId, formId)); },
+    // 列表只给编号、表格、修改时间、版本和填了几栏（filled：有值或写明空着的栏数；judgment：有写法的判断栏数）
+    listFormDrafts(userId) {
+      return db.prepare('SELECT * FROM form_drafts WHERE user_id=? ORDER BY updated_at DESC, rowid DESC').all(userId).map(drow)
+        .map((d) => ({ id: d.id, formId: d.formId, updatedAt: d.updatedAt, version: d.version, filled: Object.keys(d.vals).filter((k) => !k.startsWith('_')).length, judgment: Object.keys(d.judgment).length }));
+    },
+    // 这个账号全部草稿的判断栏，加上还没确认的稿（聊天的泄露兜底用）
+    judgmentsOf(userId) {
+      const out = [];
+      for (const r of db.prepare('SELECT judgment FROM form_drafts WHERE user_id=?').all(userId)) out.push(...Object.values(JSON.parse(r.judgment)));
+      for (const r of db.prepare('SELECT payload FROM form_pending WHERE user_id=?').all(userId)) { const p = JSON.parse(r.payload); if (p.entry) out.push(p.entry); }
+      return out;
+    },
+    // 同一条语句比对 version 并加一，对不上返回 null。patch：{ vals?, judgment? }（整份替换）；action、detail 写进留痕（不写内容）
+    updateFormDraft(userId, id, patch, expected, action, detail) {
+      const d = this.getFormDraft(userId, id);
+      if (!d || (expected != null && d.version !== expected)) return null;
+      const r = db.prepare('UPDATE form_drafts SET vals=?, judgment=?, updated_at=?, version=version+1 WHERE id=? AND user_id=? AND version=?')
+        .run(JSON.stringify(patch.vals || d.vals), JSON.stringify(patch.judgment || d.judgment), now(), d.id, userId, d.version);
+      if (r.changes !== 1) return null;
+      if (action) log(userId, action, detail || null);
+      return this.getFormDraft(userId, id);
+    },
+    deleteFormDraft(userId, id) {
+      const ok = db.prepare('DELETE FROM form_drafts WHERE id=? AND user_id=?').run(String(id), userId).changes > 0;
+      if (ok) { db.prepare('DELETE FROM form_pending WHERE draft_id=? AND user_id=?').run(String(id), userId); log(userId, 'form.draft.delete'); }
+      return ok;
+    },
+    // 等用户确认的稿（见建表处的说明）
+    addFormPending(userId, draftId, field, payload) {
+      const id = crypto.randomUUID();
+      db.prepare('INSERT INTO form_pending (id,user_id,draft_id,field,payload,created_at) VALUES (?,?,?,?,?,?)').run(id, userId, draftId || null, field, JSON.stringify(payload), now());
+      return id;
+    },
+    takeFormPending(userId, id) {
+      const r = db.prepare('SELECT * FROM form_pending WHERE id=? AND user_id=? AND created_at>=?').get(String(id), userId, isoOf(clock() - DAY));
+      if (!r) return null;
+      db.prepare('DELETE FROM form_pending WHERE id=?').run(r.id);
+      return JSON.parse(r.payload);
+    },
+    // 这份草稿发出的咨询（含快照和行政书士的核对），给用户看
+    formReviewsOfDraft(userId, draftId) {
+      return db.prepare('SELECT i.id, i.status, i.form_snapshot AS snap, p.name AS providerName, r.fields, r.judgment, r.note, r.confirmed_at, r.confirmed_by, r.attested_at FROM inquiries i JOIN providers p ON p.id=i.provider_id LEFT JOIN form_reviews r ON r.inquiry_id=i.id WHERE i.user_id=? AND i.form_draft_id=? ORDER BY i.created_at').all(userId, draftId)
+        .map((x) => ({ inquiryId: x.id, status: x.status, providerName: x.providerName, snapshot: x.snap ? JSON.parse(x.snap) : null, review: x.fields ? rrow(x) : null }));
+    },
+    // 同一份草稿发给过哪几家（不论结束与否）
+    formInquiryProviders(userId, draftId) { return db.prepare('SELECT DISTINCT provider_id AS p FROM inquiries WHERE user_id=? AND form_draft_id=?').all(userId, draftId).map((r) => r.p); },
+    hasOpenFormInquiry(userId, providerId, draftId) { return !!db.prepare("SELECT 1 FROM inquiries WHERE user_id=? AND provider_id=? AND form_draft_id=? AND status<>'closed'").get(userId, providerId, draftId); },
+    // 服务商：自己的这条咨询和快照（不带快照的返回 null）
+    inquiryFormOf(providerId, inquiryId) {
+      const r = db.prepare('SELECT id, status, form_snapshot AS snap FROM inquiries WHERE provider_id=? AND id=?').get(providerId, String(inquiryId));
+      return r && r.snap ? { id: r.id, status: r.status, snapshot: JSON.parse(r.snap) } : null;
+    },
+    // 核对的留痕记在发咨询的用户名下（删除账号时一起清空详情）
+    getFormReview(inquiryId) { const r = db.prepare('SELECT * FROM form_reviews WHERE inquiry_id=?').get(inquiryId); return r ? rrow(r) : null; },
+    saveFormReview(inquiryId, providerId, r) {
+      db.prepare('INSERT INTO form_reviews (inquiry_id,provider_id,fields,judgment,note,updated_at) VALUES (?,?,?,?,?,?) ON CONFLICT(inquiry_id) DO UPDATE SET fields=excluded.fields, judgment=excluded.judgment, note=excluded.note, updated_at=excluded.updated_at')
+        .run(inquiryId, providerId, JSON.stringify(r.fields), JSON.stringify(r.judgment), r.note || null, now());
+      log(inqUser(inquiryId), 'form.review.save', { id: inquiryId });
+      return this.getFormReview(inquiryId);
+    },
+    // by：确认那一刻的服务商资料副本 { providerId, name, licenseNo, licenseBody }。没确认过才写，返回是否写上
+    confirmFormReview(inquiryId, by) {
+      const t = now();
+      const ok = db.prepare('UPDATE form_reviews SET confirmed_at=?, confirmed_by=?, attested_at=?, updated_at=? WHERE inquiry_id=? AND confirmed_at IS NULL').run(t, JSON.stringify(by), t, t, inquiryId).changes === 1;
+      if (ok) log(inqUser(inquiryId), 'form.review.confirm', { id: inquiryId });
+      return ok;
+    },
+    unconfirmFormReview(inquiryId) {
+      const ok = db.prepare('UPDATE form_reviews SET confirmed_at=NULL, confirmed_by=NULL, attested_at=NULL, updated_at=? WHERE inquiry_id=? AND confirmed_at IS NOT NULL').run(now(), inquiryId).changes === 1;
+      if (ok) log(inqUser(inquiryId), 'form.review.unconfirm', { id: inquiryId });
+      return ok;
+    },
     setInquiryStatus(id, status) { db.prepare('UPDATE inquiries SET status=? WHERE id=?').run(status, id); },
     addReply(inquiryId, text) {
       db.prepare('INSERT INTO replies VALUES (?,?,?,?)').run(crypto.randomUUID(), inquiryId, text, now());
@@ -859,13 +974,13 @@ function createStore(file, opts) {
     // 留痕记录（测试和运维排查用，不经接口对外）
     auditRows() { return db.prepare('SELECT at, user_id AS userId, action, detail FROM audit ORDER BY id').all(); },
     auditCount() { return db.prepare('SELECT COUNT(*) AS n FROM audit').get().n; },
-    // 就绪检查（GET /api/ready）：readable 读得了表结构；migrations 建表和补列都做过了（每张表、每个索引都在，users 有 version 列）；writable 库能写
+    // 就绪检查（GET /api/ready）：readable 读得了表结构；migrations 建表和补列都做过了（每张表、每个索引都在，users 有 version 列，inquiries 有 form_draft_id、form_snapshot，form_reviews 有 attested_at）；writable 库能写
     // （开一个写事务、写一行再回滚，库文件或所在目录只读、磁盘挂成只读、被别的进程一直占着写锁时都不过）。什么都不留下。
     readiness() {
       const failed = [];
       try {
         const have = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','index')").all().map((r) => r.name));
-        if (!SCHEMA_NAMES.every((n) => have.has(n)) || !db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'version')) failed.push('migrations');
+        if (!SCHEMA_NAMES.every((n) => have.has(n)) || !migrated()) failed.push('migrations');
       } catch (e) { failed.push('readable'); } // 读不了（库坏了、被别的进程排他地锁着），不算没迁移
       if (!db.isTransaction) {
         try {

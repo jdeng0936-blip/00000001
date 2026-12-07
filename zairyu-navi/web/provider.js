@@ -16,6 +16,7 @@ function render(l){
   if(!l.length)box.appendChild(el("p","muted","还没有咨询。"));
   l.forEach(function(q){var c=el("div","card");c.appendChild(el("b",null,(NAME[q.status]||"")+"　"+String(q.createdAt).slice(0,10)));
     var pre=el("p",null,q.summary);pre.style.whiteSpace="pre-wrap";c.appendChild(pre);
+    if(q.form){var fb=el("button","ghost fm-open","打开附上的文书准备："+q.form.ja+(q.review?"（已确认）":""));fb.type="button";var fp=el("div","fm-panel");fb.onclick=function(){formPanel(q,fp)};c.appendChild(fb);c.appendChild(fp)}
     (q.replies||[]).forEach(function(r){var d=el("p","muted","你的回复（"+String(r.createdAt).slice(0,10)+"）："+r.text);d.style.whiteSpace="pre-wrap";c.appendChild(d)});
     if(q.status!=="closed"){var ta=el("textarea");ta.rows=3;ta.setAttribute("aria-label","回复内容");ta.value=DRAFT[q.id]||"";ta.oninput=function(){DRAFT[q.id]=ta.value};c.appendChild(ta);c.appendChild(el("p","muted reply-tip","回复里不能写个人编号、护照号、银行账号，也不能写“包过”“保证获批”这类保证结果的话（写“不能保证结果”这样的提醒可以）。"));
       var row=el("p"),s=el("button",null,"发送回复"),x=el("button","ghost","结束这条咨询"),note=el("span");note.setAttribute("role","status");s.type=x.type="button";
@@ -24,6 +25,50 @@ function render(l){
       row.appendChild(s);row.appendChild(document.createTextNode(" "));row.appendChild(x);row.appendChild(note);c.appendChild(row);
       if(q.status==="sent")api("PUT","/provider/inquiries/"+q.id+"/status",{status:"viewed"}).catch(function(){})}
     box.appendChild(c)});
+}
+// ---- 文书准备：核对用户的资料和助手写的写法，写确认后的文字，声明后确认 ----
+// 快照是用户发出那一刻的内容；sensitive 的栏不带值，由本人或你在纸面上填写。
+var RS={confirmed:"确认",corrected:"更正",todo:"待补全"};
+function sel(opts,v,label){var s=el("select");s.setAttribute("aria-label",label);s.appendChild(el("option",null,""));Object.keys(opts).forEach(function(k){var o=el("option",null,opts[k]);o.value=k;s.appendChild(o)});s.value=v||"";return s}
+function formPanel(q,box){
+  return api("GET","/provider/inquiries/"+q.id+"/form").then(function(w){drawForm(q,box,w)},function(e){box.textContent="没有读出来："+why(e)});
+}
+function drawForm(q,box,w){
+  var s=w.snapshot,r=w.review,done=!!r.confirmedAt,F={},J={};box.textContent="";
+  box.appendChild(el("p","draft",s.notice));
+  box.appendChild(el("b",null,s.ja+"（"+s.zh+"）　发出时间 "+String(s.takenAt).slice(0,10)+"　草稿版本 "+s.draftVersion));
+  if(!s.verified)box.appendChild(el("p","muted",s.unverifiedNote));
+  var t=el("table"),hr=el("tr");["栏目","用户提供","核对","更正后的值 / 备注"].forEach(function(h){hr.appendChild(el("th",null,h))});t.appendChild(hr);
+  s.fields.forEach(function(f){var tr=el("tr");tr.appendChild(el("td",null,f.ja+"（"+f.zh+"）"));
+    tr.appendChild(el("td",null,f.status==="paper"?"纸面填写（未收集）":f.status==="empty"?"还没填":f.status==="blank"?"空着："+f.reason:f.value+(f.status==="profile_unconfirmed"?"（来自我的情况，用户未确认）":"")));
+    var td=el("td"),td2=el("td");
+    if(f.type!=="sensitive"){var x=r.fields[f.key]||{},st=sel(RS,x.status,f.ja+"：核对"),v=el("input"),n=el("input");v.value=x.value||"";v.placeholder="更正后的值";v.setAttribute("aria-label",f.ja+"：更正后的值");n.value=x.note||"";n.placeholder="备注";n.setAttribute("aria-label",f.ja+"：备注");
+      td.appendChild(st);td2.appendChild(v);td2.appendChild(n);F[f.key]=function(){return st.value?Object.assign({status:st.value},st.value==="corrected"?{value:v.value}:{},n.value?{note:n.value}:{}):null}}
+    tr.appendChild(td);tr.appendChild(td2);t.appendChild(tr)});
+  box.appendChild(t);
+  s.judgment.forEach(function(j){var d=el("div","card");d.appendChild(el("b",null,j.ja+"（"+j.zh+"）"));
+    j.answers.forEach(function(a){d.appendChild(el("p","muted","问："+a.q+"　答："+a.a))});
+    j.facts.forEach(function(f,i){d.appendChild(el("p",null,"事实"+i+"："+f.text+(f.userConfirmed?"（用户勾了“是我说的”）":"（用户未确认）")))});
+    if(j.gaps.length)d.appendChild(el("p","muted","缺的事实："+j.gaps.join("；")));
+    if(j.userPick)d.appendChild(el("p",null,"用户选了第 "+j.userPick+" 个写法"+(j.userComment?"，意见："+j.userComment:"")));
+    var x=r.judgment[j.key]||{},ta=el("textarea"),st=sel({confirmed:"确认",todo:"待补全"},x.status,j.ja+"：核对"),n=el("input"),based=x.basedOn||null;ta.rows=6;ta.value=x.text||"";ta.setAttribute("aria-label",j.ja+"：确认后的文字");n.value=x.note||"";n.placeholder="备注";n.setAttribute("aria-label",j.ja+"：备注");
+    j.options.forEach(function(o){var c=el("div","card");c.appendChild(el("b",null,"写法"+o.n+"："+o.approach));c.appendChild(el("p","muted","长处："+o.strengths+"　风险："+o.risks+"　要点："+o.points.join("；")));
+      var p1=el("p",null,o.ja),p2=el("p","muted",o.zh);p1.style.whiteSpace=p2.style.whiteSpace="pre-wrap";c.appendChild(p1);c.appendChild(p2);
+      var b=el("button","ghost","以这个为底稿");b.type="button";b.onclick=function(){ta.value=o.ja;based=o.n;st.value=st.value||"confirmed"};c.appendChild(b);d.appendChild(c)});
+    d.appendChild(st);d.appendChild(ta);d.appendChild(n);J[j.key]=function(){return st.value?Object.assign({status:st.value,basedOn:based,text:ta.value},n.value?{note:n.value}:{}):null};box.appendChild(d)});
+  var note=el("textarea");note.rows=2;note.value=r.note||"";note.setAttribute("aria-label","整体备注");box.appendChild(note);
+  var msg=el("span");msg.setAttribute("role","status");
+  function body(){var o={fields:{},judgment:{},note:note.value};Object.keys(F).forEach(function(k){var v=F[k]();if(v)o.fields[k]=v});Object.keys(J).forEach(function(k){var v=J[k]();if(v)o.judgment[k]=v});return o}
+  var row=el("p");
+  if(done){row.appendChild(el("b",null,"已确认（"+String(r.confirmedAt).slice(0,10)+"）"));var un=el("button","ghost","撤销确认");un.type="button";un.onclick=function(){api("DELETE","/provider/inquiries/"+q.id+"/form/confirm").then(function(w){drawForm(q,box,w)},function(e){msg.textContent=" "+why(e)})};row.appendChild(un)}
+  else{
+    var sv=el("button",null,"保存核对");sv.type="button";sv.onclick=function(){msg.textContent="";api("PUT","/provider/inquiries/"+q.id+"/form/review",body()).then(function(w){drawForm(q,box,w)},function(e){msg.textContent=" 没有保存："+why(e)})};row.appendChild(sv);
+    if(w.missing.length)box.appendChild(el("p","muted","还没核对："+w.missing.join("、")));
+    if(w.confirmBlocked)box.appendChild(el("p","muted",w.confirmBlocked));
+    else{var lb=el("label"),cb=el("input");cb.type="checkbox";cb.style.width="auto";lb.appendChild(cb);lb.appendChild(document.createTextNode(" "+w.attestText));box.appendChild(lb);
+      var cf=el("button",null,"确认");cf.type="button";cf.onclick=function(){if(!cb.checked){msg.textContent=" 请先勾选声明。";return}api("POST","/provider/inquiries/"+q.id+"/form/confirm",{attest:true}).then(function(w){drawForm(q,box,w)},function(e){msg.textContent=" 没有确认："+why(e)})};row.appendChild(document.createTextNode(" "));row.appendChild(cf)}
+  }
+  row.appendChild(msg);box.appendChild(row);
 }
 // 重新读名单。别的咨询里没发出去的草稿留在 DRAFT 里，重画之后还在。读不出来时把原因显示在名单上方，不清空已经显示的内容。
 function load(){

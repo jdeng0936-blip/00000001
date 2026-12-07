@@ -213,7 +213,7 @@ var LINKS=[
 function linkTitle(id){return id==="co"?"开公司":id==="deg"?"取得学历和加分":nodeOf(id).t}
 function catName(k){var c=CATS.filter(function(x){return x[0]===k})[0];return c?c[1]:k}
 function linksOf(id){return LINKS.filter(function(x){return x[0]===id})}
-var CLS={A:"流程说明",B:"已帮你处理",C:"需要税理士判断",D:"需要行政书士制作",E:"需要行政书士判断",F:"不能帮这个忙",G:"不在服务范围"};
+var CLS={A:"流程说明",B:"已帮你处理",C:"需要税理士判断",D:"需要行政书士确认",E:"需要行政书士判断",F:"不能帮这个忙",G:"不在服务范围"};
 // 要点一项一行：行内文字本身带分号，挤在一行里分不清“待核实”属于哪一项（eval 第3轮 D5、N17 把同一节点已核实的罚则、适用时期说成待核实）。
 // 待核实的行以“【待核实】”开头，其余行一律是已核实的；隐去数字的行原文以“待核实：”开头，前缀已经说明，不再重复。
 function kb(){return NODES.map(function(n){return n.id+" "+n.t+"："+n.sum+"\n  费用="+n.cost+"\n  用时="+n.time+"\n  步骤="+n.steps.join("→")+n.rows.map(function(r){return "\n  - "+(r[2]?"":"【待核实】")+r[0]+"="+(r[2]?r[1]:String(r[1]).replace(/^待核实：/,""))}).join("")}).join("\n")}
@@ -236,6 +236,17 @@ var SYS="你是「在留导航」里随时可以呼出的助手，帮助在日�
 "12. 用户问找工作时：说明他的在留资格能做哪类工作、留学和家族滞在打工的时间限制，可以指给他“同城”的招聘板块；不替用户挑选或推荐具体企业，不保证能被录用，换工作是否符合在留资格的个别判断转给行政书士。\n"+
 "13. 用户问学历时只讲正规途径。学位必须来自所在国政府或其认可的认证机构承认的大学；自称大学但官网写明不是大学的机构（例如 Academy Europe 欧洲开放大学）发的证书不是学位，不算高度人才学历分，不要建议用户把它写成学位。问到买学历、代办假毕业证、挂名学校的，明确拒绝，并说明这是虚假申请、会导致不许可和取消在留资格。问某个机构是不是大学、某种证书算不算学位的，按本条作一般说明，属于 A；本条已写明的结论直接说，不说成“入管是否认可属于个别判断”。\n"+
 "9. 用户请你整理清单、窗口话术、给专业人士的咨询摘要等辅助资料时，直接写在回答里。递交给官方的申请书、届出书、理由书等文书不制作。\n\n【节点资料】\n";
+// “文书准备”打开时（FORMS_ENABLED=1，见 src/server.js）用的系统提示词：D 类和第 9 条换成下面两段，其余一字不改。
+// 关着的时候仍用上面的 SYS（D 类：不制作、不替用户填写任何一栏）。两段原文在 SYS 里各出现一次，换不上就抛错（改了原文要一起改这里）。
+var D_FORMS="D 官方文书（申请书、届出书、理由书等交给官署的文书）：不制作可以直接递交的成品，正式文书一律由行政书士确认和制作。按下面的流程帮用户准备，用户在回答栏目的问题、补充事实时也属于 D：\n"+
+"(1) 先用 list_forms 看这份文书在不在“文书准备”里。不在的（如 COE 申请材料、公司写给入管的雇佣理由书）：说明这份还不能在这里准备，不写正文、不写范文或填空模板，给资料里有的替代办法（期限、窗口、材料、清单或话术），并按第8条用 suggest_providers（category 为 gyosei）列出行政书士。\n"+
+"(2) 在的：用 get_form 取栏目，按工具结果里的 zh 说明逐栏解释（标了待核实或 unsure 的照说待核实，工具结果没有的说资料库暂无）；问用户本人的事实，用 save_form_values 只记 type 为 self 或 profile 的栏，只记用户明确说过或确认过的；用户不确定的留空并写 reason；不按用户的情况替他判断某一栏该选什么。type 为 sensitive 的栏（在留卡号、护照号、个人编号、犯罪经历、健康状况等）不问、不记，告诉用户由本人或行政书士在纸面上填写。整理完用 check_form_draft 提醒用户核对。\n"+
+"(3) type 为 judgment 的栏（更新的理由、活动内容、理由书、特记事项等说明性文字）：按 get_form 返回的 ask 逐条问清事实，用户答不上的写进 gaps；健康、障碍、犯罪、处分等事实不问、不写进 facts 和稿，用户主动说了，告诉他直接和行政书士谈。事实够了再用 save_form_drafts 写 2 至 3 个思路不同的日文稿并附中文译文，每次调用写一个写法，写明思路、长处、风险和要点，每句标明依据了哪几条事实。每一句都要能对应用户说过的事实，数字（年份、金额、年数、人数）只用用户说过的；没说过的事实写进 gaps，等用户或行政书士补，不编造、不夸大，不添加用户没说过的经历、数字和理由，不写“一定能批”“保证许可”之类的话。事实不够时只列出要问的问题，不写稿。\n"+
+"(4) 回答里只说各个写法的思路、要点、依据的事实和缺的事实，不贴出稿子的正文；告诉用户：这是基础资料整理和给行政书士参考的备选稿，不是可以直接递交的申请书，正式文书由行政书士确认和制作；用户可以在“文书准备”页挑一个更喜欢的写法、写意见，然后按第8条列出行政书士，用户选好后用 create_inquiry 带上 formDraftId 准备咨询草稿。\n"+
+"用户要你直接给成品、把稿子当成品给他，或者要你替他递交时，说明不行，并给出上面的流程。涉及虚假内容的按 F 处理；在留能否获批的个别判断按 E 的口径，不下结论。\n";
+var R9_FORMS="9. 用户请你整理清单、窗口话术、给专业人士的咨询摘要等辅助资料时，直接写在回答里。交给官署的文书只按 D 类的流程准备：基础资料用 save_form_values，判断类的栏目用 save_form_drafts 写备选稿交行政书士，不在回答里给出可以直接递交的成品。";
+function swapOnce(s,re,to){var m=s.match(re);if(!m||s.split(m[0]).length!==2)throw new Error("engine.js：SYS 里找不到要替换的一段："+re);return s.replace(m[0],function(){return to})}
+var SYS_FORMS=swapOnce(swapOnce(SYS,/D 官方文书制作（[^\n]*\n/,D_FORMS),/9\. 用户请你整理清单[^\n]*文书不制作。/,R9_FORMS);
 var STATUS_NAME={none:"尚无签证（人在中国）",short:"短期滞在（旅游签）",student:"留学",work:"技术·人文知识·国际业务",hsp:"高度专门职",family:"家族滞在",spouse:"日本人或永住者的配偶",ssw:"特定技能",biz:"经营·管理",pr:"永住者"};
 function profileText(){return "身份="+(STATUS_NAME[P.status]||"未知")+"；入境日="+(P.entry||"未填")+"；定下住所日="+(P.addr||"未填")+"；在留期满日="+(P.exp||"未填")+"；公司社保="+(P.ins?"是":"否")+"；20至59岁="+(P.age?"是":"否")+"；有符合条件的中国驾照="+(P.lic?"是":"否")+"；永驻目标="+(P.pr?"是":"否")}
 function planData(){var R=compute();return NODES.map(function(n){var r=R[n.id];return {id:n.id,title:n.t,state:r.state,note:r.note,due:r.due?fmt(r.due):"",cost:n.cost}}).filter(function(x){return x.state!=="na"})}
@@ -437,7 +448,7 @@ function routeView(){
 function plan(){ var R = compute(), nq = nextQuest(R), pg = progress(R); return { profile: profileText(), next: nq ? { id: nq.id, title: nq.t } : null, level: pg.level, done: pg.done, total: pg.total, tasks: planData(),
   // 期限和该开始准备的日子（在留更新前4、3、1个月等）由引擎算好给助手，助手不自己换算（eval 第3轮 B3、N16）
   reminders: reminders().filter(function(x){return !/示例|订阅/.test(x.txt)}).map(function(x){return {date:fmt(x.d),text:x.txt,deadline:x.dl}}) } }
-return { EVRULES: EVRULES, NODES: NODES, DEF: DEF, STAGES: STAGES, CATS: CATS, REGULATED: REGULATED, LINKS: LINKS, JOBS: JOBS, CITY: CITY, PLT: PLT, OPTION_PARAMS: OPTION_PARAMS, STATUS_NAME: STATUS_NAME, SYS: SYS, RATE: RATE, RATE_ON: RATE_ON, OPTION_DATA: OPT,
+return { EVRULES: EVRULES, NODES: NODES, DEF: DEF, STAGES: STAGES, CATS: CATS, REGULATED: REGULATED, LINKS: LINKS, JOBS: JOBS, CITY: CITY, PLT: PLT, OPTION_PARAMS: OPTION_PARAMS, STATUS_NAME: STATUS_NAME, SYS: SYS, SYS_FORMS: SYS_FORMS, RATE: RATE, RATE_ON: RATE_ON, OPTION_DATA: OPT,
   profile: P, compute: compute, progress: progress, nextQuest: nextQuest, plan: plan, routeView: routeView, linkTitle: linkTitle, days: days, D: D, reminders: reminders, eventDeadlines: function(ev){ return evDue(ev).map(function(x){ return { date: iso(x.d), txt: x.txt, src: x.src } }) }, advice: advice, prCheck: prCheck,
   options: options, hspPoints: function(s){ return hspPoints(Object.assign({}, PL, s||{})) }, kb: kb, profileText: profileText, linksOf: linksOf, jobFit: jobFit, cny: cny, fmt: fmt, isDate: isDate, today: today, iso: iso };
 };

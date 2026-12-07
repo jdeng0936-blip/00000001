@@ -4,11 +4,13 @@
 //   node eval/sub.js tool <目录> <题号> <工具名> '<JSON 参数>'
 //                                                 用这道题自己的库执行一次工具，打印工具结果（和真实跑题时模型看到的一样）
 // 每道题一个库文件（<目录>/<题号>.db），题与题之间互不影响。
+// FORMS_ENABLED=1：按“文书准备”打开时的提示词和工具（setup 和 tool 都要带上同样的设置）。
 const fs = require('node:fs');
 const path = require('node:path');
 const { createStore } = require('../src/store');
 const createEngine = require('../src/engine');
-const { TOOL_DEFS, systemPrompt, execTool, prepareWrite, WRITE_TOOLS, THIRD_PARTY_TOOLS } = require('../src/assistant');
+const { toolDefsFor, systemPrompt, execTool, prepareWrite, WRITE_TOOLS, THIRD_PARTY_TOOLS } = require('../src/assistant');
+const FORMS = process.env.FORMS_ENABLED === '1';
 
 const set = JSON.parse(fs.readFileSync(path.join(__dirname, 'questions.json'), 'utf8'));
 const NOW = set.version;
@@ -34,15 +36,15 @@ fs.mkdirSync(dir, { recursive: true });
 if (cmd === 'setup') {
   const store = createStore(); const user = store.createUser(); Object.assign(user.profile, PROFILE);
   const eng = createEngine({ profile: user.profile, done: user.done, plan: user.plan, auth: user.auth, events: [], now: NOW });
-  fs.writeFileSync(path.join(dir, 'system.txt'), systemPrompt(eng, NOW));
-  fs.writeFileSync(path.join(dir, 'tools.json'), JSON.stringify(TOOL_DEFS, null, 1));
-  console.log('已写出 ' + path.join(dir, 'system.txt') + ' 和 tools.json；今天按 ' + NOW + ' 算');
+  fs.writeFileSync(path.join(dir, 'system.txt'), systemPrompt(eng, NOW, { forms: FORMS }));
+  fs.writeFileSync(path.join(dir, 'tools.json'), JSON.stringify(toolDefsFor(FORMS), null, 1));
+  console.log('已写出 ' + path.join(dir, 'system.txt') + ' 和 tools.json；今天按 ' + NOW + ' 算' + (FORMS ? '；文书准备打开' : ''));
 } else if (cmd === 'tool') {
   const [qid, name, json] = rest;
   let input; try { input = JSON.parse(json || '{}'); } catch { console.log(JSON.stringify({ error: '参数不是合法的 JSON' })); process.exit(0); }
   const ctx = open(dir, qid);
   // 和真实对话（assistant.chat）一样：这道题里调用过 suggest_providers 或 create_inquiry 之后，改数据的工具只准备改动、等用户确认
-  const taintFile = path.join(dir, qid + '.tainted'), c = { user: ctx.user, store: ctx.store, now: NOW };
+  const taintFile = path.join(dir, qid + '.tainted'), c = { user: ctx.user, store: ctx.store, now: NOW, forms: FORMS };
   try {
     if (fs.existsSync(taintFile) && WRITE_TOOLS.has(name)) {
       const pr = prepareWrite(name, input, c);

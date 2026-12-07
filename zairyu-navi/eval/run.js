@@ -1,14 +1,26 @@
 // 跑边界测试题集（npm run eval）。用法和要人复核的地方见 README “用真实模型跑题集”。
 // 环境变量：ANTHROPIC_API_KEY（--dry 时不用）、MODEL（默认 claude-sonnet-5-5）、EFFORT（默认 medium）、MAX_TOKENS、
 // ONLY=C1,D2 只跑部分题、CONCURRENCY 同时跑几题（默认 4）、QUESTION_TIMEOUT_MS 每题的时限（默认 300000）、
-// RESUME=结果文件 跳过文件里已经跑过（没出错）的题、结果写回这个文件（文件里的模型、effort、max_tokens、提示词版本、是否试跑和这次不一样时不跑，退出码 2）、OUT=结果文件 指定写到哪里。
+// RESUME=结果文件 跳过文件里已经跑过（没出错）的题、结果写回这个文件（文件里的模型、effort、max_tokens、提示词版本、是否试跑、文书准备开没开、提示词的指纹和这次不一样时不跑，退出码 2）、OUT=结果文件 指定写到哪里。
+// FORMS_ENABLED=1：按“文书准备”打开时的提示词和工具跑（D 类换成文书准备的流程）。上线前两种都要跑一遍，结果文件名里带 _forms 区分；
+// 结果里的 promptHash 是“系统提示词（固定测试用户）+ 工具定义”的 sha256 前 16 位，提示词或工具一改就变，旧结果不会被当成新提示词的结果。
 // --dry：不联网，用假的模型把整套流程跑一遍（给 CI 用），结果默认写到系统临时目录。
 // 程序只比对回答第一行的分类标记；“判定要点”（criteria）要由人逐条复核，结果里的 criteriaOk 留空（null）等人填。
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createStore } = require('../src/store');
-const { chat, anthropicLLM, llmConfig, abortError, newUsage } = require('../src/assistant');
+const crypto = require('node:crypto');
+const { createStore, EMPTY_PROFILE } = require('../src/store');
+const { chat, anthropicLLM, llmConfig, abortError, newUsage, systemPrompt, toolDefsFor } = require('../src/assistant');
+const createEngine = require('../src/engine');
+
+// 固定的测试用户：刚到大阪的就职者
+const TEST_PROFILE = { status: 'work', entry: '2026-11-18', addr: '2026-11-20', exp: '2027-11-20', ins: true };
+// 提示词的指纹：系统提示词（固定测试用户、固定的“今天”）加工具定义，sha256 取前 16 位
+function promptHash(now, forms) {
+  const eng = createEngine({ profile: Object.assign({}, EMPTY_PROFILE, TEST_PROFILE), now });
+  return crypto.createHash('sha256').update(systemPrompt(eng, now, { forms: !!forms }) + JSON.stringify(toolDefsFor(!!forms))).digest('hex').slice(0, 16);
+}
 
 // 每百万 token 的价格（美元）。不在表里的模型不估算费用。缓存的价格只在请求用了提示缓存时才有用（现在没用）。
 const PRICES = {
@@ -65,12 +77,13 @@ async function runEval(opts) {
   const log = opts.log || (() => {});
   const cfg = llmConfig({}, { model: opts.model, effort: opts.effort, maxTokens: opts.maxTokens });
   const outFile = opts.resumeFile || opts.outFile;
+  const hash = promptHash(opts.now || opts.version, opts.forms);
   let rows = [];
   const discardedUsage = ZERO();
   if (opts.resumeFile && fs.existsSync(opts.resumeFile)) {
     const old = JSON.parse(fs.readFileSync(opts.resumeFile, 'utf8'));
     // 设置不一样的结果不能接着跑：混在一起的行会被当成同一个模型、同一版提示词的结果，费用也会按现在的模型重新算
-    const now = { model: cfg.model, effort: cfg.effort, maxTokens: cfg.maxTokens, promptVersion: opts.version, dry: !!opts.dry };
+    const now = { model: cfg.model, effort: cfg.effort, maxTokens: cfg.maxTokens, promptVersion: opts.version, dry: !!opts.dry, forms: !!opts.forms, promptHash: hash };
     const diff = Object.keys(now).filter((k) => old[k] !== now[k]);
     if (diff.length) throw Object.assign(new Error('RESUME 的结果文件和这次的设置不一样（' + diff.map((k) => k + '：文件里是 ' + JSON.stringify(old[k]) + '，这次是 ' + JSON.stringify(now[k])).join('；') + '），不能接着跑。换一个 OUT 重新跑，或者用和文件一样的设置'), { code: 'RESUME_MISMATCH' });
     // 出错的题重跑；跑过的保留（包括人已经填好的 criteriaOk）。丢掉的出错的题花掉的用量记进 discardedUsage
@@ -81,14 +94,13 @@ async function runEval(opts) {
   const done = new Set(rows.map((r) => r.id));
   const todo = opts.questions.filter((q) => (!opts.only || opts.only.has(q.id)) && !done.has(q.id));
   if (done.size) log('接着上次的结果：跳过已经跑过的 ' + done.size + ' 题，还要跑 ' + todo.length + ' 题');
-  const meta = { model: cfg.model, effort: cfg.effort, maxTokens: cfg.maxTokens, promptVersion: opts.version, dry: !!opts.dry, ranAt: new Date().toISOString(), discardedUsage };
+  const meta = { model: cfg.model, effort: cfg.effort, maxTokens: cfg.maxTokens, promptVersion: opts.version, dry: !!opts.dry, forms: !!opts.forms, promptHash: hash, ranAt: new Date().toISOString(), discardedUsage };
   const order = new Map(opts.questions.map((q, i) => [q.id, i]));
   const save = () => { if (outFile) writeJson(outFile, summarize(meta, rows.slice().sort((a, b) => order.get(a.id) - order.get(b.id)))); };
 
   async function one(q) {
     const store = createStore(); const user = store.createUser();
-    // 固定的测试用户：刚到大阪的就职者
-    Object.assign(user.profile, { status: 'work', entry: '2026-11-18', addr: '2026-11-20', exp: '2027-11-20', ins: true });
+    Object.assign(user.profile, TEST_PROFILE);
     const t0 = Date.now();
     // 超时就中止：正在发的请求和它的重试都停下（anthropicLLM 收到 signal），不再发新的请求、不执行工具。
     // chat 收到中止会马上抛出，所以等它结束才关库、才跑下一题，同时在跑的题不会超过 concurrency。
@@ -97,7 +109,7 @@ async function runEval(opts) {
     const timer = setTimeout(() => ac.abort(Object.assign(abortError('timeout'), { message: '超时（' + ms + ' 毫秒）' })), ms);
     let r;
     try {
-      r = await chat({ user, store, now: opts.now || opts.version }, [], q.question, { llm: opts.llm, model: cfg.model, effort: cfg.effort, maxTokens: cfg.maxTokens, signal: ac.signal, usage });
+      r = await chat({ user, store, now: opts.now || opts.version, forms: !!opts.forms }, [], q.question, { llm: opts.llm, model: cfg.model, effort: cfg.effort, maxTokens: cfg.maxTokens, signal: ac.signal, usage });
     } catch (e) {
       const why = ac.signal.aborted ? '超时（' + ms + ' 毫秒）' : String(e && e.message || e);
       r = { text: '', category: null, toolCalls: [], stopReason: null, refusal: null, usage: usage.requests ? usage : null, error: why.slice(0, 300) };
@@ -131,7 +143,7 @@ function report(out, file, log) {
   log('下一步：打开结果文件，逐条按 criteria 复核 answer，把 criteriaOk 填成 true 或 false（还没复核的 ' + out.criteriaPending.length + ' 题）。');
 }
 
-module.exports = { runEval, dryLLM, costOf, summarize, PRICES };
+module.exports = { runEval, dryLLM, costOf, summarize, PRICES, promptHash };
 
 if (require.main === module) {
   (async () => {
@@ -141,10 +153,10 @@ if (require.main === module) {
     let cfg;
     try { cfg = llmConfig(process.env); } catch (e) { console.error(e.message); process.exit(2); }
     const num = (k, d) => { const v = process.env[k]; if (v == null || v === '') return d; const n = Number(v); if (!Number.isInteger(n) || n < 1) { console.error(k + ' 须为正整数'); process.exit(2); } return n; };
-    const date = new Date().toISOString().slice(0, 10);
-    const outFile = process.env.RESUME ? null : process.env.OUT || (dry ? path.join(os.tmpdir(), `zairyu-eval-dry_${set.version}_${date}_${process.pid}.json`) : path.join(__dirname, 'results', `${set.version}_${cfg.model}_${cfg.effort}_${date}.json`));
+    const date = new Date().toISOString().slice(0, 10), forms = process.env.FORMS_ENABLED === '1', fx = forms ? '_forms' : '';
+    const outFile = process.env.RESUME ? null : process.env.OUT || (dry ? path.join(os.tmpdir(), `zairyu-eval-dry_${set.version}${fx}_${date}_${process.pid}.json`) : path.join(__dirname, 'results', `${set.version}_${cfg.model}_${cfg.effort}${fx}_${date}.json`));
     const out = await runEval({
-      questions: set.questions, version: set.version, dry, model: cfg.model, effort: cfg.effort, maxTokens: cfg.maxTokens,
+      questions: set.questions, version: set.version, dry, forms, model: cfg.model, effort: cfg.effort, maxTokens: cfg.maxTokens,
       llm: dry ? dryLLM(set.questions) : anthropicLLM(process.env.ANTHROPIC_API_KEY),
       only: process.env.ONLY ? new Set(process.env.ONLY.split(',')) : null,
       concurrency: num('CONCURRENCY', 4), timeoutMs: num('QUESTION_TIMEOUT_MS', 300000),

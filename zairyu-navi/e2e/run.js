@@ -12,9 +12,9 @@ const adminToken = process.env.ADMIN_TOKEN || 'e2e-admin';
 // 有名字的管理员令牌：审核入驻申请那一步用它，核对记录里的核对人是 e2e
 const reviewerToken = 'e2e-reviewer-token-0123456789';
 // appUrl：提醒邮件里的链接指向这个临时服务器（端口在 listen 之后才知道，所以传函数）
-// allowDirectProvider：前面几步用管理员直接入驻的服务商（只有测试里开）；notify：新咨询通知不延迟，跑一轮就排
+// allowDirectProvider：前面几步用管理员直接入驻的服务商（只有测试里开）；forms、allowDirectConfirm：打开文书准备，直接入驻的行政书士也能确认（只有测试里开）；notify：新咨询通知不延迟，跑一轮就排
 // E2E_DB：数据库文件的位置。只有一处用到：把刚找回的登录改成 25 小时前的，模拟过了冷静期（服务器的时钟不动，提醒的“今天”才对得上）
-const app = createApp({ dbFile: path.join(dir, 'e2e.db'), adminToken, adminTokens: { e2e: reviewerToken }, allowDirectProvider: true, notify: { delayMin: 0, intervalMin: 1 }, appUrl: () => 'http://127.0.0.1:' + app.server.address().port });
+const app = createApp({ dbFile: path.join(dir, 'e2e.db'), adminToken, adminTokens: { e2e: reviewerToken }, allowDirectProvider: true, forms: true, allowDirectConfirm: true, notify: { delayMin: 0, intervalMin: 1 }, appUrl: () => 'http://127.0.0.1:' + app.server.address().port });
 const finish = (code) => {
   app.server.close(); app.server.closeAllConnections();
   try { app.store.close(); } catch (e) { /* 已经关了 */ }

@@ -9,7 +9,7 @@
 <body>
 <header>
   <h1>在留导航</h1>
-  <nav id="nav" aria-label="页面"><a href="#route">闯关</a><a href="#plans">选方案</a><a href="#city">同城</a><a href="#docs">我的资料</a><a href="#reminders">提醒</a><a href="#pr-check">永驻体检</a><a href="#providers">找人帮忙</a></nav>
+  <nav id="nav" aria-label="页面"><a href="#route">闯关</a><a href="#plans">选方案</a><a href="#city">同城</a><a href="#docs">我的资料</a><a href="#reminders">提醒</a><a href="#pr-check">永驻体检</a><a href="#forms" id="nav-forms" hidden>文书准备</a><a href="#providers">找人帮忙</a></nav>
 </header>
 <main id="main">
 <div class="notice" id="top-notice">试运行版。内容按公开资料整理，尚未经行政书士逐条确认；带“待核实”的条目请以官署的最新说明为准。</div>
@@ -166,6 +166,18 @@
   </div>
 </div>
 
+<div class="view" id="v-forms">
+  <section class="panel">
+    <h2>文书准备</h2>
+    <p class="notice" role="note" id="fm-label">这是你的基础资料整理，不是可以直接递交的申请书；正式文书由行政书士确认和制作。</p>
+    <p class="lead">选一份表格，把你本人的情况整理好。需要说明理由的栏目，助手问你几个问题后写 2 至 3 个写法；你挑一个、写下意见，交给你选的行政书士确认。在留卡号、护照号这类栏目不在这里填。</p>
+    <div class="cards" id="fm-forms"></div>
+    <h3>我的文书准备</h3>
+    <div id="fm-drafts"></div>
+  </section>
+  <section class="panel mt10" id="fm-edit" hidden></section>
+</div>
+
 <div class="view" id="v-providers">
   <section class="panel">
     <h2>找人帮忙</h2>
@@ -184,6 +196,12 @@
     <div class="q mt10">
       <label for="pv-mode">咨询方式<select id="pv-mode"><option>文字留言</option><option>视频通话</option><option>到事务所面谈</option></select></label>
       <label for="pv-time">方便的时间<select id="pv-time"><option>工作日白天</option><option>工作日晚上</option><option>周末</option></select></label>
+    </div>
+    <div id="pv-att" class="card mt10" hidden>
+      <b>附上的文书准备</b>
+      <ul id="pv-att-list"></ul>
+      <small>行政书士的报酬由你和行政书士直接约定，平台不按件收费。</small>
+      <div class="row mt0"><button type="button" class="ghost" id="pv-att-drop">不附上</button></div>
     </div>
     <p class="lead" id="pv-pack-h">下面是会发给对方的全部内容，请核对：</p>
     <pre id="pv-pack"></pre>
@@ -217,6 +235,7 @@
 </aside>
 
 <script src="/merge.js"></script>
+<script src="/forms.js"></script>
 <script src="/index.js"></script>
 </body>
 </html>

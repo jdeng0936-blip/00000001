@@ -13,6 +13,7 @@ const { createSender, deliverOutbox, TEXTS, scrub } = require('./mailer');
 const { createScheduler, startReminderTimer } = require('./scheduler');
 const { createBilling, billingConfig, prepareFor, CHECK_METHODS, FREE, NO_REG_NO } = require('./billing');
 const { createNotifier, notifyConfig } = require('./notifier');
+const forms = require('./forms');
 
 // 使用条款和隐私政策的版本。文本改了就改这个版本号：老用户下次打开时要重新同意，同意之前只能读取或删除自己的数据。
 // TERMS_CHANGES 是给老用户看的“这次改了什么”，和版本号一起改。
@@ -60,7 +61,12 @@ const WRITE_LIMITS = {
   inqUser: [{ max: 5, windowMs: HOUR }, { max: 10, windowMs: 24 * HOUR }],
   inqPair: [{ max: 3, windowMs: 24 * HOUR }],
   inqIp: [{ max: 30, windowMs: 24 * HOUR }],
-  evUser: [{ max: 30, windowMs: HOUR }, { max: 100, windowMs: 24 * HOUR }]
+  evUser: [{ max: 30, windowMs: HOUR }, { max: 100, windowMs: 24 * HOUR }],
+  // 文书准备：新建草稿每个账号 1 小时 10 份、24 小时 30 份；页面上的修改（含确认助手写的稿）1 小时 120 次、24 小时 600 次；
+  // 服务商保存核对每家 1 小时 200 次
+  formNew: [{ max: 10, windowMs: HOUR }, { max: 30, windowMs: 24 * HOUR }],
+  formUser: [{ max: 120, windowMs: HOUR }, { max: 600, windowMs: 24 * HOUR }],
+  provReview: [{ max: 200, windowMs: HOUR }]
 };
 const CHAT_DAILY_MAX = 5000;
 // 发到“还没验证过的邮箱”的验证码（绑定新邮箱、入驻申请）全站合计每小时的上限：这两种谁都能填任意地址，
@@ -181,8 +187,8 @@ function acceptsGzip(h) {
 // 一行一个 JSON：时间、请求编号、方法、路由的模板（/api/users/:id/plan，不是真实地址）、状态码、耗时。
 // 不写请求体、查询参数（退订链接的令牌在查询参数里）、令牌、邮箱；来源地址只在 TRUST_PROXY=1 时写，并且截短（IPv4 去掉最后一段，IPv6 只留前 3 段）。
 // 路由模板：已知的固定段原样写，其余（账号编号、节点编号、申请编号等）按前一段换成参数名，所以日志里不会出现用户能随意写进去的内容。
-const ROUTE_WORDS = new Set(['admin', 'reject', 'old', 'verify', 'reminders', 'run', 'me', 'invoices', 'inquiries', 'code', 'providers', 'done', 'void', 'status', 'request-changes', 'reply', 'paid', 'approve', 'active', 'notify', 'webhook', 'recover', 'outbox', 'open', 'categories', 'billing', 'applications', 'users', 'unsubscribe', 'terms', 'provider-unsubscribe', 'provider-terms', 'provider-claim', 'provider-apply', 'provider', 'options', 'nodes', 'links', 'health', 'ready', 'event-types', 'auth', 'consent', 'email', 'sessions', 'events', 'state', 'profile', 'tasks', 'plan', 'advice', 'pr-check', 'city', 'chat', 'confirm']);
-const ROUTE_PARAM = { users: ':id', tasks: ':nodeId', events: ':eid', options: ':topic', nodes: ':id', inquiries: ':id', providers: ':id', applications: ':id', invoices: ':id', 'provider-apply': ':ref', webhook: ':method' };
+const ROUTE_WORDS = new Set(['admin', 'reject', 'old', 'verify', 'reminders', 'run', 'me', 'invoices', 'inquiries', 'code', 'providers', 'done', 'void', 'status', 'request-changes', 'reply', 'paid', 'approve', 'active', 'notify', 'webhook', 'recover', 'outbox', 'open', 'categories', 'billing', 'applications', 'users', 'unsubscribe', 'terms', 'provider-unsubscribe', 'provider-terms', 'provider-claim', 'provider-apply', 'provider', 'options', 'nodes', 'links', 'health', 'ready', 'event-types', 'auth', 'consent', 'email', 'sessions', 'events', 'state', 'profile', 'tasks', 'plan', 'advice', 'pr-check', 'city', 'chat', 'confirm', 'forms', 'form-drafts', 'form', 'review']);
+const ROUTE_PARAM = { users: ':id', tasks: ':nodeId', events: ':eid', options: ':topic', nodes: ':id', inquiries: ':id', providers: ':id', applications: ':id', invoices: ':id', 'provider-apply': ':ref', webhook: ':method', forms: ':formId', 'form-drafts': ':did' };
 function routeOf(pathname, webFiles) {
   if (!pathname.startsWith('/api/')) return pathname === '/' ? '/' : webFiles.has(pathname.slice(1)) ? pathname : '/*';
   const seg = pathname.split('/').filter(Boolean);
@@ -212,6 +218,11 @@ function createApp(opts) {
   const cooldownMs = opts.emailCooldownMs != null ? opts.emailCooldownMs : EMAIL_COOLDOWN_MS;
   const trustProxy = opts.trustProxy != null ? !!opts.trustProxy : process.env.TRUST_PROXY === '1';
   const wl = Object.assign({}, WRITE_LIMITS, opts.writeLimits || {});
+  // 文书准备（README“文书准备”）：默认关着，环境变量 FORMS_ENABLED=1 或 opts.forms 打开。关着时相关接口一律 404，助手看不到相关工具，用旧的 D 类口径。
+  // formPolicy：覆盖 forms.FORM_POLICY（测试用）；allowDirectConfirm：允许管理员直接入驻的服务商（source direct，只在测试和 e2e 里有）确认文书准备
+  const formsOn = opts.forms != null ? !!opts.forms : process.env.FORMS_ENABLED === '1';
+  const formPolicy = opts.formPolicy || forms.FORM_POLICY;
+  const allowDirectConfirm = !!opts.allowDirectConfirm;
   // 旧的参数名（测试在用）：chatLimit、chatDailyLimit 是每个账号的两档，signupLimit 是每个来源地址
   if (opts.chatLimit || opts.chatDailyLimit) wl.chatUser = [opts.chatLimit || WRITE_LIMITS.chatUser[0], opts.chatDailyLimit || WRITE_LIMITS.chatUser[1]];
   if (opts.signupLimit) wl.signupIp = [opts.signupLimit];
@@ -269,6 +280,102 @@ function createApp(opts) {
   let delivering = Promise.resolve();
   // 期限提醒邮件的定时任务。这里只建好，不自己定时跑：npm start 按环境变量开定时器，测试直接调 remind()。
   // appUrl：邮件里的链接用的地址（字符串，或返回字符串的函数）；不传就是这个服务器自己监听的端口。
+  // ---- 文书准备：行政书士的工作台（/api/provider/inquiries/:id/form...） ----
+  // 只有行政书士（gyosei）、登记了许可编号、经入驻申请批准（apply）或老服务商（legacy）才能“确认”；核对可以先存。
+  const CONFIRM_ATTEST = '确认表示你已核对这些资料和文字；正式文书仍由你本人制作。报酬由你和用户直接约定，平台不按件收费。';
+  const confirmBlock = (p) => {
+    if (p.category !== 'gyosei') return '只有行政书士可以确认文书准备';
+    if (!p.licenseNo) return '要先登记行政书士的登录番号才能确认';
+    const src = (store.providerMeta(p.id) || {}).source;
+    if (!['apply', 'legacy'].includes(src) && !(allowDirectConfirm && src === 'direct')) return '经入驻申请审核的行政书士才能确认文书准备';
+    return null;
+  };
+  const providerForm = (p, q, seg, m, body) => {
+    if (!formsOn) throw new HttpError(404, '没有这个接口');
+    const f = store.inquiryFormOf(p.id, q.id);
+    if (!f) throw new HttpError(404, '这条咨询没有附文书准备');
+    const cur = store.getFormReview(q.id) || { fields: {}, judgment: {}, note: '', confirmedAt: null };
+    const view = (r) => ({ snapshot: f.snapshot, review: r, missing: forms.reviewMissing(f.snapshot, r), confirmBlocked: confirmBlock(p), attestText: CONFIRM_ATTEST, status: q.status });
+    if (!seg[5] && m === 'GET') return view(cur);
+    if (seg[5] === 'review' && !seg[6] && m === 'PUT') {
+      if (q.status === 'closed') throw new HttpError(409, '这条咨询已经结束');
+      if (cur.confirmedAt) throw new HttpError(409, '已经确认过；要修改请先撤销确认');
+      limit(rules(wl.provReview, 'prov-review', p.id), '保存得太频繁');
+      const r = forms.validateReview(f.snapshot, cur, body);
+      return view(store.saveFormReview(q.id, p.id, r));
+    }
+    if (seg[5] === 'confirm' && !seg[6] && m === 'POST') {
+      if (!body || typeof body !== 'object' || body.attest !== true || Object.keys(body).length !== 1) throw new HttpError(422, '确认时要声明：' + CONFIRM_ATTEST + '（body 为 { attest: true }）');
+      const why = confirmBlock(p); if (why) throw new HttpError(403, why);
+      if (q.status === 'closed') throw new HttpError(409, '这条咨询已经结束');
+      const miss = forms.reviewMissing(f.snapshot, cur);
+      if (!store.getFormReview(q.id) || miss.length) throw new HttpError(422, '还有没核对的栏目：' + (miss.join('、') || '全部'));
+      if (!store.confirmFormReview(q.id, { providerId: p.id, name: p.name, licenseNo: p.licenseNo, licenseBody: (store.providerMeta(p.id) || {}).licenseBody || '' })) throw new HttpError(409, '已经确认过');
+      return view(store.getFormReview(q.id));
+    }
+    if (seg[5] === 'confirm' && !seg[6] && m === 'DELETE') {
+      if (!store.unconfirmFormReview(q.id)) throw new HttpError(409, '还没有确认');
+      return view(store.getFormReview(q.id));
+    }
+    throw new HttpError(404, '没有这个接口');
+  };
+  // ---- 文书准备：用户这边（/api/users/:id/form-drafts...） ----
+  const todayIso = () => new Date(nowOf() || clock()).toISOString().slice(0, 10);
+  const formView = (u, d) => forms.userView(forms.formOf(d.formId), d, store.formReviewsOfDraft(u.id, d.id), formPolicy, { profile: u.profile, today: todayIso() });
+  const formDrafts = (u, seg, m, body) => {
+    if (!formsOn) throw new HttpError(404, '没有这个接口');
+    if (!seg[4] && m === 'GET') return store.listFormDrafts(u.id).map((d) => { const f = forms.formOf(d.formId); return Object.assign(d, { ja: f ? f.ja : d.formId, zh: f ? f.zh : '' }); });
+    if (!seg[4] && m === 'POST') {
+      const b = body || {};
+      for (const k of Object.keys(b)) if (k !== 'formId') throw new HttpError(422, '未知字段：' + k);
+      const form = typeof b.formId === 'string' ? forms.formOf(b.formId) : null;
+      if (!form) throw new HttpError(422, '没有这份表格');
+      if (store.countFormDrafts(u.id) >= forms.FORM_DRAFTS_MAX) throw new HttpError(409, '文书准备最多存 ' + forms.FORM_DRAFTS_MAX + ' 份，请先删掉不需要的');
+      limit(rules(wl.formNew, 'form-new', u.id), '新建得太频繁');
+      const d = store.createFormDraft(u.id, form.id, form.checkedOn, forms.prefillValues(form, u.profile, new Date(clock()).toISOString()));
+      return [201, formView(u, d)];
+    }
+    const d = seg[4] && !seg[5] ? store.getFormDraft(u.id, seg[4]) : null;
+    if (!d) throw new HttpError(404, '没有这份草稿');
+    const form = forms.formOf(d.formId);
+    if (!form) throw new HttpError(404, '这份表格已经不在文书准备里了');
+    if (m === 'GET') return formView(u, d);
+    if (m === 'DELETE') { store.deleteFormDraft(u.id, d.id); return [204, null]; }
+    if (m === 'PATCH') {
+      const b = body || {};
+      for (const k of Object.keys(b)) if (!['version', 'values', 'picks', 'asks', 'factsOk'].includes(k)) throw new HttpError(422, '未知字段：' + k);
+      if (!Number.isInteger(b.version)) throw new HttpError(422, 'version 须为整数（上次读到的版本号）');
+      if (b.values == null && b.picks == null && b.asks == null && b.factsOk == null) throw new HttpError(422, '没有要修改的内容');
+      const stale = () => [409, { error: '另一台设备改过，已读回最新内容，请再改一次', current: formView(u, store.getFormDraft(u.id, d.id)) }];
+      if (b.version !== d.version) return stale();
+      limit(rules(wl.formUser, 'form-u', u.id), '修改得太频繁');
+      const at = new Date(clock()).toISOString();
+      const vals = Object.assign({}, d.vals), judgment = Object.assign({}, d.judgment);
+      let n = 0;
+      if (b.values != null) { const r = forms.validateValues(form, b.values, 'page', d.vals, at); Object.assign(vals, r.set); r.cleared.forEach((k) => delete vals[k]); n += Object.keys(r.set).length + r.cleared.length; }
+      if (b.asks != null) { const r = forms.validateAsks(form, b.asks, at); Object.assign(vals, r); n += Object.keys(r).length; }
+      if (b.picks != null) { const r = forms.applyPicks(form, judgment, b.picks, at); Object.assign(judgment, r); n += Object.keys(r).length; }
+      if (b.factsOk != null) { const r = forms.applyFactsOk(form, judgment, b.factsOk); Object.assign(judgment, r); n += Object.keys(r).length; }
+      const action = b.values != null || b.asks != null ? 'form.values.save' : 'form.pick.save';
+      const nd = store.updateFormDraft(u.id, d.id, { vals, judgment }, b.version, action, { via: 'page', n });
+      if (!nd) return stale();
+      return formView(u, nd);
+    }
+    throw new HttpError(404, '没有这个接口');
+  };
+  // 发咨询时附上文书准备：返回 { formDraftId, formSnapshot, summary（没写摘要时的预填） }。规则见 README“文书准备”
+  const formAttach = (u, b) => {
+    if (!formsOn) throw new HttpError(422, '未知字段：formDraftId');
+    if (b.category !== 'gyosei') throw new HttpError(422, '文书准备只能交给行政书士');
+    const d = typeof b.formDraftId === 'string' ? store.getFormDraft(u.id, b.formDraftId) : null;
+    if (!d) throw new HttpError(404, '没有这份草稿');
+    if (b.formDraftVersion !== d.version) throw new HttpError(409, '发送之前文书准备又改过，请重新核对');
+    const form = forms.formOf(d.formId);
+    const inc = forms.judgmentIncomplete(form, d);
+    if (inc.length) throw new HttpError(422, '写法还没写完：' + inc.join('、') + '（每栏至少 2 个写法，请让助手接着写）');
+    return { d, form, snapshot: forms.buildSnapshot(form, d, clock()) };
+  };
+
   const appUrlOf = () => String((typeof opts.appUrl === 'function' ? opts.appUrl() : opts.appUrl) || 'http://localhost:' + ((server.address() || {}).port || 8787)).replace(/\/+$/, '');
   const scheduler = createScheduler({ store, clock, now: opts.now, appUrl: appUrlOf });
   // 展示费和新咨询通知。opts.billing、opts.notify 是 billingConfig、notifyConfig 的结果；不传就是默认值（不读环境变量）。
@@ -635,6 +742,7 @@ function createApp(opts) {
       if (seg[2] === 'inquiries' && !seg[3] && m === 'GET') return store.listInquiriesFor(p.id);
       if (seg[2] === 'inquiries' && seg[3]) {
         const q = store.inquiryOf(p.id, seg[3]); if (!q) throw new HttpError(404, '没有这条咨询');
+        if (seg[4] === 'form') return providerForm(p, q, seg, m, body);
         if (seg[4] === 'reply' && m === 'POST') {
           const t = body && body.text;
           if (typeof t !== 'string' || t.trim().length < 2 || t.length > 3000) throw new HttpError(422, '回复须为2至3000字');
@@ -650,6 +758,13 @@ function createApp(opts) {
         }
       }
       throw new HttpError(404, '没有这个接口');
+    }
+    // 文书准备的表格（不用登录）：列表和一份表格的全部栏目
+    if (seg[1] === 'forms' && formsOn && m === 'GET' && !seg[3]) {
+      const all = forms.loadForms();
+      if (!seg[2]) return { version: all.version, sheetLabel: forms.SHEET_LABEL, forms: all.list.map(forms.formSummary) };
+      const f = forms.formOf(seg[2]); if (!f) throw new HttpError(404, '没有这份表格');
+      return Object.assign({}, f, { paperText: forms.PAPER_TEXT, judgmentText: forms.JUDGMENT_TEXT, sheetLabel: forms.SHEET_LABEL });
     }
     if (seg[1] === 'providers' && seg[2] === 'categories' && m === 'GET') {
       // 所有服务商都只付固定的展示费，不按咨询数、成交或结果付费。feeModel 只区分标不标“含推广”：
@@ -680,7 +795,8 @@ function createApp(opts) {
       // 例外是“收回”类的操作：查看绑定的邮箱、关掉邮件提醒、解除邮箱（连同解除之前验证原来的邮箱）。不同意新条款的人也要能让我们不再给他发邮件、不再留着他的邮箱。
       // 解除邮箱要先验证原来的邮箱，所以“验证原邮箱以便解除”（action: 'remove'）的两步也算在收回里。
       // 清空助手的对话记录也算收回
-      const withdraw = (sub === 'chat' && !seg[4] && m === 'DELETE') || sub === 'email' && ((!seg[4] && (m === 'GET' || m === 'DELETE')) || (seg[4] === 'reminders' && !seg[5] && m === 'PUT' && !!body && body.on === false) ||
+      // 删除一份文书准备的草稿也算收回
+      const withdraw = (sub === 'chat' && !seg[4] && m === 'DELETE') || (sub === 'form-drafts' && !!seg[4] && !seg[5] && m === 'DELETE') || sub === 'email' && ((!seg[4] && (m === 'GET' || m === 'DELETE')) || (seg[4] === 'reminders' && !seg[5] && m === 'PUT' && !!body && body.on === false) ||
         (seg[4] === 'old' && (!seg[5] || (seg[5] === 'verify' && !seg[6])) && m === 'POST' && !!body && body.action === 'remove'));
       if (u.consentVersion !== termsVersion && !withdraw) throw new HttpError(409, '使用条款和隐私政策已更新（版本 ' + termsVersion + '）。请刷新页面，重新确认后继续使用');
       // ---- 邮箱：绑定、查看、解除 ----
@@ -847,6 +963,7 @@ function createApp(opts) {
       }
       // 助手的对话记录存在服务器上（每个账号一行，按整轮裁剪到最近几轮）。网页端只发新的一句，不再保存和带回历史，
       // 所以没法伪造助手说过的话或工具的结果。GET 返回能显示的文字（用户的话和助手的回答），DELETE 清空。
+      if (sub === 'form-drafts') return formDrafts(u, seg, m, body);
       if (sub === 'chat' && !seg[4] && m === 'GET') return { messages: assistant.displayHistory(store.getChat(u.id)) };
       if (sub === 'chat' && !seg[4] && m === 'DELETE') { if (store.clearChat(u.id)) store.audit('chat.clear'); return [204, null]; }
       if (sub === 'chat' && !seg[4] && m === 'POST') {
@@ -860,6 +977,9 @@ function createApp(opts) {
         if (typeof b.message !== 'string' || !b.message.trim() || b.message.length > 2000) throw new HttpError(422, 'message 须为1至2000字');
         // 对话内容会转给模型服务商，敏感号码在这里拦下
         assertNoSensitive(b.message, '消息');
+        // 文书准备打开时另拦在留卡号（用户可能照着表格念出来）
+        const fl = formsOn && forms.findFormSensitive(b.message);
+        if (fl) throw new HttpError(422, '消息里疑似含有' + fl + '。文书准备不收集' + fl + '，' + forms.PAPER_TEXT + '，请删掉后再发');
         // 上一句还在回答时直接 409，不算次数
         if (chatting.has(u.id)) throw new HttpError(409, '上一条还在回答，请等它答完再问');
         // 账号、来源地址、全站三组一起记：有一条满了就哪一组都不记（全站满了时反复重试不会耗掉自己的次数）。
@@ -879,14 +999,14 @@ function createApp(opts) {
           // 存着的历史再查一遍再用：形状不对（旧版本存的、库被改过）或者里面有疑似敏感号码（例如模型复述了号码）时整段丢掉重新开始，
           // 不把它转给模型。每一段文字都查：用户的话、助手的话、工具调用的参数、工具结果。
           let history;
-          try { history = assistant.validateHistory(store.getChat(u.id)); } catch (e) { history = []; }
-          if (assistant.historyTexts(history).some((t) => sensitiveLabel(t))) history = [];
+          try { history = assistant.validateHistory(store.getChat(u.id), { forms: formsOn }); } catch (e) { history = []; }
+          if (assistant.historyTexts(history).some((t) => sensitiveLabel(t) || (formsOn && forms.findFormSensitive(t)))) history = [];
           let r;
           // 整轮的总时限：到了就中断正在发的请求，不再发新的、不再执行工具（不替已经没人等的请求改数据）
           const ac = new AbortController(), deadline = setTimeout(() => ac.abort(assistant.abortError('deadline')), opts.chatDeadlineMs || assistant.CHAT_DEADLINE_MS);
           // 模型接口忙（429、529 overloaded、5xx）或连不上、超时、超过总时限，anthropicLLM 已经退避重试过：告诉用户稍后再试（503），不当成服务器内部错误。
           // retry-after：接口要求等的秒数（比重试时肯等的还长时 anthropicLLM 直接抛出），没有就是 30 秒
-          try { r = await assistant.chat({ user: u, store, now: nowOf() }, history, b.message, { llm, signal: ac.signal }); } catch (e) {
+          try { r = await assistant.chat({ user: u, store, now: nowOf(), forms: formsOn, formPolicy }, history, b.message, { llm, signal: ac.signal }); } catch (e) {
             if (e && typeof e.status === 'number' && (e.status === 0 || e.status === 429 || e.status >= 500)) {
               console.error('助手：模型接口 ' + (e.status || e.type));
               const after = e.wait > 0 ? Math.min(3600, Math.ceil(e.wait / 1000)) : 30;
@@ -898,30 +1018,39 @@ function createApp(opts) {
           if (store.getUser(u.id)) store.saveChat(u.id, assistant.trimHistory(r.messages));
           // draft：助手准备的咨询草稿（没有则为 null）。草稿没有发送，网页端显示给用户核对，用户同意后调 POST /inquiries。
           // pending：等用户确认的改动（对话里出现过服务商写的文字之后，助手改数据要用户在页面上点确认，确认时调 POST /chat/confirm）
-          return { text: r.text, category: r.category, toolCalls: r.toolCalls.map((t) => Object.assign({ name: t.name, ok: t.ok }, t.pending ? { pending: true } : {})), draft: r.draft, pending: r.pending || [] };
+          // formDraft：这一轮碰过的文书准备草稿 { draftId, formId }（页面上给“打开文书准备”的卡片）；hidden：回答里出现了稿的全文，已换成固定文字
+          return Object.assign({ text: r.text, category: r.category, toolCalls: r.toolCalls.map((t) => Object.assign({ name: t.name, ok: t.ok }, t.pending ? { pending: true } : {}, t.hidden ? { hidden: true } : {})), draft: r.draft, pending: r.pending || [] },
+            formsOn ? { formDraft: r.formDraft || null, hidden: !!r.hidden } : {});
         } finally { chatting.delete(u.id); }
       }
       // 用户确认助手准备的改动：body { tool, input }，tool 只能是改数据的那四个工具，和助手直接执行时走同一段代码（同样的校验）。
       // 只是替用户做他自己在页面上也能做的事，所以不需要别的凭据；返回 { ok, text }（做了什么）
       if (sub === 'chat' && seg[4] === 'confirm' && !seg[5] && m === 'POST') {
         const b = body || {};
-        if (typeof b.tool !== 'string' || !assistant.WRITE_TOOLS.has(b.tool)) throw new HttpError(422, 'tool 无效');
+        if (typeof b.tool !== 'string' || !assistant.WRITE_TOOLS.has(b.tool) || (!formsOn && assistant.FORM_TOOLS.has(b.tool))) throw new HttpError(422, 'tool 无效');
         if (b.tool === 'add_event') limit(rules(wl.evUser, 'ev-u', u.id), '记录得太频繁');
-        const ctx = { user: u, store, now: nowOf() };
+        if (assistant.FORM_TOOLS.has(b.tool)) limit(rules(wl.formUser, 'form-u', u.id), '修改得太频繁');
+        const ctx = { user: u, store, now: nowOf(), forms: formsOn, formPolicy };
         try {
-          const pr = assistant.prepareWrite(b.tool, b.input, ctx);
-          assistant.execTool(b.tool, pr.input, ctx);
-          return { ok: true, text: pr.text };
+          // save_form_drafts 只收 { pendingId }（稿的全文存在服务器上，见 assistant.confirmWrite）
+          return { ok: true, text: assistant.confirmWrite(b.tool, b.input, ctx).text };
         } catch (e) { if (e instanceof HttpError) throw e; throw new HttpError(422, e.message); }
       }
       if (sub === 'inquiries' && m === 'GET') return store.listInquiries(u.id);
       if (sub === 'inquiries' && m === 'POST') {
         const b = body || {};
         if (b.consent !== true) throw new HttpError(422, '发给服务商之前必须先让用户看过摘要并明确同意');
-        const q = validateInquiry(b, inquiryDeps); // 和助手准备草稿用同一套校验
+        // 附上文书准备（formDraftId + formDraftVersion）：发的是这一刻的快照；同一份草稿合计最多交给三家，同一家没结束的不重复发
+        const fa = b.formDraftId != null ? formAttach(u, b) : null;
+        const q = validateInquiry(fa && b.summary == null ? Object.assign({}, b, { summary: forms.summaryOf(fa.form, fa.d) }) : b, inquiryDeps); // 和助手准备草稿用同一套校验
+        if (fa) {
+          const had = store.formInquiryProviders(u.id, fa.d.id);
+          if (new Set(had.concat(q.providerIds)).size > 3) throw new HttpError(422, '同一份文书准备最多交给三家行政书士（已经交给过 ' + had.length + ' 家）');
+          if (q.providerIds.some((pid) => store.hasOpenFormInquiry(u.id, pid, fa.d.id))) throw new HttpError(409, '这份文书准备已经交给这家行政书士了，请在“找人帮忙”里等对方回复');
+        }
         if (q.providerIds.some((pid) => store.hasOpenInquiry(u.id, pid, q.summary))) throw new HttpError(409, '同样的内容已经发给这家服务商了，请在“找人帮忙”里等对方回复');
         limit(rules(wl.inqUser, 'inq-u', u.id).concat(rules(wl.inqIp, 'inq-ip', limIp(req)), ...q.providerIds.map((pid) => rules(wl.inqPair, 'inq-up', u.id, pid))), '发咨询太频繁');
-        return [201, { ids: q.providerIds.map((pid) => store.addInquiry(u.id, { providerId: pid, nodeId: q.nodeId, category: q.category, summary: q.summary })) }];
+        return [201, { ids: q.providerIds.map((pid) => store.addInquiry(u.id, Object.assign({ providerId: pid, nodeId: q.nodeId, category: q.category, summary: q.summary }, fa ? { formDraftId: fa.d.id, formSnapshot: fa.snapshot } : {}))) }];
       }
     }
     throw new HttpError(404, '没有这个接口');

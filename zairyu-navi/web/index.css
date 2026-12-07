@@ -187,3 +187,16 @@ a.rem-src{display:flex;font-size:12px}
 .sr-only{position:absolute !important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .doc-pick{text-align:left}
 .doc-pick[aria-pressed="true"]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+/* 文书准备（web/forms.js） */
+.fm-f{display:flex;flex-direction:column;gap:4px;padding:10px 0;border-top:1px solid var(--line)}
+.fm-f small{color:var(--mute)}
+.fm-f fieldset{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:6px 0;min-width:0}
+.fm-f legend{font-size:14px;font-weight:700}
+.fm-paper{margin:0;color:var(--mute);font-size:14px}
+.fm-txt,.draft-sum{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:13px;margin:4px 0;padding:8px 10px;border:1px solid var(--line);border-radius:8px}
+.fm-o{margin:6px 0}
+.fm-rv{margin:8px 0}
+.fm-d{margin-top:6px}
+.draft-form{font-size:13px;margin-top:6px}
+.msg-act{margin:4px 0 10px}
+.inq-form,.inq-review{display:block}
