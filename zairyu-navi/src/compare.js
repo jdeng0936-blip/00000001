@@ -255,12 +255,13 @@ function buildFormDrafts(field) {
 
 const BUILDERS = { 'pr-paths': (eng) => buildPrPaths(eng), goals: (eng) => buildGoals(eng), points: buildPoints, route: buildRoute };
 
-// 排序（纯函数）。priorities：用户选的重点（有先后）；by：这次临时按哪些重点排（不保存），不传就用 priorities
+// 排序（纯函数）。priorities：用户选的重点（有先后）；by：这次临时按哪些重点排（不保存），不传（null）就用 priorities
 // 1. 维度：用户选的重点对应的维度排前面（mine），其余按 DIMS 的顺序
 // 2. 选项：取第一个“能排序、并且每个没标待确认或资料整理中的选项都有数值 v”的重点维度，从小到大稳定排序；标了的一律排最后
 // 3. 都不满足就保持原来的顺序；从不写“最好”“推荐”
 function sortView(view, priorities, by) {
-  const pri = (Array.isArray(by) && by.length ? by : Array.isArray(priorities) ? priorities : []).filter((k) => Object.hasOwn(PRIORITIES, k));
+  // by 是数组（哪怕是空的）就用它：页面上把按钮全松开等于这次不按重点排
+  const pri = (Array.isArray(by) ? by : Array.isArray(priorities) ? priorities : []).filter((k) => Object.hasOwn(PRIORITIES, k));
   const labels = view.labels || {};
   const mineDims = [];
   for (const k of pri) for (const d of PRIORITIES[k].dims) if (view.dims.includes(d) && !mineDims.includes(d)) mineDims.push(d);

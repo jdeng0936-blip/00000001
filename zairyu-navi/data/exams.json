@@ -1,0 +1,185 @@
+{
+  "_说明": "日语考试和学习资源（src/exams.js、src/compare.js 的 exams、study 两种比较、“日语考试”页）。rows 和 data/nodes.json 同格式 [行名, 文字, v, legal?]：v=1 只在人打开官方页面核对原文之后（docs/content-drafts/README.md 的规则）；现在全部是 v=0（待核实，来源是 docs/content-drafts/jp-exams.md、jp-requirements.md、jp-learning.md 的搜索摘录）。legal=1 的行涉及法定期限或在留资格条件：待核实时数字隐去（和节点同一个规则，引擎的 hideRow）。日期只写资料原文里出现过的：sessions 的每个日期 { date, row } 都要以“Y年M月D日”的写法出现在那一行的文字里（test/exams-data.test.js 查）；资料里没有的写 null，由用户自己填。不写民间日语学校的名字，不写“考过就能拿到什么”“某个级别等于某个要求”。fee、perYear、result、effort、change 指向本考试的哪一行（比较时照引）；uses 是这个考试的结果在哪些目标里有资料（goal：hsp 高度人才积分、pr 永住、ssw 特定技能、nat 入籍），options 指 data/options.json 的方案，row 指 data/nodes.json 的行。",
+  "checkedOn": "2026-12-07",
+  "nextReviewOn": "2027-03-07",
+  "exams": [
+    {
+      "id": "jlpt",
+      "short": "JLPT",
+      "name": "日本语能力考试（JLPT）",
+      "ja": "日本語能力試験",
+      "org": "国际交流基金、日本国际教育支援协会（JEES）",
+      "format": "paper",
+      "scale": { "kind": "level", "levels": ["N1", "N2", "N3", "N4", "N5"], "score": { "min": 0, "max": 180 } },
+      "rows": [
+        ["级别", "分 N1 至 N5 五个级别，N1 最难、N5 最容易；结果有合格与否和总分", 0],
+        ["考试时间", "日本国内每年考两次，7月和12月，都在星期日。2026年第1回是2026年7月5日，第2回是2026年12月6日。2027年的考试日期还没有找到正式公布", 0],
+        ["报名方法", "在日本国内参加考试，通过 JEES 运营的网站 MyJLPT 在线报名；名额满了的话，报名期间内也可能提前截止。2026年第2回（12月）的报名期间改为2026年8月24日至2026年9月7日17时。2027年的报名期间还没有找到", 0],
+        ["考试费", "日本国内每次7,500日元，N1 至 N5 金额相同", 0],
+        ["成绩发布", "12月考试的成绩大约在次年1月下旬到1月底可以在网上查看；成绩通知书12月考试大约2月上旬寄出，7月考试大约9月上旬寄出。每次的日期以官方通知为准", 0],
+        ["认定结果及成绩证明书", "在日本国内考过的人可以通过 MyJLPT 向 JEES 申请，每份1,000日元，寄日本国内不另收邮费；确认入账后大约1到2周寄到，刚发布结果的时期可能要1个月左右", 0],
+        ["合格的有效期", "没有找到官方说明；公司、学校或行政手续可能要求一定年限以内的成绩，以提交对象的要求为准", 0],
+        ["次数的讨论", "政府在讨论增加考试次数、开发电脑考试方式，尚未决定；国际交流基金和 JEES 还没有正式公布", 0]
+      ],
+      "fee": { "row": "考试费" },
+      "perYear": { "row": "考试时间", "n": 2 },
+      "result": { "row": "成绩发布" },
+      "effort": { "row": "报名方法" },
+      "change": { "row": "次数的讨论" },
+      "sessions": [
+        { "id": "2026-12", "label": "2026年12月", "dates": { "applyOpen": { "date": "2026-08-24", "row": "报名方法" }, "applyClose": { "date": "2026-09-07", "row": "报名方法" }, "exam": { "date": "2026-12-06", "row": "考试时间" }, "result": null, "cert": null } },
+        { "id": "2027-07", "label": "2027年7月（日期未公布）", "dates": { "applyOpen": null, "applyClose": null, "exam": null, "result": null, "cert": null } },
+        { "id": "2027-12", "label": "2027年12月（日期未公布）", "dates": { "applyOpen": null, "applyClose": null, "exam": null, "result": null, "cert": null } }
+      ],
+      "uses": [
+        { "goal": "hsp", "options": ["points", "jlpt-n1"] },
+        { "goal": "hsp", "options": ["points", "jlpt-n2"] },
+        { "goal": "pr", "row": ["5-1", "日语能力"] },
+        { "goal": "ssw", "row": ["4-11", "特定技能1号的日语"] },
+        { "goal": "nat", "row": ["5-5", "法务局对条件的说明"] }
+      ],
+      "src": [["JEES 日本語能力試験", "https://info.jees-jlpt.jp/"], ["日本語能力試験 公式ウェブサイト", "https://www.jlpt.jp/"]]
+    },
+    {
+      "id": "bjt",
+      "short": "BJT",
+      "name": "BJT 商务日语能力测试",
+      "ja": "BJTビジネス日本語能力テスト",
+      "org": "日本汉字能力检定协会",
+      "format": "cbt",
+      "scale": { "kind": "score", "min": 0, "max": 800 },
+      "rows": [
+        ["考试方式", "在 Pearson VUE 的考试中心用电脑考试，日期可以随时预约", 0],
+        ["结果", "没有合格不合格，结果是0至800分的分数和 J5 至 J1+ 共6个等级；各等级的分数段没有找到官方说明", 0],
+        ["考试费", "日本国内：2026年4月1日以后申请的为8,000日元（含税），之前是7,000日元", 0]
+      ],
+      "fee": { "row": "考试费" },
+      "perYear": { "row": "考试方式", "cbt": true },
+      "result": null,
+      "effort": { "row": "考试方式" },
+      "change": null,
+      "sessions": [],
+      "uses": [{ "goal": "hsp", "unconfirmed": true }],
+      "pointsUnconfirmed": "BJT 按分数能否加分、加几分待核实（入管厅的积分计算表原文还没核对），确认之前不显示加分数字",
+      "src": [["日本漢字能力検定協会 BJT", "https://www.kanken.or.jp/bjt/"], ["Pearson VUE BJT", "https://www.pearsonvue.com/jp/ja/bjt.html"]]
+    },
+    {
+      "id": "jft",
+      "short": "JFT-Basic",
+      "name": "国际交流基金日本语基础测试（JFT-Basic）",
+      "ja": "国際交流基金日本語基礎テスト",
+      "org": "国际交流基金",
+      "format": "cbt",
+      "scale": { "kind": "score", "min": 0, "max": 250 },
+      "rows": [
+        ["考试方式", "国际交流基金为特定技能等就劳设计的初级日语考试，用电脑考试，考完马上知道结果；日本国内也可以考，在日本考试需要持有日本的在留资格（短期滞在也可以）；原则上每月实施", 0],
+        ["结果", "满分250分；从2026年8月起判定 A1、A2.1、A2.2 三段，各段的分数线以国际交流基金的说明为准", 0],
+        ["考试费", "日本国内10,000日元（含消费税相当额），海外各国不同", 0]
+      ],
+      "fee": { "row": "考试费" },
+      "perYear": { "row": "考试方式", "cbt": true },
+      "result": { "row": "考试方式" },
+      "effort": { "row": "考试方式" },
+      "change": null,
+      "sessions": [],
+      "uses": [{ "goal": "ssw", "row": ["4-11", "特定技能1号的日语"] }],
+      "src": [["国際交流基金 日本語の試験を受ける", "https://www.jpf.go.jp/j/project/japanese/test/"], ["国際交流基金 JFT-Basic", "https://www.jpf.go.jp/jft-basic/"]]
+    },
+    {
+      "id": "jtest",
+      "short": "J.TEST",
+      "name": "J.TEST 实用日本语检定",
+      "ja": "J.TEST実用日本語検定",
+      "org": "日本语检定协会",
+      "format": "paper",
+      "scale": { "kind": "none" },
+      "rows": [
+        ["考试时间", "每年考6次；具体日期本次没有找到", 0],
+        ["考试费", "没有找到", 0],
+        ["能用在哪里", "能不能用在某项在留手续上（例如特定技能、积分），以入管厅或提交对象的说明为准", 0]
+      ],
+      "fee": null,
+      "perYear": { "row": "考试时间", "n": 6 },
+      "result": null,
+      "effort": null,
+      "change": null,
+      "sessions": [],
+      "uses": [],
+      "src": [["文部科学省 日本語能力評価・試験等一覧", "https://www.mext.go.jp/a_menu/nihongo_kyoiku/kyoiku/hyoka_shiken/index.html"]]
+    },
+    {
+      "id": "nattest",
+      "short": "NAT-TEST",
+      "name": "NAT-TEST",
+      "ja": "NAT-TEST",
+      "org": "专门教育出版",
+      "format": "paper",
+      "scale": { "kind": "none" },
+      "rows": [
+        ["概要", "一种日语能力考试，文部科学省的“日本語能力評価・試験等一覧”里有收录；考试费、日期本次没有找到", 0],
+        ["能用在哪里", "能不能用在某项在留手续上（例如特定技能、积分），以入管厅或提交对象的说明为准", 0]
+      ],
+      "fee": null,
+      "perYear": null,
+      "result": null,
+      "effort": null,
+      "change": null,
+      "sessions": [],
+      "uses": [],
+      "src": [["文部科学省 日本語能力評価・試験等一覧", "https://www.mext.go.jp/a_menu/nihongo_kyoiku/kyoiku/hyoka_shiken/index.html"]]
+    }
+  ],
+  "routes": [
+    {
+      "id": "local",
+      "name": "地域的日语教室（市、国际交流协会）",
+      "rows": [
+        ["大阪市的识字・日语教室", "大阪市教育委员会在市内小学、中学、会馆等处设有识字・日本語教室，由志愿者等支持学习；对象是住在或在大阪市工作、16岁以上的人；要先通过大阪市行政オンラインシステム报名，不报名直接去教室不能参加；参加费页面上没有写", 0],
+        ["时间和等位", "教室大多每周一次、在工作日晚上，也有上午、星期六下午的；很多教室要等位，地点和时间以大阪市的一览为准", 0],
+        ["初学者课程", "面向第一次学日语的人的“にほんご こんにちは”：普通课程一年开3次、每期共20次，另有短期集中讲座和在线讲座；都要买上课用的教材，1,600日元；对象有条件，请看市的页面", 0],
+        ["大阪市以外", "大阪府内的日语教室多数由各市町村、当地的国际交流协会和民间团体开设，时间、费用、对象各不相同，要看住处所在市町村或国际交流协会的介绍", 0]
+      ],
+      "cells": { "costOnce": "初学者课程", "effort": "大阪市的识字・日语教室", "flex": "时间和等位" },
+      "src": [["大阪市 識字・日本語教室", "https://www.city.osaka.lg.jp/kyoiku/page/0000467220.html"], ["大阪府 識字・日本語学習", "https://www.pref.osaka.lg.jp/o180090/chikikyoiku/nihongo/index.html"]]
+    },
+    {
+      "id": "online",
+      "name": "公开的免费教材和网站（つなひろ、いろどり、みなと）",
+      "rows": [
+        ["つなひろ", "文化庁做的生活日语学习网站，以视频为主，学买东西、去政府窗口等生活场面里的日语；免费使用、不用注册，有中文（简体、繁体）", 0],
+        ["いろどり", "国际交流基金为在日本生活、工作的人做的日语课本，分入门、初级和初中级；不出版纸本，PDF 和音频可以在网站上免费下载", 0],
+        ["みなと", "国际交流基金运营的日语学习平台，显示语言有中文等；基本免费，有部分收费课程", 0]
+      ],
+      "cells": { "effort": "いろどり", "flex": "みなと", "language": "つなひろ" },
+      "src": [["つながるひろがる にほんごでのくらし", "https://tsunagarujp.bunka.go.jp/"], ["いろどり 生活の日本語", "https://www.irodori.jpf.go.jp/"], ["JFにほんごeラーニング みなと", "https://minato-jf.jp/"]]
+    },
+    {
+      "id": "nintei",
+      "name": "认定日本语教育机关",
+      "rows": [
+        ["制度", "日本語教育機関認定法施行后，文部科学大臣按“留学”“就労”“生活”三个课程分别认定日语教育机关；认定机关的信息在文部科学省的门户上用多种语言公布，可以按地区检索；没有认定的机关也可以教日语", 0],
+        ["课程的目标", "“就労”“生活”课程要设以 B1 以上为目标的课程，一部分可以在线授课；“留学”课程以 B2 以上为目标。这是对学校的要求，不是对学习者的保证", 0],
+        ["告示机关的过渡期", "原来的法务省告示机关要继续接收持“留学”资格的学生，要在2029年3月31日以前取得留学课程的认定", 0, 1]
+      ],
+      "cells": { "effort": "制度", "flex": "课程的目标" },
+      "src": [["文部科学省 日本語教育機関認定法ポータル", "https://www.nihongokyouiku.mext.go.jp/top"], ["文部科学省 認定日本語教育機関の認定等について", "https://www.mext.go.jp/content/20250117-mxt_nihongo01-000034783_01.pdf"]]
+    },
+    {
+      "id": "school",
+      "name": "民间日语学校（不写校名）",
+      "rows": [
+        ["怎么查", "学费、上课时间因学校而不同；选学校时可以在文部科学省的门户上查是否认定、看公开的课程信息。本应用不列学校名，也不评价哪家好", 0]
+      ],
+      "cells": { "effort": "怎么查" },
+      "src": [["文部科学省 日本語教育機関認定法ポータル", "https://www.nihongokyouiku.mext.go.jp/top"]]
+    }
+  ],
+  "resources": [
+    { "id": "osaka-shi-class", "area": "osaka-shi", "kind": "class", "title": "大阪市的识字・日语教室", "text": "住在或在大阪市工作、16岁以上的人可以报名；要先在网上报名，等教室联系，不要直接去教室", "v": 0, "src": ["大阪市 識字・日本語教室", "https://www.city.osaka.lg.jp/kyoiku/page/0000467220.html"] },
+    { "id": "osaka-pref-class", "area": "osaka-other", "kind": "class", "title": "大阪府内（大阪市以外）的日语教室", "text": "多数由各市町村和当地的国际交流协会开设，看住处所在市町村或国际交流协会的介绍", "v": 0, "src": ["大阪府 識字・日本語学習", "https://www.pref.osaka.lg.jp/o180090/chikikyoiku/nihongo/index.html"] },
+    { "id": "tsunahiro", "area": "", "kind": "material", "title": "つなひろ（文化庁的生活日语网站）", "text": "视频为主，学生活场面里的日语；免费、不用注册，有中文", "v": 0, "src": ["つながるひろがる にほんごでのくらし", "https://tsunagarujp.bunka.go.jp/"] },
+    { "id": "irodori", "area": "", "kind": "material", "title": "いろどり 生活の日本語（国际交流基金）", "text": "课本的 PDF 和音频可以免费下载", "v": 0, "src": ["いろどり 生活の日本語", "https://www.irodori.jpf.go.jp/"] },
+    { "id": "minato", "area": "", "kind": "material", "title": "JFにほんごeラーニング みなと（国际交流基金）", "text": "学习平台，显示语言有中文；基本免费，有部分收费课程", "v": 0, "src": ["JFにほんごeラーニング みなと", "https://minato-jf.jp/"] },
+    { "id": "nintei-portal", "area": "", "kind": "search", "title": "查认定日本语教育机关（文部科学省的门户）", "text": "可以按地区检索认定的日语教育机关、看公开的课程信息", "v": 0, "src": ["日本語教育機関認定法ポータル", "https://www.nihongokyouiku.mext.go.jp/top"] }
+  ]
+}

@@ -150,6 +150,8 @@ test('排序：重点的维度排前面；每个没标记的选项都有数值�
   // by 临时换排法，不改 priorities 本身以外的东西
   v = compare.sortView(fake([a, b, c]), ['cost'], ['fast']);
   assert.deepEqual(v.options.map((o) => o.key), ['c', 'a', 'b']); assert.deepEqual(v.priorities, ['fast']);
+  v = compare.sortView(fake([c, a, b]), ['cost'], []);
+  assert.deepEqual(v.priorities, [], 'by 是空数组：这次不按重点排'); assert.deepEqual(v.options.map((o) => o.key), ['c', 'a', 'b']);
   for (const pri of [['cost'], ['fast'], ['safe'], [], ['jp', 'cost']]) { const w = compare.sortView(fake([u, a, p, b]), pri); assert.deepEqual(w.options.slice(-2).map((o) => o.key), ['u', 'p']); assertNoRank(w.order.text); }
 });
 
