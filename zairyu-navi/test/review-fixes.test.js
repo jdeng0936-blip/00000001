@@ -176,7 +176,7 @@ test('离目标还差什么的日语一项：资料写的是日语的说明（�
   const p = Object.assign({}, SELF, { jp: 'low' });
   const g = eng(p).goalGaps().find((x) => x.key === 'jp');
   assert.match(g.data, /日语能力/); assert.doesNotMatch(g.data, /核实前不显示具体数字/);
-  assert.equal(g.state, 'todo'); assert.match(g.mine, /可能不足/); assert.equal(g.href, '#route'); assert.equal(g.node, '5-1');
+  assert.equal(g.state, 'todo'); assert.match(g.mine, /可能不足/); assert.equal(g.href, '#exams'); assert.equal(g.node, '5-1');
   assert.equal(eng(SELF).goalGaps().find((x) => x.key === 'jp').state, 'ok');
   const rows = eng(SELF).prCheck().rows;
   for (const k of ['单次出国', '近10年累计出国', '日语能力']) { const r = rows.find((x) => x[0] === k); assert.ok(r[5] && r[5] !== '达到', k); }

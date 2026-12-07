@@ -810,7 +810,7 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
     if(r.formDraft&&typeof r.formDraft.draftId==="string"&&window.FORMS&&FORMS.on()){var id=r.formDraft.draftId;row.appendChild(actBtn("打开文书准备",function(){closeDrawer();FORMS.open(id).catch(function(e){toast(why(e))})}))}
     if(r.category==="D"||r.category==="E")row.appendChild(actBtn("找行政书士",function(){closeDrawer();$("pv-cat").value="gyosei";PVNODE=null;location.hash="#providers";loadProv().catch(function(e){toast(why(e))})}));
     // 助手直接记下的（不用确认的那些）：说一声记在哪里，点“改”去改
-    var W={update_profile:["我的情况","#route"],mark_done:["任务进度","#route"],add_trip:["出国记录","#goal"],add_event:["提醒里的期限","#reminders"],record_payment:["缴费记录","#ledger"]},seen={};
+    var W={update_profile:["我的情况","#route"],mark_done:["任务进度","#route"],add_trip:["出国记录","#goal"],add_event:["提醒里的期限","#reminders"],record_payment:["缴费记录","#ledger"],save_exam_plan:["考试计划","#exams"],record_exam_result:["考试成绩","#exams"]},seen={};
     (r.toolCalls||[]).forEach(function(t){var w=W[t.name];if(!w||!t.ok||t.pending||seen[t.name])return;seen[t.name]=1;var a=el("a",null,"刚记下的："+w[0]+"（改）");a.href=w[1];a.onclick=function(){closeDrawer();if(t.name==="update_profile")$("prof").open=true};row.appendChild(a)});
     if(row.childNodes.length){$("chat").appendChild(row);$("chat").scrollTop=$("chat").scrollHeight}
   }

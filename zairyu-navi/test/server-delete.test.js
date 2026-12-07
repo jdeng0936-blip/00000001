@@ -52,6 +52,8 @@ test('删除账号：每张带 user_id 的表都清空（以后加的表自动�
       store.addFormPending(x.id, d.id, 'reason', { tool: 'save_form_drafts', input: {} });
       store.logDone(x.id, '1-1', '2026-12-04', '2026-11-28');
       store.upsertLedger(x.id, { kind: 'pension', period: '2026-10', via: 'self', paidOn: '2026-11-20', onTime: 'unknown', receipt: '蓝色文件夹' });
+      store.addExamPlan(x.id, { examId: 'jlpt', sessionId: '2026-12', target: 'N2', dates: { exam: { date: '2026-12-06', src: 'user' } } });
+      store.addExamResult(x.id, { examId: 'jlpt', takenOn: '2026-07-05', level: 'N2', score: 120, passed: 'yes', note: '证书在文件夹里' });
     }
     // 带 user_id 列的表（留痕 audit 除外：删除时 user_id 改成空，下面单独查）
     const count = () => {
@@ -61,7 +63,7 @@ test('删除账号：每张带 user_id 的表都清空（以后加的表自动�
     };
     const before = count();
     const tables = Object.keys(before);
-    for (const t of ['chat_history', 'events', 'inquiries', 'sessions', 'user_emails', 'email_challenges', 'outbox', 'reminder_sends', 'form_drafts', 'form_pending', 'done_log', 'ledger_items']) assert.ok(tables.includes(t), t);
+    for (const t of ['chat_history', 'events', 'inquiries', 'sessions', 'user_emails', 'email_challenges', 'outbox', 'reminder_sends', 'form_drafts', 'form_pending', 'done_log', 'ledger_items', 'exam_plans', 'exam_results']) assert.ok(tables.includes(t), t);
     assert.ok(!tables.includes('audit'));
     for (const t of tables) assert.ok(before[t] > 0, t + ' 要先有这个账号的行，才查得出删没删');
     store.deleteUser(u.id);

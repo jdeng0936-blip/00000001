@@ -16,6 +16,7 @@ const { createBilling, billingConfig, prepareFor, CHECK_METHODS, FREE, NO_REG_NO
 const { createNotifier, notifyConfig } = require('./notifier');
 const forms = require('./forms');
 const compare = require('./compare');
+const exams = require('./exams');
 
 // 使用条款和隐私政策的版本。文本改了就改这个版本号：老用户下次打开时要重新同意，同意之前只能读取或删除自己的数据。
 // TERMS_CHANGES 是给老用户看的“这次改了什么”，和版本号一起改。
@@ -71,7 +72,9 @@ const WRITE_LIMITS = {
   provReview: [{ max: 200, windowMs: HOUR }],
   // 缴费记录：逐期保存每个账号 1 小时 120 次、24 小时 600 次；补记（一次最多 60 期）1 小时 10 次、24 小时 30 次
   ledgerUser: [{ max: 120, windowMs: HOUR }, { max: 600, windowMs: 24 * HOUR }],
-  ledgerBulk: [{ max: 10, windowMs: HOUR }, { max: 30, windowMs: 24 * HOUR }]
+  ledgerBulk: [{ max: 10, windowMs: HOUR }, { max: 30, windowMs: 24 * HOUR }],
+  // 日语考试的计划和成绩（页面和助手合计）：每个账号 1 小时 30 次、24 小时 150 次
+  examUser: [{ max: 30, windowMs: HOUR }, { max: 150, windowMs: 24 * HOUR }]
 };
 const CHAT_DAILY_MAX = 5000;
 // 发到“还没验证过的邮箱”的验证码（绑定新邮箱、入驻申请）全站合计每小时的上限：这两种谁都能填任意地址，
@@ -192,8 +195,8 @@ function acceptsGzip(h) {
 // 一行一个 JSON：时间、请求编号、方法、路由的模板（/api/users/:id/plan，不是真实地址）、状态码、耗时。
 // 不写请求体、查询参数（退订链接的令牌在查询参数里）、令牌、邮箱；来源地址只在 TRUST_PROXY=1 时写，并且截短（IPv4 去掉最后一段，IPv6 只留前 3 段）。
 // 路由模板：已知的固定段原样写，其余（账号编号、节点编号、申请编号等）按前一段换成参数名，所以日志里不会出现用户能随意写进去的内容。
-const ROUTE_WORDS = new Set(['admin', 'reject', 'old', 'verify', 'reminders', 'run', 'me', 'invoices', 'inquiries', 'code', 'providers', 'done', 'void', 'status', 'request-changes', 'reply', 'paid', 'approve', 'active', 'notify', 'webhook', 'recover', 'outbox', 'open', 'categories', 'billing', 'applications', 'users', 'unsubscribe', 'terms', 'provider-unsubscribe', 'provider-terms', 'provider-claim', 'provider-apply', 'provider', 'options', 'nodes', 'links', 'health', 'ready', 'event-types', 'auth', 'consent', 'email', 'sessions', 'events', 'state', 'profile', 'tasks', 'plan', 'advice', 'pr-check', 'city', 'chat', 'confirm', 'forms', 'form-drafts', 'form', 'review', 'roadmap', 'year-summary', 'ledger', 'backfill', 'pr-timeline', 'kb-gaps', 'compare', 'meta']);
-const ROUTE_PARAM = { users: ':id', tasks: ':nodeId', events: ':eid', options: ':topic', nodes: ':id', inquiries: ':id', providers: ':id', applications: ':id', invoices: ':id', 'provider-apply': ':ref', webhook: ':method', forms: ':formId', 'form-drafts': ':did', ledger: ':kind', compare: ':kind', pension: ':period', health: ':period', jumin: ':period' };
+const ROUTE_WORDS = new Set(['admin', 'reject', 'old', 'verify', 'reminders', 'run', 'me', 'invoices', 'inquiries', 'code', 'providers', 'done', 'void', 'status', 'request-changes', 'reply', 'paid', 'approve', 'active', 'notify', 'webhook', 'recover', 'outbox', 'open', 'categories', 'billing', 'applications', 'users', 'unsubscribe', 'terms', 'provider-unsubscribe', 'provider-terms', 'provider-claim', 'provider-apply', 'provider', 'options', 'nodes', 'links', 'health', 'ready', 'event-types', 'auth', 'consent', 'email', 'sessions', 'events', 'state', 'profile', 'tasks', 'plan', 'advice', 'pr-check', 'city', 'chat', 'confirm', 'forms', 'form-drafts', 'form', 'review', 'roadmap', 'year-summary', 'ledger', 'backfill', 'pr-timeline', 'kb-gaps', 'compare', 'meta', 'exams', 'effects', 'exam-plans', 'exam-results']);
+const ROUTE_PARAM = { users: ':id', tasks: ':nodeId', events: ':eid', options: ':topic', nodes: ':id', inquiries: ':id', providers: ':id', applications: ':id', invoices: ':id', 'provider-apply': ':ref', webhook: ':method', forms: ':formId', 'form-drafts': ':did', ledger: ':kind', compare: ':kind', 'exam-plans': ':pid', 'exam-results': ':rid', pension: ':period', health: ':period', jumin: ':period' };
 function routeOf(pathname, webFiles) {
   if (!pathname.startsWith('/api/')) return pathname === '/' ? '/' : webFiles.has(pathname.slice(1)) ? pathname : '/*';
   const seg = pathname.split('/').filter(Boolean);
@@ -542,6 +545,8 @@ function createApp(opts) {
       return full(n);
     }
     if (seg[1] === 'options' && m === 'GET' && seg[2]) return optionsOf(ref, seg[2], url);
+    // 日语考试的资料（不用登录）：按上线规则处理过（待核实的照标，涉及在留条件的数字隐去）；日期只写资料里出现过的
+    if (seg[1] === 'exams' && !seg[2] && m === 'GET') { const X = ref.examData(); return { exams: X.exams, routes: X.routes, resources: X.resources, checkedOn: X.checkedOn, nextReviewOn: X.nextReviewOn, note: '资料全部待核实，请以各考试和各机关的官网为准；平台不代报名，也不保证考试结果。' }; }
     // 多方案比较的维度、重点和依据的标签（页面画“你最看重什么”和图例用）
     if (seg[1] === 'compare' && seg[2] === 'meta' && !seg[3] && m === 'GET') return compare.meta();
     // 每个环节可以找哪类服务商（网页“找人帮忙”的对照表）
@@ -903,7 +908,8 @@ function createApp(opts) {
       // 清空助手的对话记录也算收回
       // 删除一份文书准备的草稿也算收回
       // 删除缴费记录（一期或全部）也算收回
-      const withdraw = (sub === 'chat' && !seg[4] && m === 'DELETE') || (sub === 'ledger' && m === 'DELETE' && (!seg[4] || (!!seg[5] && !seg[6]))) || (sub === 'form-drafts' && !!seg[4] && !seg[5] && m === 'DELETE') || sub === 'email' && ((!seg[4] && (m === 'GET' || m === 'DELETE')) || (seg[4] === 'reminders' && !seg[5] && m === 'PUT' && !!body && body.on === false) ||
+      // 删除日语考试的计划或成绩也算收回
+      const withdraw = (['exam-plans', 'exam-results'].includes(sub) && !!seg[4] && !seg[5] && m === 'DELETE') || (sub === 'chat' && !seg[4] && m === 'DELETE') || (sub === 'ledger' && m === 'DELETE' && (!seg[4] || (!!seg[5] && !seg[6]))) || (sub === 'form-drafts' && !!seg[4] && !seg[5] && m === 'DELETE') || sub === 'email' && ((!seg[4] && (m === 'GET' || m === 'DELETE')) || (seg[4] === 'reminders' && !seg[5] && m === 'PUT' && !!body && body.on === false) ||
         (seg[4] === 'old' && (!seg[5] || (seg[5] === 'verify' && !seg[6])) && m === 'POST' && !!body && body.action === 'remove'));
       if (u.consentVersion !== termsVersion && !withdraw) throw new HttpError(409, '使用条款和隐私政策已更新（版本 ' + termsVersion + '）。请刷新页面，重新确认后继续使用');
       // ---- 邮箱：绑定、查看、解除 ----
@@ -1061,6 +1067,63 @@ function createApp(opts) {
         }
         throw new HttpError(404, '没有这个接口');
       }
+      // ---- 日语考试：计划（日期只用资料里的和你填的）、成绩（不记受验番号）、结果对各目标的影响（自测） ----
+      if (sub === 'exams') {
+        if (!seg[4] && m === 'GET') {
+          const e = engineFor(u), v = e.examView();
+          return Object.assign(v, { effects: v.latestPassed ? e.examEffects(v.latestPassed.examId, v.latestPassed.level, v.latestPassed.score) : [] });
+        }
+        if (seg[4] === 'effects' && !seg[5] && m === 'GET') {
+          const e = engineFor(u), X = e.examData(), ex = exams.examOf(X, url.searchParams.get('exam'));
+          if (!ex) throw new HttpError(422, 'exam 须为 ' + X.exams.map((x) => x.id).join('、') + ' 之一');
+          const lv = url.searchParams.get('level'), sc = url.searchParams.get('score');
+          let level = null, score = null;
+          if (lv) { if (!ex.scale || ex.scale.kind !== 'level' || !ex.scale.levels.includes(lv.toUpperCase())) throw new HttpError(422, 'level 无效'); level = lv.toUpperCase(); }
+          if (sc) { const r = ex.scale && (ex.scale.kind === 'score' ? ex.scale : ex.scale.score); if (!r || !/^\d{1,4}$/.test(sc) || +sc < r.min || +sc > r.max) throw new HttpError(422, 'score 无效'); score = +sc; }
+          return { exam: ex.id, level, score, effects: e.examEffects(ex.id, level, score), selfTest: true, note: '自测，不是能否获批的判断；什么都没有保存。' };
+        }
+        throw new HttpError(404, '没有这个接口');
+      }
+      if (sub === 'exam-plans' || sub === 'exam-results') {
+        const X = engineFor(u).examData(), today = jstTodayIso(), plans = sub === 'exam-plans';
+        const view = () => engineFor(store.getUser(u.id)).examView();
+        if (seg[4] && !seg[5] && m === 'DELETE') {
+          if (!(plans ? store.deleteExamPlan(u.id, seg[4]) : store.deleteExamResult(u.id, seg[4]))) throw new HttpError(404, plans ? '没有这份考试计划' : '没有这条考试记录');
+          return [204, null];
+        }
+        if (plans && !seg[4] && m === 'POST') {
+          const p = exams.validatePlan(body, X, today);
+          limit(rules(wl.examUser, 'exam-u', u.id), '记录得太频繁');
+          let saved;
+          try { saved = store.addExamPlan(u.id, p, exams.PLANS_MAX); } catch (err) { if (err && err.status === 409) throw new HttpError(409, err.message); throw err; }
+          return [201, { plan: view().plans.find((x) => x.id === saved.id) }];
+        }
+        if (plans && seg[4] && !seg[5] && m === 'PUT') {
+          const had = store.getExamPlan(u.id, seg[4]);
+          if (!had) throw new HttpError(404, '没有这份考试计划');
+          const p = exams.validatePlanPatch(body, had, X, today);
+          limit(rules(wl.examUser, 'exam-u', u.id), '记录得太频繁');
+          store.updateExamPlan(u.id, had.id, p);
+          return { plan: view().plans.find((x) => x.id === had.id) };
+        }
+        if (!plans && ((!seg[4] && m === 'POST') || (seg[4] && !seg[5] && m === 'PUT'))) {
+          // apply：用这个结果更新“我的情况”里的日语水平（JLPT 合格才改；比原来低的先返回 needConfirm，带 allowDowngrade: true 再提交才改）
+          const b = Object.assign({}, body || {}), apply = b.apply === true, allowDowngrade = b.allowDowngrade === true;
+          if (b.apply != null && typeof b.apply !== 'boolean') throw new HttpError(422, 'apply 须为 true 或 false');
+          delete b.apply; delete b.allowDowngrade;
+          limit(rules(wl.examUser, 'exam-u', u.id), '记录得太频繁');
+          let r;
+          try {
+            r = exams.applyResult({ store, user: u, data: X, todayIso: today, finishProfilePatch, validateProfilePatch }, b, { apply, allowDowngrade, resultId: seg[4] || null });
+          } catch (err) { if (err && err.status === 409 && !(err instanceof HttpError)) throw new HttpError(409, err.message); throw err; }
+          const out = { result: view().results.find((x) => x.id === r.result.id) || r.result, applied: r.applied };
+          if (r.applied) Object.assign(out, { profile: r.profile, version: r.version });
+          if (r.needConfirm) out.needConfirm = r.needConfirm;
+          if (r.same) out.same = true;
+          return seg[4] ? out : [201, out];
+        }
+        throw new HttpError(404, '没有这个接口');
+      }
       // 从今天到最早时点（永驻）：里程碑和会打断计算的事，只用资料和你记录的日期
       if (sub === 'pr-timeline' && !seg[4] && m === 'GET') return engineFor(u).prTimeline();
       if (sub === 'state' && m === 'PUT') {
@@ -1212,6 +1275,7 @@ function createApp(opts) {
         if (typeof b.tool !== 'string' || !assistant.WRITE_TOOLS.has(b.tool) || (!formsOn && assistant.FORM_TOOLS.has(b.tool))) throw new HttpError(422, 'tool 无效');
         if (b.tool === 'add_event') limit(rules(wl.evUser, 'ev-u', u.id), '记录得太频繁');
         if (b.tool === 'record_payment') limit(rules(wl.ledgerUser, 'ledger-u', u.id), '记录得太频繁');
+        if (b.tool === 'save_exam_plan' || b.tool === 'record_exam_result') limit(rules(wl.examUser, 'exam-u', u.id), '记录得太频繁');
         if (assistant.FORM_TOOLS.has(b.tool)) limit(rules(wl.formUser, 'form-u', u.id), '修改得太频繁');
         const ctx = { user: u, store, now: nowOf(), forms: formsOn, formPolicy };
         try {

@@ -36,6 +36,8 @@
 | 4-8 孩子上学和儿童手当 | todo | todo | todo | todo | todo | locked |
 | 4-9 回国和长期离开日本 | todo | todo | todo | todo | todo | locked |
 | 4-10 保育所申请 | todo | todo | todo | todo | todo | locked |
+| 4-11 日语考试和在留手续 | ref 整理中 | ref 整理中 | ref 整理中 | ref 整理中 | ref 整理中 | ref 整理中 |
+| 4-12 学日语：地域的日语教室和公开教材 | ref 整理中 | ref 整理中 | ref 整理中 | ref 整理中 | ref 整理中 | ref 整理中 |
 | 5-1 永驻条件自查 | todo | todo | na | na | na | locked |
 | 5-2 永驻材料准备 | todo | todo | na | na | na | locked |
 | 5-3 永驻的维持 | locked | locked | locked | locked | locked | locked |

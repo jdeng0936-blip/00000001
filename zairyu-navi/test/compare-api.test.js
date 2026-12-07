@@ -70,7 +70,8 @@ test('GET /api/users/:id/compare/:kind：按这个人选的重点排列；?by= �
     assert.deepEqual((await s.call('GET', `/api/users/${u.id}`, null, u.token)).body.profile.priorities, ['fast', 'cost'], 'by 不保存');
     for (const k of ['goals', 'route']) assert.equal((await G(k)).status, 200, k);
     assert.equal((await G('nope')).status, 404);
-    assert.equal((await G('exams')).status, 404, '这一期还没有日语考试的比较');
+    assert.equal((await G('contact')).status, 404, '这一期还没有联系方式的比较');
+    assert.equal((await G('exams')).status, 200, 'PART 1 加了日语考试的比较');
     assert.deepEqual((await G('pr-paths?by=')).body.priorities, [], 'by 空着：这次不按重点排');
     for (const bad of ['rich', 'cost,cost', 'cost,,fast']) assert.equal((await G('pr-paths?by=' + bad)).status, 422, bad);
     assert.equal((await G('pr-paths', null)).status, 401);

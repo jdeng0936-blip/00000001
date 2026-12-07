@@ -111,6 +111,15 @@ function createStore(file, opts) {
     -- via：self 自己交、company 公司代扣、exempt 免除或猶予（用户自己说的）、none 不是对象。due_src：rule 按已核实的资料算的、user 用户照缴款单填的。
     -- on_time：yes、late、unknown（有缴纳日和期限时由服务器算，补记时由用户说）。backfill：补记的。删除账号时一并删除；内容不进留痕。
     CREATE TABLE IF NOT EXISTS ledger_items (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL, period TEXT NOT NULL, via TEXT NOT NULL, due TEXT, due_src TEXT, paid_on TEXT, on_time TEXT, method TEXT, receipt TEXT, backfill INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE (user_id, kind, period));
+    -- exam_plans：日语考试的计划（用户自己建的，src/exams.js）。exam_id、session_id 指 data/exams.json；target 只收级别（N1…）或分数，没有自由文字；
+    -- dates 只存用户自己填的日期 { applyOpen|applyClose|exam|result|cert: { date, src: 'user', from?: 'data'（核对官网后记下的） } }，资料里的日期读的时候按 exams.json 取。
+    -- 不记受验番号。每人最多 10 份（src/exams.js 的 PLANS_MAX）。删除账号时一并删除；留痕只记动作，不记考试名和日期。
+    CREATE TABLE IF NOT EXISTS exam_plans (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, exam_id TEXT NOT NULL, session_id TEXT, target TEXT, dates TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS exam_plans_user ON exam_plans (user_id);
+    -- exam_results：日语考试的成绩（用户自己记的）。passed：yes 合格、no 不合格、na 没有合格不合格（BJT 等只有分数）。note 是备注（60 字以内，过敏感检查，不收受验番号和 7 位以上的数字）。
+    -- applied：用这条结果改过“我的情况”里的日语水平。每人最多 30 条（RESULTS_MAX）。删除账号时一并删除。
+    CREATE TABLE IF NOT EXISTS exam_results (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, exam_id TEXT NOT NULL, taken_on TEXT, session_id TEXT, level TEXT, score INTEGER, passed TEXT NOT NULL, cert_on TEXT, note TEXT, applied INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS exam_results_user ON exam_results (user_id);
     -- kb_gaps：助手回答里说了“资料库暂无”的次数，按天（日本时间）、问题类别（A 至 G 或 ?）和回答里提到的节点编号（逗号分隔，排好序）合计。
     -- 不带账号、不带对话内容、不精确到时刻：和账号没有关联，所以删除账号时不用删；保存 400 天，之后由 purgeExpired 删掉。给管理后台看哪里缺资料。
     CREATE TABLE IF NOT EXISTS kb_gaps (day TEXT NOT NULL, category TEXT NOT NULL, nodes TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (day, category, nodes));
@@ -130,6 +139,7 @@ function createStore(file, opts) {
   if (!cols('events').includes('done_on')) db.exec('ALTER TABLE events ADD COLUMN done_on TEXT');
   const migrated = () => cols('users').includes('version') && ['form_draft_id', 'form_snapshot'].every((c) => cols('inquiries').includes(c)) && cols('form_reviews').includes('attested_at') && cols('events').includes('done_on');
   const now = () => new Date(clock()).toISOString();
+  let txDepth = 0;
   const isoOf = (ms) => new Date(ms).toISOString();
   const hash = (t) => crypto.createHash('sha256').update(t).digest('hex');
   const newToken = () => crypto.randomBytes(32).toString('base64url');
@@ -137,6 +147,10 @@ function createStore(file, opts) {
   const row = (u) => u && { id: u.id, createdAt: u.created_at, consentVersion: u.consent_version, profile: Object.assign({}, EMPTY_PROFILE, { cond: {} }, JSON.parse(u.profile)), done: JSON.parse(u.done), plan: JSON.parse(u.plan), auth: JSON.parse(u.auth), version: u.version || 0 };
   // 缴费记录的一行。不带 user_id
   const lrow = (r) => r ? { kind: r.kind, period: r.period, via: r.via, due: r.due || null, dueSrc: r.due_src || null, paidOn: r.paid_on || null, onTime: r.on_time || null, method: r.method || null, receipt: r.receipt || '', backfill: !!r.backfill, updatedAt: r.updated_at } : null;
+  // 日语考试的计划和成绩的一行。不带 user_id
+  const jsonOr = (t, d) => { try { const v = JSON.parse(t); return v && typeof v === 'object' ? v : d; } catch (e) { return d; } };
+  const eprow = (r) => r ? { id: r.id, examId: r.exam_id, sessionId: r.session_id || null, target: r.target || null, dates: jsonOr(r.dates, {}), createdAt: r.created_at, updatedAt: r.updated_at } : null;
+  const errow = (r) => r ? { id: r.id, examId: r.exam_id, takenOn: r.taken_on || null, sessionId: r.session_id || null, level: r.level || null, score: r.score == null ? null : r.score, passed: r.passed, certOn: r.cert_on || null, note: r.note || '', applied: !!r.applied, createdAt: r.created_at, updatedAt: r.updated_at } : null;
   const ledgerWrite = (userId, it, had) => {
     const t = now(), v = [it.via, it.due || null, it.due ? (it.dueSrc || null) : null, it.paidOn || null, it.onTime || null, it.method || null, it.receipt || null, it.backfill ? 1 : 0];
     if (had) db.prepare('UPDATE ledger_items SET via=?, due=?, due_src=?, paid_on=?, on_time=?, method=?, receipt=?, backfill=?, updated_at=? WHERE id=?').run(...v, t, had.id);
@@ -243,6 +257,8 @@ function createStore(file, opts) {
         db.prepare('DELETE FROM events WHERE user_id=?').run(id);
         db.prepare('DELETE FROM done_log WHERE user_id=?').run(id);
         db.prepare('DELETE FROM ledger_items WHERE user_id=?').run(id);
+        db.prepare('DELETE FROM exam_plans WHERE user_id=?').run(id);
+        db.prepare('DELETE FROM exam_results WHERE user_id=?').run(id);
         db.prepare('DELETE FROM chat_history WHERE user_id=?').run(id);
         // 邮箱、验证码、别的设备的登录、发给这个邮箱的邮件、按这个邮箱和账号记的限流次数，全部删掉
         const em = db.prepare('SELECT email FROM user_emails WHERE user_id=?').get(id);
@@ -268,9 +284,12 @@ function createStore(file, opts) {
       }
     },
     // ---- 事务：fn 里的几次写入要么都成，要么都不成 ----
+    // 可以套用：已经在 tx 里时直接执行（日语考试的“记结果并改我的情况”在外层开事务，里面的增删改也各自用 tx）
     tx(fn) {
-      db.exec('BEGIN IMMEDIATE');
-      try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) {
+      if (txDepth > 0) { txDepth++; try { return fn(); } finally { txDepth--; } }
+      db.exec('BEGIN IMMEDIATE'); txDepth = 1;
+      try { const r = fn(); txDepth = 0; db.exec('COMMIT'); return r; } catch (e) {
+        txDepth = 0;
         try { db.exec('ROLLBACK'); } catch (e2) { /* 事务已经不在了 */ }
         throw e;
       }
@@ -660,6 +679,45 @@ function createStore(file, opts) {
     },
     deleteLedger(userId, kind, period) { const ok = db.prepare('DELETE FROM ledger_items WHERE user_id=? AND kind=? AND period=?').run(userId, kind, period).changes > 0; if (ok) log(userId, 'ledger.delete'); return ok; },
     clearLedger(userId) { const n = db.prepare('DELETE FROM ledger_items WHERE user_id=?').run(userId).changes; log(userId, 'ledger.clear', { n }); return n; },
+    // ---- 日语考试的计划和成绩（exam_plans、exam_results） ----
+    // 留痕只记动作（exam.plan.save 等），不记考试名、日期、级别
+    listExamPlans(userId) { return db.prepare('SELECT * FROM exam_plans WHERE user_id=? ORDER BY created_at, id').all(userId).map(eprow); },
+    getExamPlan(userId, id) { return eprow(db.prepare('SELECT * FROM exam_plans WHERE user_id=? AND id=?').get(userId, String(id))); },
+    // p：{ examId, sessionId, target, dates }；超过 max 份抛 409
+    addExamPlan(userId, p, max) {
+      return this.tx(() => {
+        if (max && db.prepare('SELECT COUNT(*) AS n FROM exam_plans WHERE user_id=?').get(userId).n >= max) throw Object.assign(new Error('考试计划最多存 ' + max + ' 份，请先删掉不需要的'), { status: 409 });
+        const id = crypto.randomUUID(), t = now();
+        db.prepare('INSERT INTO exam_plans (id, user_id, exam_id, session_id, target, dates, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)').run(id, userId, p.examId, p.sessionId || null, p.target || null, JSON.stringify(p.dates || {}), t, t);
+        log(userId, 'exam.plan.save');
+        return this.getExamPlan(userId, id);
+      });
+    },
+    updateExamPlan(userId, id, p) {
+      const ok = db.prepare('UPDATE exam_plans SET target=?, dates=?, updated_at=? WHERE user_id=? AND id=?').run(p.target || null, JSON.stringify(p.dates || {}), now(), userId, String(id)).changes > 0;
+      if (ok) log(userId, 'exam.plan.save');
+      return ok ? this.getExamPlan(userId, id) : null;
+    },
+    deleteExamPlan(userId, id) { const ok = db.prepare('DELETE FROM exam_plans WHERE user_id=? AND id=?').run(userId, String(id)).changes > 0; if (ok) log(userId, 'exam.plan.delete'); return ok; },
+    listExamResults(userId) { return db.prepare('SELECT * FROM exam_results WHERE user_id=? ORDER BY COALESCE(taken_on, substr(created_at,1,10)), created_at').all(userId).map(errow); },
+    getExamResult(userId, id) { return errow(db.prepare('SELECT * FROM exam_results WHERE user_id=? AND id=?').get(userId, String(id))); },
+    // r：{ examId, takenOn, sessionId, level, score, passed, certOn, note }；超过 max 条抛 409
+    addExamResult(userId, r, max) {
+      return this.tx(() => {
+        if (max && db.prepare('SELECT COUNT(*) AS n FROM exam_results WHERE user_id=?').get(userId).n >= max) throw Object.assign(new Error('考试记录最多存 ' + max + ' 条，请先删掉不需要的'), { status: 409 });
+        const id = crypto.randomUUID(), t = now();
+        db.prepare('INSERT INTO exam_results (id, user_id, exam_id, taken_on, session_id, level, score, passed, cert_on, note, applied, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?)').run(id, userId, r.examId, r.takenOn || null, r.sessionId || null, r.level || null, r.score == null ? null : r.score, r.passed, r.certOn || null, r.note || null, t, t);
+        log(userId, 'exam.result.save');
+        return this.getExamResult(userId, id);
+      });
+    },
+    updateExamResult(userId, id, r) {
+      const ok = db.prepare('UPDATE exam_results SET exam_id=?, taken_on=?, session_id=?, level=?, score=?, passed=?, cert_on=?, note=?, updated_at=? WHERE user_id=? AND id=?').run(r.examId, r.takenOn || null, r.sessionId || null, r.level || null, r.score == null ? null : r.score, r.passed, r.certOn || null, r.note || null, now(), userId, String(id)).changes > 0;
+      if (ok) log(userId, 'exam.result.save');
+      return ok ? this.getExamResult(userId, id) : null;
+    },
+    markExamResultApplied(userId, id) { return db.prepare('UPDATE exam_results SET applied=1 WHERE user_id=? AND id=?').run(userId, String(id)).changes > 0; },
+    deleteExamResult(userId, id) { const ok = db.prepare('DELETE FROM exam_results WHERE user_id=? AND id=?').run(userId, String(id)).changes > 0; if (ok) log(userId, 'exam.result.delete'); return ok; },
     // ---- 服务商 ----
     // 管理员直接入驻（只有 createApp({ allowDirectProvider: true }) 时接口才开，测试和端到端用）。会返回令牌，所以正式环境不开。
     // source 记为 direct：不收展示费、在架就展示。

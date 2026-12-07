@@ -125,6 +125,8 @@ var EVENTS=[];
 function recentEvent(type,n){var t=today();return EVENTS.some(function(ev){var d=D(ev.date);return ev.type===type&&d&&d<=t&&(n==null||days(d,t)<=n)})}
 // 任务标记完成的日期（store 的 done_log：{ nodeId, doneOn, dueOn }），只给“这一年”用
 var DONELOG=[];
+// 日语考试的计划和成绩（state.examPlans、state.examResults；要在读 state 之前声明）
+var EXP=[],EXR=[];
 // mail、msrc：提醒邮件里用的说明和依据。邮件要经过邮件服务商，写法不分在留资格（从文字和链接看不出收件人是哪一种）；没有 mail 的规则，txt 本身就不分在留资格。
 var JOB_MAIL="工作、学校等所属机关有变动（离开或加入）：自变动之日起14天内，向入管提交所属机关的届出（契约机关或活动机关，按自己的情况交其中一种）；离开和加入各申报一次，各有14天";
 var JOB_MSRC={law:"入管法第19条の16",title:"入管厅：所属（契约）机关届出",url:"https://www.moj.go.jp/isa/applications/procedures/nyuukokukanri10_00015.html",more:[{title:"入管厅：所属（活动）机关届出",url:"https://www.moj.go.jp/isa/applications/procedures/nyuukokukanri10_00014.html"}]};
@@ -660,7 +662,7 @@ function roadmap(){
 /* ---------- 日语考试（data/exams.json、src/exams.js、“日语考试”页） ----------
    合规：资料全部待核实，照标；资料里没有的日期不编（用户自己填）；提醒邮件只发你填的、你核对官网后记下的和已核实的日期（C6）。
    考试结果对各目标的影响是“自测”：积分只按用户填的积分条件算（hspPoints），不说考过就能拿到什么；永住的日语一行待核实、数字隐去，不把某个级别说成等于某个要求（C3）。 */
-var EXP=[],EXR=[],EXC=null;
+var EXC=null;
 function EXD(){return EXC||(EXC=exams.loadExams(hideRow))}
 function examSrc(ex){var s=ex&&ex.src&&ex.src[0];return s?{law:"考试的官方页面",title:s[0],url:s[1]}:null}
 // 考试计划的每个日子放进提醒：你填的、你核对官网后记下的、已核实的资料日期标“考试”（会发邮件，不写“到期”）；待核实的资料日期标“考试待核实”（只在页面上显示）

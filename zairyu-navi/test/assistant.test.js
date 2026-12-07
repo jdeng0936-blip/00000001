@@ -185,7 +185,7 @@ test('工具：推荐服务类别时不点名某一家', () => {
 test('提示词：带上节点资料和用户概况；工具定义齐全', () => {
   const s = systemPrompt(createEngine({ now: '2026-11-26' }));
   assert.ok(s.includes('【节点资料】') && s.includes('【用户概况】') && s.includes('4-10 保育所申请'));
-  assert.deepEqual(TOOL_DEFS.map((t) => t.name).sort(), ['add_event', 'add_trip', 'compare_options', 'create_inquiry', 'get_ledger', 'get_options', 'get_plan', 'mark_done', 'record_payment', 'suggest_providers', 'update_profile']);
+  assert.deepEqual(TOOL_DEFS.map((t) => t.name).sort(), ['add_event', 'add_trip', 'compare_options', 'create_inquiry', 'get_exams', 'get_ledger', 'get_options', 'get_plan', 'mark_done', 'record_exam_result', 'record_payment', 'save_exam_plan', 'suggest_providers', 'update_profile']);
 });
 
 test('对话循环：模型调用工具，拿到结果后给出带分类的回答', async () => {
@@ -260,6 +260,7 @@ test('敏感号码过滤：服务器自己产生的工具结果（路线、方�
     for (const type of ['job_change', 'move', 'divorce', 'birth']) outs.push(execTool('add_event', { type, date: '2026-11-20' }, ctx));
     for (const topic of ['route', 'degree', 'points', 'phone', 'drive', 'company', 'budget']) outs.push(execTool('get_options', { topic }, ctx));
     for (const kind of require('../src/compare').KINDS) outs.push(execTool('compare_options', { kind }, ctx));
+    outs.push(execTool('get_exams', {}, ctx), execTool('get_exams', { examId: 'jlpt', level: 'N2' }, ctx), execTool('save_exam_plan', { examId: 'jlpt', sessionId: '2026-12', target: 'N2' }, ctx), execTool('record_exam_result', { examId: 'jlpt', level: 'N2', score: 120, passed: 'yes', takenOn: '2026-07-05', apply: true }, ctx));
     const history = [{ role: 'user', content: '你好' }, { role: 'assistant', content: outs.map((o, i) => ({ type: 'tool_use', id: 't' + i, name: 'get_plan', input: { providerIds: ctx.store.listProviders('gyosei').map((p) => p.id) } })) },
       { role: 'user', content: outs.map((o, i) => ({ type: 'tool_result', tool_use_id: 't' + i, content: JSON.stringify(o) })) }];
     for (const t of historyTexts(history)) assert.equal(findSensitive(t), null, status + '：' + t.slice(0, 200));
@@ -421,7 +422,7 @@ test('文书准备打开时：工具多六个，提示词换成 SYS_FORMS 并带
   assert.equal(off, systemPrompt(e, '2026-12-07', { forms: false }));
   assert.match(on, /D 官方文书（申请书/); assert.doesNotMatch(on, /D 官方文书制作/);
   assert.match(on, /20\. 文书准备里你没有提交工具/); assert.doesNotMatch(off, /20\. 文书准备/);
-  assert.match(on, /add_event、record_payment、save_form_values、save_form_drafts 不会直接生效/);
+  assert.match(on, /add_event、record_payment、save_exam_plan、record_exam_result、save_form_values、save_form_drafts 不会直接生效/);
   const names = new Set(a.toolDefsFor(true).map((t) => t.name));
   for (const n of on.match(/\b[a-z]+_[a-z_]+\b/g) || []) assert.ok(names.has(n), '提示词提到了没有的工具：' + n);
   // SYS 原文不动（eval 的旧结果按 promptHash 区分）
@@ -495,7 +496,7 @@ test('提示词：第 21 条（长期目标只并列资料写的和你记录的�
   const s = systemPrompt(createEngine({ now: '2026-11-26' }));
   assert.match(s, /21\. 用户问离长期目标还差什么/); assert.match(s, /日期只照 earliestText 原话/); assert.match(s, /入籍和永住只列差异，不推荐任何一方/);
   const f = systemPrompt(createEngine({ now: '2026-11-26' }), '2026-11-26', { forms: true });
-  assert.match(f, /update_profile、mark_done、add_trip、add_event、record_payment、save_form_values、save_form_drafts 不会直接生效/);
+  assert.match(f, /update_profile、mark_done、add_trip、add_event、record_payment、save_exam_plan、record_exam_result、save_form_values、save_form_drafts 不会直接生效/);
   assert.match(f, /21\. 用户问离长期目标还差什么/);
   // 概况里写长期打算和家庭类别（不写家人的姓名和证件，也不写年收、年龄的数值）
   assert.match(s, /长期打算=/); assert.match(s, /家庭（类别）=/);
@@ -578,6 +579,51 @@ test('补充规则第 23 条（多方案比较）在两套提示词里都有；�
     assert.match(s, /23\. 用户问“怎么办”“选哪个”/);
     assert.match(s, /比较几个打算时用 compare_options（kind 为 goals）/);
     assert.match(s, /按返回的顺序介绍前两三套（顺序是按条件或用户选的重点排的，不是推荐）/, 'SYS 第10条（两套都有：SYS_FORMS 由 SYS 替换得来）');
-    assert.match(s, on ? /record_payment、save_form_values、save_form_drafts 不会直接生效/ : /record_payment 不会直接生效/);
+    assert.match(s, on ? /record_payment、save_exam_plan、record_exam_result、save_form_values、save_form_drafts 不会直接生效/ : /record_payment、save_exam_plan、record_exam_result 不会直接生效/);
   }
+});
+
+test('日语考试：get_exams 只读（资料待核实照标、没有的日期是 null）；save_exam_plan、record_exam_result 是改数据的工具，和页面用同一套校验；不收受验番号和备注', () => {
+  const { WRITE_TOOLS, THIRD_PARTY_TOOLS, TOOL_DEFS_FORMS, prepareWrite, confirmWrite } = require('../src/assistant');
+  for (const n of ['save_exam_plan', 'record_exam_result']) { assert.ok(WRITE_TOOLS.has(n)); assert.ok(TOOL_DEFS_FORMS.some((t) => t.name === n)); }
+  assert.equal(WRITE_TOOLS.has('get_exams'), false); assert.equal(THIRD_PARTY_TOOLS.has('get_exams'), false);
+  const ctx = ctxOf(); ctx.now = '2026-12-07';
+  execTool('update_profile', { status: 'work', lifeGoal: 'pr', jp: 'n3' }, ctx);
+  const g = execTool('get_exams', {}, ctx);
+  const jlpt = g.exams.find((x) => x.examId === 'jlpt');
+  assert.ok(jlpt.rows.every((r) => /【待核实】|待核实：/.test(r)));
+  assert.equal(jlpt.sessions.find((x) => x.sessionId === '2027-07').dates['考试日'], null, '资料里没有的日期是 null');
+  assert.match(jlpt.sessions.find((x) => x.sessionId === '2026-12').dates['考试日'], /2026-12-06（待核实，请以官网为准）/);
+  assert.throws(() => execTool('get_exams', { examId: 'eju' }, ctx), /examId/);
+  // 记计划：日期只收用户说过的；不收号码
+  assert.throws(() => execTool('save_exam_plan', { examId: 'jlpt' }, ctx), /场次/);
+  assert.throws(() => execTool('save_exam_plan', { examId: 'jlpt', sessionId: '2027-07', examNo: '123' }, ctx), /不收|受验番号/);
+  const p = execTool('save_exam_plan', { examId: 'jlpt', sessionId: '2027-07', target: 'N2', dates: { exam: '2027-07-04' } }, ctx);
+  assert.match(p.saved, /JLPT（2027年7月/); assert.deepEqual(p.timeline, ['考试日 2027年7月4日（你填的）']);
+  assert.equal(ctx.store.listExamPlans(ctx.user.id).length, 1);
+  // 记成绩：JLPT 合格并 apply 改日语水平；比原来低的先问（needConfirm），带 allowDowngrade 改刚才那一条，不重复记
+  assert.throws(() => execTool('record_exam_result', { examId: 'jlpt', level: 'N2', passed: 'yes', note: '受験番号 1234' }, ctx), /不收/);
+  const r = execTool('record_exam_result', { examId: 'jlpt', level: 'N2', passed: 'yes', takenOn: '2026-07-05', apply: true }, ctx);
+  assert.match(r.recorded, /JLPT N2 合格（2026年7月）/); assert.match(r.profileUpdated, /N2/);
+  assert.equal(ctx.store.getUser(ctx.user.id).profile.jp, 'n2');
+  const d = execTool('record_exam_result', { examId: 'jlpt', level: 'N4', passed: 'yes', takenOn: '2026-12-06', apply: true }, ctx);
+  assert.ok(d.needConfirm); assert.equal(d.profileUpdated, null); assert.equal(ctx.store.getUser(ctx.user.id).profile.jp, 'n2');
+  const d2 = execTool('record_exam_result', { examId: 'jlpt', level: 'N4', passed: 'yes', takenOn: '2026-12-06', apply: true, allowDowngrade: true }, ctx);
+  assert.ok(d2.profileUpdated); assert.equal(ctx.store.getUser(ctx.user.id).profile.jp, 'low');
+  assert.equal(ctx.store.listExamResults(ctx.user.id).length, 2, '改的是刚才那一条');
+  // 等用户确认（对话里出现过服务商的资料之后）：先校验、给一句说明，确认时走同一段代码
+  const pr = prepareWrite('record_exam_result', { examId: 'bjt', score: 480, passed: 'na', apply: true }, ctx);
+  assert.match(pr.text, /记下考试成绩：BJT 480分/); assert.doesNotMatch(pr.text, /日语水平/, 'BJT 不改日语水平');
+  assert.match(confirmWrite('save_exam_plan', { examId: 'jft', dates: { exam: '2027-01-20' } }, ctx).text, /记下考试计划：JFT-Basic/);
+  // 规则 24（两套提示词里都有）
+  for (const on of [false, true]) {
+    const sp = systemPrompt(createEngine({}), '2026-12-07', { forms: on });
+    assert.match(sp, /24\. 用户问日语考试/); assert.match(sp, /【非官方练习】/); assert.match(sp, /待核实的数字（标【待核实】的、隐去数字的）不写进练习/);
+    assert.match(sp, /给 2 至 3 套计划/); assert.match(sp, /用 record_exam_result 记下/); assert.match(sp, /日语考试的报名截止、考试日等用 save_exam_plan/);
+    assert.match(sp, /日语练习的例句和学习计划可以自己写/, 'SYS 第1条的例外');
+    assert.doesNotMatch(sp, /记录考试结果、排日程请用户在“日语考试”页操作/, '助手可以替用户记（review 3）');
+  }
+  const sp = TOOL_DEFS.find((t) => t.name === 'suggest_providers');
+  assert.match(sp.description, /jplang 日语学习/);
+  assert.deepEqual(TOOL_DEFS.find((t) => t.name === 'compare_options').input_schema.properties.kind.enum, require('../src/compare').KINDS);
 });

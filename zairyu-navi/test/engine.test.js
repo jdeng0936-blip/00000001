@@ -6,10 +6,10 @@ const { EMPTY_PROFILE } = require('../src/store');
 const NOW = '2026-11-26';
 const eng = (profile, done, plan) => createEngine({ profile: Object.assign({}, EMPTY_PROFILE, profile), done, plan, now: NOW });
 
-test('节点数据：35个节点，每条数据都有核实标记', () => {
+test('节点数据：37个节点，每条数据都有核实标记', () => {
   const e = eng({});
   // PART 3 加了 5-4、5-5 和第 6 关的 6-1 至 6-7（docs/content-drafts）
-  assert.equal(e.NODES.length, 35);
+  assert.equal(e.NODES.length, 37);
   for (const n of require('../data/nodes.json')) {
     assert.ok(n.t && n.sum && Array.isArray(n.rows) && n.rows.length, n.id);
     for (const r of n.rows) assert.ok((r.length === 3 || (r.length === 4 && r[3] === 1)) && (r[2] === 0 || r[2] === 1), n.id + ' ' + r[0]);
@@ -146,7 +146,7 @@ test('上线规则 2：待核实超过一半的节点显示“资料整理中”
   const expect = raw.filter((n) => n.rows.filter((r) => !r[2]).length * 2 > n.rows.length).map((n) => n.id);
   assert.deepEqual(e.NODES.filter((n) => n.pending).map((n) => n.id), expect);
   // PART 3 新加的节点没有人工抽查过（r[2] 全是 0），上线时都是资料整理中（负责人已接受，见 docs/content-drafts/README.md 第 3 节）
-  assert.deepEqual(expect, ['3-2', '5-4', '5-5', '6-1', '6-2', '6-3', '6-4', '6-5', '6-6', '6-7'], '变了要同步 docs/compliance-review.md 第二节');
+  assert.deepEqual(expect, ['3-2', '4-11', '4-12', '5-4', '5-5', '6-1', '6-2', '6-3', '6-4', '6-5', '6-6', '6-7'], '变了要同步 docs/compliance-review.md 第二节');
   for (const n of e.NODES.filter((x) => x.pending)) {
     assert.deepEqual(n.rows, []); assert.equal(n.cost, '资料整理中'); assert.equal(n.time, '资料整理中'); assert.ok(n.src.length > 0, '要给官方链接');
     assert.deepEqual(n.steps, ['资料整理中：步骤还没对照官方页面核实，请看官方链接'], n.id + ' 的步骤也不显示（3-2 的步骤曾经带着待核实行里的考场和预约规则）');

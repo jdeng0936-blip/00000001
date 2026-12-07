@@ -33,7 +33,11 @@ test('每一种比较 × 六个人物 × 三个日子：每个选项每个维度
       const c = o.cells[d.key];
       assert.ok(c && typeof c.text === 'string' && c.text, where + ' ' + o.key + ' 缺 ' + d.key);
       assert.ok(BASES.includes(c.basis), where + ' 依据 ' + c.basis);
-      if (c.basis === 'verified') {
+      if (c.basis === 'verified' && c.exam) {
+        // 日语考试的格子：data/exams.json 里 v=1 的行的原文
+        const X = require('../data/exams.json'), it = X.exams.concat(X.routes).find((x) => x.id === c.exam), r = it && it.rows.find((x) => x[0] === c.row);
+        assert.ok(r && r[2] === 1 && c.text === r[1], where + ' 已核实的考试格子要是资料原文');
+      } else if (c.basis === 'verified') {
         const parts = c.parts || [{ node: c.node, row: c.row, text: c.text }];
         for (const p of parts) {
           const r = eng.rowOf(p.node, p.row);
@@ -194,5 +198,32 @@ test('文书准备的几个写法：同一套用语，不排序', () => {
 });
 
 test('未知的种类抛错（接口回 404）', () => {
-  assert.throws(() => compare.compare(createEngine({}), 'exams', {}, []), (e) => e.code === 'kind');
+  assert.throws(() => compare.compare(createEngine({}), 'contact', {}, []), (e) => e.code === 'kind', 'contact 在 PART 2 才加');
+  assert.throws(() => compare.compare(createEngine({}), 'form-drafts', {}, []), (e) => e.code === 'kind', '文书准备的写法不进 KINDS');
+});
+
+test('日语考试和学法的比较：BJT（能否加分待确认）和考试费没找到的（资料整理中）排在后面；按省钱排时用的是待核实的考试费并照说；服务商一格只写类别和“含推广”，不写名字', () => {
+  const eng = engOf(PERSONAS.work, '2026-12-07');
+  const v = compare.compare(eng, 'exams', {}, ['cost']);
+  assert.deepEqual(v.options.map((o) => o.key), ['jlpt', 'jft', 'bjt', 'jtest', 'nattest']);
+  assert.match(v.order.text, /按你选的重点排序：省钱（考试费（一次），从少到多）（含待核实的资料，以官网为准）/);
+  assert.equal(v.options.find((o) => o.key === 'bjt').flags.unconfirmed, true);
+  assert.doesNotMatch(v.options.find((o) => o.key === 'bjt').cells.uses.text, /\d+\s*分/, 'BJT 不给加分数字（C5）');
+  for (const o of v.options) {
+    assert.equal(o.cells.pro.provider, 'jplang'); assert.match(o.cells.pro.text, /含推广/);
+    assert.doesNotMatch(JSON.stringify(o.cells), /N[1-5].{0,6}(相当|对应|=).{0,4}B1/, '不把级别等同于 B1（C3）');
+  }
+  const pr = v.options[0].cells.uses.text;
+  assert.match(pr, /永住：5-1“日语能力”待核实：/, '永住一行数字隐去');
+  const st = compare.compare(eng, 'study', {}, ['cost', 'fast']);
+  assert.deepEqual(st.options.map((o) => o.key), ['local', 'online', 'nintei', 'school'], '费用资料不全，不排');
+  assert.match(st.order.text, /资料不全/);
+  for (const o of st.options) assert.match(o.cells.time.text, /资料库暂无/);
+  // 服务商的名字不进比较（review 17）：建一家日语学习的服务商，比较里也没有它
+  const { createStore } = require('../src/store');
+  const store = createStore();
+  try {
+    store.createProvider({ name: '甲日语教室', category: 'jplang', area: '大阪', langs: '中文', feeNote: '', licenseNo: '', feeModel: 'affiliate_disclosed' });
+    assert.doesNotMatch(JSON.stringify(compare.compare(eng, 'study', {}, [])), /甲日语教室/);
+  } finally { store.close(); }
 });

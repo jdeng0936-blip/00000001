@@ -570,3 +570,30 @@ test('缴费记录的期限（用户照缴款单填的）：前 7 天、前 1 �
     }
   } finally { await s.stop(); }
 });
+
+test('日语考试的日期：你填的（和核对官网后记下的）前 7 天、前 1 天、当天各一封，邮件只写“考试：JLPT 考试日（你填的）”，不写“到期”；待核实的资料日期只在页面上，不发邮件（C6）', async () => {
+  const s = await start({ t0: T0 }); // 日本时间 11 月 27 日
+  try {
+    const u = await s.ready('exam@example.com', { lifeGoal: 'pr' });
+    const P = `/api/users/${u.id}/exam-plans`;
+    // 自己填的考试日（12 月 6 日之后）：发邮件
+    assert.equal((await s.call('POST', P, { examId: 'jft', dates: { exam: '2026-12-03' } }, u.token)).status, 201);
+    // 资料里的 2026 年 12 月场次（考试日 12 月 6 日待核实）：只在页面上
+    assert.equal((await s.call('POST', P, { examId: 'jlpt', sessionId: '2026-12' }, u.token)).status, 201);
+    const page = (await s.call('GET', `/api/users/${u.id}/reminders`, null, u.token)).body;
+    assert.ok(page.some((r) => r.tag === '考试待核实' && r.text === '考试：JLPT（2026年12月）考试日（待核实，请以官网为准）'), JSON.stringify(page.filter((r) => /考试/.test(r.tag))));
+    assert.ok(page.some((r) => r.tag === '考试' && r.date === '2026-12-03'));
+    const sent = [];
+    for (let day = 27; day <= 37; day++) { const r = await s.run(); if (r.mails) sent.push(day); s.advance(DAY); }
+    const m = s.mails('exam@example.com');
+    const exam = m.filter((x) => /考试：/.test(x.body));
+    assert.ok(exam.length >= 3, '前 7 天、前 1 天、当天');
+    for (const x of exam) {
+      assert.match(x.body, /考试：JFT-Basic 考试日（你填的）/);
+      assert.doesNotMatch(x.body, /JLPT|待核实/, '待核实的资料日期不发邮件');
+      assert.doesNotMatch(x.body, /考试日（你填的）[^\n]*到期/);
+      assert.equal(findSensitive(x.body), null);
+    }
+    void sent;
+  } finally { await s.stop(); }
+});

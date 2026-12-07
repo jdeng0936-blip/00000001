@@ -289,3 +289,26 @@ test('文字和代码一致：条款写明资料变更找运营者、全部邮�
   const page = require('./web-source').pageSource('provider.html');
   assert.match(page, /reply-tip/);
 });
+
+test('日语学习（jplang）：不是士业，标“含推广”、收费方式 affiliate_disclosed、法人番号可以不填；名单按入驻先后排；保证合格一类的说法不收', async () => {
+  const s = await start();
+  try {
+    const cat = (await s.call('GET', '/api/providers/categories')).body.find((c) => c.key === 'jplang');
+    assert.deepEqual([cat.name, cat.regulated, cat.promoted, cat.feeModel], ['日语学习', false, true, 'affiliate_disclosed']);
+    const JP = { category: 'jplang', licenseNo: '', licenseBody: '', feeNote: '一对一课程每小时 3,000 日元起' };
+    const bad = await s.apply('jp0@example.jp', Object.assign({}, JP, { name: '包过N2日语' }));
+    assert.equal(bad.status, 422, '名单上的文字不能有保证类用语（包过、合格保证）');
+    assert.ok(hasClaims('N2合格保证') && hasClaims('包过'));
+    const a = await s.onboard('jp1@example.jp', Object.assign({}, JP, { name: '甲日语' }));
+    s.advance(60 * 1000);
+    const b = await s.onboard('jp2@example.jp', Object.assign({}, JP, { name: '乙日语' }));
+    const list = await s.listed('jplang');
+    assert.deepEqual(list.map((x) => x.id), [a.providerId, b.providerId], '按入驻先后');
+    assert.ok(list.every((x) => x.promoted === true));
+    // 助手列名单：带展示费的说明和“含推广”
+    const u = s.app.store.createUser(s.app.termsVersion);
+    const r = execTool('suggest_providers', { category: 'jplang' }, { user: u, store: s.app.store });
+    assert.equal(r.regulated, false); assert.match(r.disclosure, /展示费/); assert.match(r.disclosure, /含推广/);
+    assert.ok(r.providers.every((p) => p.promoted));
+  } finally { await s.stop(); }
+});

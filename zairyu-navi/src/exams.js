@@ -177,7 +177,7 @@ function applyResult(ctx, body, opts) {
   const ch = opts.apply ? levelToProfile(r.examId, r.level, r.passed, user.profile) : null;
   const go = ch && ch.patch && (!ch.downgrade || opts.allowDowngrade);
   return store.tx(() => {
-    const saved = had ? store.updateExamResult(user.id, had.id, r) : store.addExamResult(user.id, r);
+    const saved = had ? store.updateExamResult(user.id, had.id, r) : store.addExamResult(user.id, r, RESULTS_MAX);
     const out = { result: saved, applied: false };
     if (go) {
       const patch = ctx.finishProfilePatch(ctx.validateProfilePatch(ch.patch), user.profile, todayIso);

@@ -66,6 +66,22 @@
       "nodes": { "*": ["0-2", "5-1"] },
       "changes": [],
       "cells": []
+    },
+    "exams": {
+      "title": "几种日语考试，并排比较",
+      "lead": "把几种日语考试按同样的几个方面并排列出来：考试费、一年几次、多久出成绩、怎么考、结果在资料里用在哪里。资料全部待核实，请以各考试的官网为准；平台不保证考试结果。",
+      "dims": ["costOnce", "time", "sessions", "effort", "reliability", "uses", "language", "pro"],
+      "nodes": { "*": ["4-11"] },
+      "changes": [],
+      "cells": []
+    },
+    "study": {
+      "title": "几种学日语的办法，并排比较",
+      "lead": "把几种学日语的办法按同样的几个方面并排列出来：要花的钱、时间安排、中文资料和资料出处。学了不代表满足任何在留要件；本应用不列民间学校的名字，也不评价哪家好。",
+      "dims": ["costOnce", "time", "effort", "flex", "language", "reliability", "pro"],
+      "nodes": { "*": ["4-12"] },
+      "changes": [],
+      "cells": []
     }
   }
 }

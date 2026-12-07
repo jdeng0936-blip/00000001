@@ -29,9 +29,9 @@ test.before(async () => {
 test.after(() => { app.server.close(); app.store.close(); });
 
 test('健康检查和节点列表', async () => {
-  assert.equal((await call('GET', '/api/health')).body.nodes, 35);
+  assert.equal((await call('GET', '/api/health')).body.nodes, 37);
   const list = (await call('GET', '/api/nodes')).body;
-  assert.equal(list.length, 35);
+  assert.equal(list.length, 37);
   const n = (await call('GET', '/api/nodes/1-1')).body;
   assert.equal(n.t, '住民登记');
   assert.ok(n.rows.every((r) => typeof r.verified === 'boolean'));

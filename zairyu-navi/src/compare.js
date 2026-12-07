@@ -43,8 +43,8 @@ const BASIS_LABEL = { verified: '资料（已核实）', unverified: '资料（�
 // 每张比较上都有的一句说明（“待核实”是什么意思）
 const LEGEND = '待核实＝我们还没对照官网核对，请以官网为准';
 const DISCLAIMER = '这里列的是资料写的条件和你记录的情况，不是能否获批的判断；个别判断请咨询行政书士。';
-// 这一期能比较的种类（以后的部分再加 exams、study、contact）
-const KINDS = ['pr-paths', 'goals', 'points', 'route'];
+// 这一期能比较的种类（每一部分加自己的种类：PART 1 加了 exams、study）
+const KINDS = ['pr-paths', 'goals', 'points', 'route', 'exams', 'study'];
 const NONE = '无资料';
 
 // ---- 从资料文字里读数（只读资料原文里写着的数，读不出就不给 v，不估算） ----
@@ -242,6 +242,82 @@ function buildRoute(eng, params) {
   return { kind: 'route', title: K.title, lead: K.lead, dims: K.dims, options, baseOrder: '按你填的条件排的顺序', given: r.given, defaults: r.defaults, labels: { stability: '到永住的年数（资料）' }, note: eng.ASK_PRO };
 }
 
+// ---- 日语考试和学日语（data/exams.json，引擎的 examData 已按上线规则处理过） ----
+// exams.json 的一行 → 一格：v=1 的照原文（已核实），v=0 的带【待核实】；隐去数字的不给数值
+function examRowCell(item, rowName, num, prefix) {
+  const r = item && rowName ? item.rows.find((x) => x[0] === rowName) : null;
+  if (!r) return null;
+  const hidden = /^待核实：/.test(r[1]);
+  const c = { text: (prefix || '') + (r[2] || hidden ? r[1] : '【待核实】' + r[1]), basis: r[2] ? 'verified' : 'unverified', exam: item.id, row: r[0], links: (item.src || []).filter(https).slice(0, 1) };
+  if (hidden) c.hidden = true;
+  else if (num) { const v = num(r[1]); if (v != null) c.v = v; }
+  return c;
+}
+function examRel(item, changeRow) {
+  const ch = changeRow ? examRowCell(item, changeRow) : null;
+  return appCell('按资料的核对情况：已核实 ' + (item.verifiedN || 0) + ' 项、待核实 ' + (item.unverified || 0) + ' 项' + (ch ? '。规则变动（“' + ch.row + '”）：' + ch.text : ''), { links: (item.src || []).filter(https).slice(0, 2) });
+}
+// 学日语的服务商：只写类别和“含推广”，不写服务商的名字（review 17）
+function jplangCell(what) { return appCell((what || '个别辅导') + '可以找：日语学习（不是士业，名单上的服务商含推广，按入驻先后排；名单在“找人帮忙”）', { provider: 'jplang' }); }
+const FORMAT = { paper: '纸笔考试，到指定考场', cbt: '电脑考试（CBT），在考试中心预约' };
+// 考试结果在资料里用在哪里（一般的说明，不带用户的条件；按你填的条件自测在“日语考试”页的“考试结果会改变什么”）
+function usesCell(eng, ex) {
+  const parts = [];
+  const seen = new Set();
+  let pending = false;
+  for (const u of ex.uses || []) {
+    if (seen.has(u.goal)) continue; seen.add(u.goal);
+    if (u.goal === 'hsp') parts.push(u.unconfirmed ? '高度人才积分：' + (ex.pointsUnconfirmed || '能否加分待确认') : '高度人才积分：选方案“高度人才积分规划”的资料里 N1、N2 有日语加分（待核实；按你填的条件自测见“日语考试”页）');
+    else if (u.row) {
+      const n = eng.nodeOf(u.row[0]), name = { pr: '永住', ssw: '特定技能', nat: '入籍' }[u.goal] || u.goal;
+      if (!n || n.pending) { pending = true; parts.push(name + '：' + u.row[0] + ' 资料整理中，请看官方链接'); continue; }
+      const r = eng.rowOf(u.row[0], u.row[1]);
+      parts.push(name + '：' + (r ? u.row[0] + '“' + r.key + '”' + eng.tagged(r) : '见 ' + u.row[0] + ' 的官方链接') + (u.goal === 'pr' ? '（证明方法以入管厅公布为准）' : ''));
+    }
+  }
+  if (!parts.length) { const r = examRowCell(ex, '能用在哪里'); return r || noneCell('资料库暂无：资料没有写这个考试能用在哪些在留手续上'); }
+  return { text: parts.join('；') + '。不把某个级别说成等于某个要求', basis: 'unverified', links: (ex.src || []).filter(https).slice(0, 1), pending: pending || undefined };
+}
+function buildExams(eng) {
+  const K = DATA.kinds.exams, X = eng.examData();
+  const options = X.exams.map((ex) => {
+    const cells = {};
+    cells.costOnce = (ex.fee && examRowCell(ex, ex.fee.row, parseYen)) || noneCell('无资料（考试费没有找到，请看官网）');
+    cells.time = (ex.result && examRowCell(ex, ex.result.row)) || noneCell('无资料（多久出成绩没有找到，请看官网）');
+    const py = ex.perYear;
+    if (py && py.cbt) cells.sessions = Object.assign(examRowCell(ex, py.row, null, '随时预约（资料）：') || noneCell(), {});
+    else if (py) { cells.sessions = examRowCell(ex, py.row) || noneCell(); if (cells.sessions.basis !== 'none' && py.n) cells.sessions.n = py.n; }
+    else cells.sessions = noneCell('无资料（一年几次没有找到）');
+    const ef = ex.effort ? examRowCell(ex, ex.effort.row) : null;
+    cells.effort = ef ? Object.assign(ef, { text: (FORMAT[ex.format] ? FORMAT[ex.format] + '。' : '') + ef.text }) : FORMAT[ex.format] ? { text: FORMAT[ex.format] + '（资料）', basis: 'unverified' } : noneCell();
+    cells.reliability = examRel(ex, ex.change && ex.change.row);
+    cells.uses = usesCell(eng, ex);
+    cells.language = noneCell('无资料（资料没有写有没有中文说明；考试用日语出题）');
+    cells.pro = jplangCell('考试辅导');
+    // BJT：能否加分待确认（和积分的“待确认”一样排在后面，C5）；考试费和日期都没找到的：资料整理中（排在后面）
+    const flags = { unconfirmed: !!ex.pointsUnconfirmed, pending: !ex.fee };
+    return { key: ex.id, title: ex.name, sub: ex.ja + '（' + ex.org + '）', cells, flags,
+      links: { src: (ex.src || []).filter(https), nodes: ['4-11'], provider: { category: 'jplang', label: '找“日语学习”类服务商（含推广）' } } };
+  });
+  return { kind: 'exams', title: K.title, lead: K.lead, dims: K.dims, options, baseOrder: '按资料里的顺序', labels: { time: '多久出成绩', costOnce: '考试费（一次）' }, note: '报名、考场、日期以各考试的官网为准；本应用不代报名，也不保证考试结果。' };
+}
+function buildStudy(eng) {
+  const K = DATA.kinds.study, X = eng.examData();
+  const options = X.routes.map((rt) => {
+    const cells = {}, m = rt.cells || {};
+    cells.costOnce = (m.costOnce && examRowCell(rt, m.costOnce, parseYen)) || noneCell();
+    cells.time = noneCell('到某个级别要多久，资料库暂无；可以按你每周能学的时间请助手排计划');
+    cells.effort = (m.effort && examRowCell(rt, m.effort)) || noneCell();
+    cells.flex = (m.flex && examRowCell(rt, m.flex)) || noneCell();
+    cells.language = (m.language && examRowCell(rt, m.language)) || noneCell();
+    cells.reliability = examRel(rt);
+    cells.pro = jplangCell('课程和学习安排');
+    return { key: rt.id, title: rt.name, sub: '', cells, flags: {},
+      links: { src: (rt.src || []).filter(https), nodes: ['4-12'], provider: { category: 'jplang', label: '找“日语学习”类服务商（含推广）' } } };
+  });
+  return { kind: 'study', title: K.title, lead: K.lead, dims: K.dims, options, baseOrder: '按资料里的顺序', labels: { costOnce: '要花的钱（资料里写的）' }, note: '学了不代表满足任何在留要件；要学多久才能到某个级别，资料库暂无。' };
+}
+
 // 文书准备的几个写法（文书准备页用；不进 KINDS，因为要读用户的草稿而不是引擎）：只是统一用语，不排序
 function buildFormDrafts(field) {
   const opts = (field && Array.isArray(field.options) ? field.options : []).map((o, i) => ({
@@ -253,7 +329,7 @@ function buildFormDrafts(field) {
     order: { by: null, text: '写法的顺序是助手写的先后，不代表好坏' }, basisLabels: BASIS_LABEL, legend: LEGEND, disclaimer: '这是给行政书士参考的备选稿，不是可以直接递交的申请书。' };
 }
 
-const BUILDERS = { 'pr-paths': (eng) => buildPrPaths(eng), goals: (eng) => buildGoals(eng), points: buildPoints, route: buildRoute };
+const BUILDERS = { 'pr-paths': (eng) => buildPrPaths(eng), goals: (eng) => buildGoals(eng), points: buildPoints, route: buildRoute, exams: (eng) => buildExams(eng), study: (eng) => buildStudy(eng) };
 
 // 排序（纯函数）。priorities：用户选的重点（有先后）；by：这次临时按哪些重点排（不保存），不传（null）就用 priorities
 // 1. 维度：用户选的重点对应的维度排前面（mine），其余按 DIMS 的顺序
