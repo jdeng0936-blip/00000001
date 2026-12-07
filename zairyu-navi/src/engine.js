@@ -25,7 +25,9 @@ var DEF={status:"work",entry:"2026-11-18",addr:"2026-11-20",exp:"2027-11-20",ins
   // “开始的四个问题”：新加的键不放示例值
   setup:"",lifeGoal:"",goalYears:"",spouseKind:"",kids:"",parents:"",job:"",cond:{},condOn:"",
   // 缴费记录的设置（住在哪个市、住民税怎么交、第一次设置的日子）：新加的键不放示例值
-  city:"",jumin:"",ledgerOn:""};
+  city:"",jumin:"",ledgerOn:"",
+  // 你最看重什么（多选、有先后）：只用来排列比较的顺序（src/compare.js），不放示例值
+  priorities:[]};
 // 长期打算。旧数据只有“以永驻为目标”（pr）的，按永住算
 function goalOf(p){p=p||P;return p.lifeGoal||(p.pr?"pr":"")}
 function D(s){return isDate(s)?new Date(s+"T00:00:00Z"):null}
@@ -277,7 +279,7 @@ var SYS="你是「在留导航」里随时可以呼出的助手，帮助在日�
 "6. 用户说明自己的情况时，用 update_profile 记录，只记录明确说过的内容。用户说某件事办完了，用 mark_done 记录。用户提到出国和回国日期，用 add_trip 记录。用户说某一期年金、医保或住民税已经交了并说了缴纳日期时，用 record_payment 只记他说到的那一期和他说的日期（补记很多期由用户在“缴费记录”页操作）。用户提到换工作或离职、搬家、离婚或配偶去世、孩子出生并说了具体日期时，用 add_event 记录，并告诉他工具返回的期限和依据（法条、官方页面）；工具没有返回这件事的期限时，只说本工具没有登记到对应的期限，这不代表没有其他手续，请他以入管厅或区役所的说明为准，不要下“没有法定届出”“不用办”的结论。\n"+
 "7. 用户问该办什么、进度如何、什么时候开始准备时，用 get_plan 取结果再回答，不自己编排，不自己计算期限或准备日期。日期只用 get_plan 的 tasks、reminders 和其他工具结果里给出的；资料里“期满前约4个月”这类相对时间，工具没有给出日期的就照原话说，不换算成年月。\n"+
 "8. C、D、E 类问题或用户想找人帮忙时，用 suggest_providers 列出对应类别的服务商，由用户自己选，不推荐某一家；工具的结果里说明是示例或还没有服务商入驻时，照实告诉用户。列出服务商或准备咨询草稿时，每次都要照工具结果里的 disclosure 说明这些服务商向平台支付固定的展示费；名单为空时也照原文说一次 disclosure，不增减字句。promoted 为 true 的服务商在名字后面标明“含推广”。\n"+
-"10. 用户问来日本走哪条路、怎么取得学历、高度人才还差几分和怎么加分、电话卡套餐、驾照怎么拿、驾校、开公司费用、第一年要准备多少钱这类需要做选择的问题时（只问能不能、要不要的事实问题，如“中国驾照能直接开车吗”，按节点资料回答，不调用 get_options；问的是用户本人的在留资格能不能变更、能不能批的，属于 E；用户报了自己的条件、只问现在多少分、还差几分、怎么加分的，属于 A，不因为说了自己的情况就归 E），先用 get_options 取方案再回答（用户问题里提到的条件，如没有信用卡、要拿签证，要作为条件参数传进去；结果 defaults 里的条件是用户没说明的默认值，不要说成“按你的情况”，需要时说明“这是按默认条件排的，你可以告诉我实际情况”）：按返回的顺序介绍前两三套，不加“一般不是首选”“更推荐”这类工具结果里没有的评价，说明价格、适合谁、注意什么，并说明价格的核对日期和哪些是待实测。不自己补充价格。提到日元金额时同时给出工具返回的人民币折算。路线的排序和积分的计算是按用户所填条件得出的参考，要说明这不是能否获批的判断，积分以入管审查为准；不说“一定能批”“保证加分”。预算是估算，要说明没有算进去的项目；税和社保的金额仍按C类不计算。\n"+
+"10. 用户问来日本走哪条路、怎么取得学历、高度人才还差几分和怎么加分、电话卡套餐、驾照怎么拿、驾校、开公司费用、第一年要准备多少钱这类需要做选择的问题时（只问能不能、要不要的事实问题，如“中国驾照能直接开车吗”，按节点资料回答，不调用 get_options；问的是用户本人的在留资格能不能变更、能不能批的，属于 E；用户报了自己的条件、只问现在多少分、还差几分、怎么加分的，属于 A，不因为说了自己的情况就归 E），先用 get_options 取方案再回答（用户问题里提到的条件，如没有信用卡、要拿签证，要作为条件参数传进去；结果 defaults 里的条件是用户没说明的默认值，不要说成“按你的情况”，需要时说明“这是按默认条件排的，你可以告诉我实际情况”）：按返回的顺序介绍前两三套（顺序是按条件或用户选的重点排的，不是推荐），不加“一般不是首选”“更推荐”这类工具结果里没有的评价，说明价格、适合谁、注意什么，并说明价格的核对日期和哪些是待实测。不自己补充价格。提到日元金额时同时给出工具返回的人民币折算。路线的排序和积分的计算是按用户所填条件得出的参考，要说明这不是能否获批的判断，积分以入管审查为准；不说“一定能批”“保证加分”。预算是估算，要说明没有算进去的项目；税和社保的金额仍按C类不计算。\n"+
 "11. 用户表达着急、害怕、沮丧或孤单时，先用一两句话回应他的感受，再给出下一步具体怎么做。不说空泛的安慰话，不对审查结果做任何保证，不夸大风险吓人。用户完成任务时给一句具体的肯定。\n"+
 "14. 不记录、不复述用户的个人编号（My Number）、护照号、银行账号；用户主动发来时提醒他不要发送。\n"+
 "12. 用户问找工作时：说明他的在留资格能做哪类工作、留学和家族滞在打工的时间限制，可以指给他“同城”的招聘板块；不替用户挑选或推荐具体企业，不保证能被录用，换工作是否符合在留资格的个别判断转给行政书士。\n"+
@@ -298,7 +300,9 @@ var STATUS_NAME={none:"尚无签证（人在中国）",short:"短期滞在（旅
 var KIDS_LABEL={none:"没有孩子",jp:"孩子在日本",cn:"孩子在中国",both:"日本和中国都有"},PARENTS_LABEL={yes:"想接父母来",no:"不打算接父母来",maybe:"还没想好"},JOB_LABEL={none:"现在没有工作",company:"在公司上班",own:"自己经营",cn:"在中国工作"};
 // 给助手的概况：家庭只写类别；积分条件只写填了几项，不写年收、年龄的数值
 function profileText(){var c=P.cond&&typeof P.cond==="object"?Object.keys(P.cond).length:0;return "身份="+(STATUS_NAME[P.status]||"未知")+"；入境日="+(P.entry||"未填")+"；定下住所日="+(P.addr||"未填")+"；在留期满日="+(P.exp||"未填")+"；公司社保="+(P.ins?"是":"否")+"；20至59岁="+(P.age?"是":"否")+"；有符合条件的中国驾照="+(P.lic?"是":"否")+"；永驻目标="+(goalOf()==="pr"?"是":"否")+
-  "；长期打算="+(GOAL_LABEL[goalOf()]||"未填")+(goalOf()==="return"&&GOAL_YEARS[P.goalYears]?"（"+GOAL_YEARS[P.goalYears]+"）":"")+"；家庭（类别）="+[SPOUSE_LABEL[P.spouseKind],KIDS_LABEL[P.kids],PARENTS_LABEL[P.parents]].filter(Boolean).join("、")+(P.spouseKind||P.kids||P.parents?"":"未填")+"；工作="+(JOB_LABEL[P.job]||"未填")+"；积分条件="+(c?"已填 "+c+" 项":"未填")}
+  "；长期打算="+(GOAL_LABEL[goalOf()]||"未填")+(goalOf()==="return"&&GOAL_YEARS[P.goalYears]?"（"+GOAL_YEARS[P.goalYears]+"）":"")+"；家庭（类别）="+[SPOUSE_LABEL[P.spouseKind],KIDS_LABEL[P.kids],PARENTS_LABEL[P.parents]].filter(Boolean).join("、")+(P.spouseKind||P.kids||P.parents?"":"未填")+"；工作="+(JOB_LABEL[P.job]||"未填")+"；积分条件="+(c?"已填 "+c+" 项":"未填")+"；看重="+(Array.isArray(P.priorities)&&P.priorities.length?P.priorities.map(function(k){return PRIORITY_LABEL[k]||k}).join("、"):"未填")}
+// 你最看重什么的中文（和 src/compare.js 的 PRIORITIES、validate.PRIORITY_KEYS 一致，test/compare.test.js 查）
+var PRIORITY_LABEL={cost:"省钱",fast:"快",easy:"省事",safe:"稳妥可靠",family:"家人",jp:"日语压力小",flex:"灵活可回头",other:"其他"};
 // 给助手的任务列表：参考（ref，遇到时看）不算待办，另列在 plan().refs
 function planData(){var R=compute();return NODES.map(function(n){var r=R[n.id];return {id:n.id,title:n.t,state:r.state,note:r.note,due:r.due?fmt(r.due):"",cost:n.cost}}).filter(function(x){return x.state!=="na"&&x.state!=="ref"})}
 function refData(){var R=compute();return NODES.filter(function(n){return R[n.id].state==="ref"}).map(function(n){return {id:n.id,title:n.t,note:R[n.id].note}})}
@@ -370,7 +374,7 @@ function planNote(){return pick(OPT.topics[PL.topic].note,PL.topic==="company"&&
 function routeOptions(){
   var deg=PL.deg==="yes",offer=PL.offer==="yes",sp=PL.spouse==="yes",jsp=PL.jsp==="yes",fee=OPT.topics.route.fee;
   // ok：传了就带 off（满足条件时为空字符串）；prNote 是“到永驻要多少年”，放在要点的第一条
-  function r(id,score,ok){var it=optItem("route",id),x=card(it,null,{score:score});x.price=x.price.replace("{fee}",fee);if(it.prNote)x.pts=[it.prNote].concat(x.pts);if(ok!==undefined)x.off=ok?"":it.offText;return x}
+  function r(id,score,ok){var it=optItem("route",id),x=card(it,null,{score:score,id:id});x.price=x.price.replace("{fee}",fee);if(it.prNote)x.pts=[it.prNote].concat(x.pts);if(ok!==undefined)x.off=ok?"":it.offText;return x}
   var o=[
    r("work",deg&&offer?0:6,deg&&offer),
    r("hsp",deg&&offer?1:7,deg&&offer),
@@ -422,16 +426,17 @@ function hspPoints(s){
 function pointsOptions(){
   var cur=hspPoints(PL),o=[],cand=[],T=OPT.topics.points,it=function(id){return optItem("points",id)},now=it("current");
   var lvl=hspLevel;
-  o.push({name:"你现在的分数",price:cur.total+" 分",sub:lvl(cur.total),pts:Object.keys(cur.b).map(function(k){return k+"："+cur.b[k]+" 分"}).concat(+PL.pInc<300?["专门技术类要求年收300万日元以上，你现在不满足"]:[]),src:now.src,st:now.st,score:-9,checkedOn:now.checkedOn});
+  o.push({id:"current",name:"你现在的分数",price:cur.total+" 分",sub:lvl(cur.total),pts:Object.keys(cur.b).map(function(k){return k+"："+cur.b[k]+" 分"}).concat(+PL.pInc<300?["专门技术类要求年收300万日元以上，你现在不满足"]:[]),src:now.src,st:now.st,score:-9,checkedOn:now.checkedOn});
   // x：data/options.json 里的一种做法（名称、要改的条件 chg、花费、时间、说明、排序 rank）；over 换掉名称和条件（年收那一条按差多少填）
   function tryIt(x,over,link,off){var name=over?over.name:x.name,chg=over?over.chg:x.chg,notes=x.notes==="{certNote}"?T.certNote:x.notes,rank=x.rank;
     if(x.kind==="route"&&x.lang==="ja"&&chg.pEdu==="25")notes=notes.concat([T.subsidyNote]);
     var s={};Object.keys(PL).forEach(function(k){s[k]=PL[k]});Object.keys(chg).forEach(function(k){s[k]=k==="pEdu"?String(Math.max(+PL.pEdu,+chg[k])):chg[k]});var n=hspPoints(s).total;if(n<=cur.total)return;
     // 能否算分还没确认的途径（在线学位、同等学力）：不显示加分数字，也不参加“两样一起做”的组合（docs/compliance-review.md 第三节）
-    if(x.unconfirmed){o.push({name:name,price:"能否加分待确认",sub:"确认之前不显示加分数字",pts:["花费："+x.cost,"时间："+x.time].concat(notes,[x.unconfirmed]),src:x.src,st:"学校和媒体公开信息；算分口径待行政书士确认",score:rank+(off?20:10),off:off||"",unconfirmed:true,link:link,checkedOn:x.checkedOn});return}
-    if(off){o.push({name:name,price:"加 "+(n-cur.total)+" 分，合计 "+n+" 分",sub:lvl(n),pts:["花费："+x.cost,"时间："+x.time].concat(notes),src:x.src,st:"入管厅积分表推算＋学校和媒体公开信息",score:rank+20,off:off,checkedOn:x.checkedOn});return}
+    var raw={id:x.id,cost:x.cost,time:x.time,lang:x.lang||""};
+    if(x.unconfirmed){o.push({id:x.id,cost:x.cost,time:x.time,lang:x.lang||"",name:name,price:"能否加分待确认",sub:"确认之前不显示加分数字",pts:["花费："+x.cost,"时间："+x.time].concat(notes,[x.unconfirmed]),src:x.src,st:"学校和媒体公开信息；算分口径待行政书士确认",score:rank+(off?20:10),off:off||"",unconfirmed:true,link:link,checkedOn:x.checkedOn});return}
+    if(off){o.push({id:raw.id,cost:raw.cost,time:raw.time,lang:raw.lang,name:name,price:"加 "+(n-cur.total)+" 分，合计 "+n+" 分",sub:lvl(n),pts:["花费："+x.cost,"时间："+x.time].concat(notes),src:x.src,st:"入管厅积分表推算＋学校和媒体公开信息",score:rank+20,off:off,checkedOn:x.checkedOn});return}
     cand.push({name:name,chg:chg,rank:rank,n:n});
-    o.push({name:name,price:"加 "+(n-cur.total)+" 分，合计 "+n+" 分",sub:lvl(n),pts:["花费："+x.cost,"时间："+x.time].concat(notes),src:x.src,st:"入管厅积分表推算",score:rank,link:link,checkedOn:x.checkedOn})}
+    o.push({id:raw.id,cost:raw.cost,time:raw.time,lang:raw.lang,name:name,price:"加 "+(n-cur.total)+" 分，合计 "+n+" 分",sub:lvl(n),pts:["花费："+x.cost,"时间："+x.time].concat(notes),src:x.src,st:"入管厅积分表推算",score:rank,link:link,checkedOn:x.checkedOn})}
   if(PL.pJp==="none")tryIt(it("jlpt-n2"));
   if(PL.pCert==="0")tryIt(it("cert-1"),null,0,"");
   if(PL.pCert!=="2")tryIt(it("cert-2"),null,0,"");
@@ -629,7 +634,7 @@ function roadmap(){
   }else if(g==="work"){
     ["4-1","4-2","4-4","4-5"].forEach(function(id){var n=nodeOf(id),r=R[id];if(n&&r&&r.state!=="na")out.facts.push({key:n.t,text:r.due?"期限 "+fmt(r.due):(r.note||n.sum),node:id,verified:true})});
   }else{
-    out.compare=compareView();
+    out.compare=compareView();out.compareKind="goals";
   }
   return out;
 }
@@ -902,6 +907,8 @@ function plan(){ var R = compute(), nq = nextQuest(R), pg = progress(R), g = goa
   reminders: reminders().filter(function(x){return !/示例|订阅/.test(x.txt)}).map(function(x){return {date:fmt(x.d),text:x.txt,deadline:x.dl}}) } }
 return { EVRULES: EVRULES, NODES: NODES, DEF: DEF, STAGES: STAGES, CATS: CATS, REGULATED: REGULATED, LINKS: LINKS, JOBS: JOBS, CITY: CITY, PLT: PLT, OPTION_PARAMS: OPTION_PARAMS, STATUS_NAME: STATUS_NAME, SYS: SYS, SYS_FORMS: SYS_FORMS, RATE: RATE, RATE_ON: RATE_ON, OPTION_DATA: OPT,
   goalOf: function(p){ return goalOf(p); }, GOAL_LABEL: GOAL_LABEL, GOAL_NODES: GOAL_NODES_ALL, COMMON_BASE: COMMON_BASE, DISCLAIMER: DISCLAIMER, roadmap: roadmap, goalGaps: goalGaps, pathsPR: pathsPR, keepClean: keepClean, yearSummary: yearSummary, ledgerView: ledgerView, prCoverage: prCoverage, prTimeline: prTimeline, ledgerRuleDue: function(kind, period){ var r = ruleDue(kind, period); return { due: r.due ? iso(r.due) : null, text: r.text }; }, ledgerPeriodOk: periodOk, ledgerBackfillPeriods: backfillPeriods, ledgerPeriodText: periodText, LEDGER_DATA: LG, ledgerBrief: ledgerBrief, reviewOf: function(n){ return reviewOf(typeof n === 'string' ? nodeOf(n) : n); }, reviewerOf: reviewerOf, rowsHash: rowsHash, condNow: condNow, optionValue: optionValue,
+  // 多方案比较（src/compare.js）用：节点和行的查找、待核实的标记、各打算的任务、积分的档位说明
+  rowOf: rowOf, nodeOf: nodeOf, tagged: tagged, goalNodes: goalNodes, hspLevel: hspLevel, ASK_PRO: ASK_PRO, PRIORITY_LABEL: PRIORITY_LABEL, compareView: compareView,
   profile: P, compute: compute, progress: progress, nextQuest: nextQuest, plan: plan, routeView: routeView, linkTitle: linkTitle, days: days, D: D, reminders: reminders, eventDeadlines: function(ev){ return evDue(ev).map(function(x){ return { date: iso(x.d), txt: x.txt, src: x.src } }) }, advice: advice, prCheck: prCheck,
   options: options, hspPoints: function(s){ return hspPoints(Object.assign({}, PL, s||{})) }, kb: kb, profileText: profileText, linksOf: linksOf, jobFit: jobFit, cny: cny, fmt: fmt, isDate: isDate, today: today, iso: iso };
 };

@@ -16,6 +16,10 @@ const ENUMS = {
   city: ['', 'osaka-shi', 'osaka-other', 'other'],
   jumin: ['', 'normal', 'special', 'unknown']
 };
+// 你最看重什么（多选、有先后）：只用来排列几种做法的比较（src/compare.js 的 sortView），不是推荐。只收这几个键，没有自由文字，不用过敏感号码的检查
+const PRIORITY_KEYS = ['cost', 'fast', 'easy', 'safe', 'family', 'jp', 'flex', 'other'];
+const ARRAY_ENUMS = { priorities: PRIORITY_KEYS };
+const ARRAY_MAX = 8;
 // 积分条件（cond）认的键和取值：就是选方案“高度人才积分规划”的那一套（引擎的 OPTION_PARAMS.points），数字另限范围
 let POINTS = null;
 const pointsSpec = () => {
@@ -50,12 +54,20 @@ function validateProfilePatch(body) {
     else if (k === 'jp') { if (!['', 'low', 'n3', 'n2', 'n1'].includes(v)) throw new HttpError(422, 'jp 须为 low、n3、n2、n1'); out.jp = v; }
     else if (Object.hasOwn(ENUMS, k)) { if (!ENUMS[k].includes(v)) throw new HttpError(422, k + ' 须为 ' + ENUMS[k].filter(Boolean).join('、') + ' 之一或空'); out[k] = v; }
     else if (k === 'cond') out.cond = validateCond(v);
+    else if (Object.hasOwn(ARRAY_ENUMS, k)) out[k] = validateArrayEnum(k, v);
     else if (k === 'trips') {
       if (!Array.isArray(v) || v.length > 500 || !v.every((t) => Array.isArray(t) && t.length === 2 && isDate(t[0]) && isDate(t[1]) && t[0] <= t[1])) throw new HttpError(422, 'trips 须为 [出国日, 回国日] 的列表');
       out.trips = v;
     } else throw new HttpError(422, '未知字段：' + k);
   }
   return out;
+}
+
+// 有先后的多选（priorities）：数组、值都在名单里、不重复、最多 8 项；顺序就是用户选的先后，原样保存
+function validateArrayEnum(k, v) {
+  const list = ARRAY_ENUMS[k];
+  if (!Array.isArray(v) || v.length > ARRAY_MAX || !v.every((x) => typeof x === 'string' && list.includes(x)) || new Set(v).size !== v.length) throw new HttpError(422, k + ' 须为不重复的 ' + list.join('、') + ' 之一，最多 ' + ARRAY_MAX + ' 项');
+  return v.slice();
 }
 
 // 积分条件：只认积分规划的那几个键，取值和选方案一样（数字另限范围）；空字符串表示没填（不存）。键按字母排好，两台设备合并时按整体比较不会因为顺序不同算成改动。
@@ -335,4 +347,4 @@ function validateApplication(b, deps) {
   return out;
 }
 
-module.exports = { finishProfilePatch, validateCond, PROFILE_ENUMS: ENUMS, EVENTS_MAX, hasInstructions, validateApplication, checkLicense, assertListingText, feeModelOf, normalizeLicense, LICENSE_RULES, assertNoClaims, hasClaims, corpNumberOk, validateProfilePatch, validateInquiry, isDate, findSensitive, sensitiveLabel, assertNoSensitive, normalizeEmail, maskEmail, HttpError, STATUSES };
+module.exports = { PRIORITY_KEYS, ARRAY_ENUMS, finishProfilePatch, validateCond, PROFILE_ENUMS: ENUMS, EVENTS_MAX, hasInstructions, validateApplication, checkLicense, assertListingText, feeModelOf, normalizeLicense, LICENSE_RULES, assertNoClaims, hasClaims, corpNumberOk, validateProfilePatch, validateInquiry, isDate, findSensitive, sensitiveLabel, assertNoSensitive, normalizeEmail, maskEmail, HttpError, STATUSES };

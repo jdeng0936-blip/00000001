@@ -9,7 +9,9 @@ const EMPTY_PROFILE = { status: 'none', entry: '', addr: '', exp: '', ins: false
   arrive: '', work: '', married: '', hsp: '0', jp: '', pay: true, trips: [],
   setup: '', lifeGoal: '', goalYears: '', spouseKind: '', kids: '', parents: '', job: '', cond: {}, condOn: '',
   // 缴费记录的设置：住在哪个市、住民税怎么交、第一次设置的日子（服务器记）
-  city: '', jumin: '', ledgerOn: '' };
+  city: '', jumin: '', ledgerOn: '',
+  // 你最看重什么（多选、有先后，见 validate.PRIORITY_KEYS）：只用来排列比较的顺序
+  priorities: [] };
 
 // 验证码错几次作废、每个账号最多留几个找回登录、邮件发送失败后隔多久重试（分钟）
 const MAX_ATTEMPTS = 5, MAX_SESSIONS = 10, BACKOFF_MIN = [1, 5, 30, 120, 720];
