@@ -1,5 +1,35 @@
 // 持久化层。用 Node 自带的 SQLite（node:sqlite），不需要安装任何依赖。
-// 正式环境换成 PostgreSQL 时，只需要重写本文件，接口不变。
+// 以后换成 PostgreSQL（store-pg，docs/tech-stack-options.md 第四节 1a 第 ③ 项）时按同一套接口另写一份；调用方已经全部 await，不用再改。
+//
+// ==== 接口和事务的规则（第 1a 阶段第 ② 项，2026-12） ====
+// 1. 对外的每个方法都返回 Promise（createStore 返回的对象见文件末尾 api），调用方一律 await。只有三个例外不碰库、仍是同步的：
+//    rateKey（只算哈希）、configureListing（只记一个设置）、schemaNames（建表语句里的名字，固定的清单）。
+// 2. 调用方不持有事务：没有对外的 tx。要“几次写入要么都成、要么都不成”的，在本文件里写一个有名字的方法（例如 createChallengeWithMail、
+//    issueInvoice、queueReminderMail、recordExamResult），在里面用内部的 tx。
+// 3. tx() 的回调必须完全同步：不能 await、不能返回 Promise。现在只有一个连接，回调里一旦 await，别的请求的语句就会跑进这个没提交的事务里，
+//    被一起提交或回滚。tx 发现回调返回了 Promise 会回滚并报错；test/store-async.test.js 另有一条扫源码的检查（tx 回调里不许出现 await）。
+// 4. 有名字的方法可以收一个“生成邮件”之类的回调（mailFor、render）：它必须是纯函数，不碰 store。事务里调用对外的接口会直接抛错（见 api）。
+// 5. 里面的实现（impl）仍是同步的 node:sqlite；对外的方法在调用的那一刻同步执行完，再把结果包成 Promise，所以一个方法本身不会和别的请求交错。
+//    但调用方两次 await 之间可能插进别的请求：先查再写、必须一起成的，放进同一个方法（例如 addEvent 的 max、addInquiries 的重复检查）。
+//
+// ==== 还在用的 SQLite 专用写法（写 store-pg 时逐条改；docs/TODO.md 第 20 条有同一份清单） ====
+// SQLITE-LIST-BEGIN
+// - INSERT OR IGNORE（4 处）：store.js:515 store.js:1088 store.js:1128 store.js:1143
+// - INSERT OR REPLACE（1 处）：store.js:811
+// - rowid（21 处）：store.js:395 store.js:414 store.js:646 store.js:680 store.js:716 store.js:720 store.js:721 store.js:948 store.js:952 store.js:984 store.js:990 store.js:1126 store.js:1131 store.js:1208
+//     store.js:1211 store.js:1250
+// - AUTOINCREMENT（2 处）：store.js:99 store.js:110
+// - .changes（39 处）：store.js:257 store.js:305 store.js:333 store.js:423 store.js:489 store.js:515 store.js:549 store.js:555 store.js:649 store.js:707 store.js:801 store.js:804 store.js:813 store.js:846
+//     store.js:847 store.js:863 store.js:867 store.js:881 store.js:885 store.js:886 store.js:997 store.js:998 store.js:1002 store.js:1003 store.js:1013 store.js:1015 store.js:1065 store.js:1090
+//     store.js:1112 store.js:1113 store.js:1117 store.js:1118 store.js:1128 store.js:1143 store.js:1227 store.js:1232 store.js:1247 store.js:1282 store.js:1287
+// - BEGIN IMMEDIATE / COMMIT / ROLLBACK（5 处）：store.js:380 store.js:382 store.js:384 store.js:1422 store.js:1423
+// - db.isTransaction（1 处）：store.js:1420
+// - PRAGMA（6 处）：store.js:88 store.js:89 store.js:199 store.js:201 backup.js:42 backup.js:63
+// - sqlite_master（3 处）：store.js:1417 store.js:1429 backup.js:44
+// - VACUUM INTO（1 处）：backup.js:64
+// - DatabaseSync（驱动）（5 处）：store.js:33 store.js:83 backup.js:17 backup.js:40 backup.js:61
+// （以上是 2026-12 的位置；改了 store.js 之后用 node tools/sqlite-constructs.js --write 重新生成。另外：全部语句用 ? 占位，pg 要改成 $1、$2…；布尔值存成 0/1 整数。）
+// SQLITE-LIST-END
 const { DatabaseSync } = require('node:sqlite');
 const crypto = require('node:crypto');
 
@@ -33,12 +63,23 @@ const addDays = (ymd, n) => new Date(Date.parse(ymd + 'T00:00:00Z') + n * DAY).t
 // 日本时间的今天
 const jstToday = (ms) => new Date(ms + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
 // 参考编号、申请编号用的字符：去掉容易看错的 0 O 1 I L
+// 保存期限（2026-12-08 负责人决定，docs/handoff/owner-inputs.md；隐私政策第 6 条）。由定时任务调 applyRetention，按批删。
+// 操作记录 13 个月；发件箱的地址和正文 30 天（purgeExpired）、整行 13 个月；提醒发送记录到期日以后 13 个月；助手对话 12 个月（按轮）；
+// 每个账号每天的 AI 花费 2 天（只用来算当天的额度）；全站每天的 AI 用量 400 天（和账号无关）。
+const RETENTION = { auditMonths: 13, outboxRowMonths: 13, reminderMonthsAfterDue: 13, chatMonths: 12, aiUserSpendDays: 2, aiUsageDays: 400 };
+// ms 往前推 n 个月（UTC 的日历月）
+const monthsBefore = (ms, n) => { const d = new Date(ms); d.setUTCMonth(d.getUTCMonth() - n); return d.getTime(); };
+// 一轮的开头：user 的文字消息（和 assistant.trimHistory 下刀的地方一样）
+const isRoundStart = (m) => !!m && m.role === 'user' && typeof m.content === 'string';
 const SAFE = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
 const safeCode = (n) => Array.from(crypto.randomBytes(n), (b) => SAFE[b % SAFE.length]).join('');
 
 // opts.clock：返回毫秒时间的函数，测试里用它拨时间（验证码过期、限流窗口）。
+// opts.trace（只给测试用）：trace('begin' | 'commit' | 'rollback') 在最外层事务的开始和结束时调，trace('call', 方法名) 在每次调用对外的接口时调。
+// opts.testTx（只给测试用）：对外多一个 _testTx(fn)，在内部事务里调 fn(impl)，用来证明“回调是异步的会被拒绝并回滚”（test/store-async.test.js）。
 function createStore(file, opts) {
   const clock = (opts && opts.clock) || (() => Date.now());
+  const trace = (opts && typeof opts.trace === 'function') ? opts.trace : null;
   const db = new DatabaseSync(file || ':memory:');
   // 这两项要在建表之前设好。
   // busy_timeout：定时提醒可以由另一个进程跑（npm run remind），对方正在写的时候等一等，不直接报“数据库忙”（建表那一步也要读库，同样会撞上）。
@@ -123,9 +164,36 @@ function createStore(file, opts) {
     -- kb_gaps：助手回答里说了“资料库暂无”的次数，按天（日本时间）、问题类别（A 至 G 或 ?）和回答里提到的节点编号（逗号分隔，排好序）合计。
     -- 不带账号、不带对话内容、不精确到时刻：和账号没有关联，所以删除账号时不用删；保存 400 天，之后由 purgeExpired 删掉。给管理后台看哪里缺资料。
     CREATE TABLE IF NOT EXISTS kb_gaps (day TEXT NOT NULL, category TEXT NOT NULL, nodes TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (day, category, nodes));
+    -- 助手的用量和花费（第 0 阶段，src/aicost.js）。不存对话内容。
+    -- ai_usage：按天（日本时间）和模型合计的请求数、token 数和估算花费（cost_micro 是百万分之一美元）。和账号没有关联，删除账号时不用删；保存 400 天（applyRetention）。给管理后台看、算全站每天和每月的上限。
+    CREATE TABLE IF NOT EXISTS ai_usage (day TEXT NOT NULL, model TEXT NOT NULL, chats INTEGER NOT NULL DEFAULT 0, requests INTEGER NOT NULL DEFAULT 0, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cost_micro INTEGER NOT NULL DEFAULT 0, downgraded INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, PRIMARY KEY (day, model));
+    -- ai_user_spend：每个账号每天（日本时间）花了多少（算每个账号每天的额度）。删除账号时一并删除；只留 2 天（applyRetention）。
+    CREATE TABLE IF NOT EXISTS ai_user_spend (user_id TEXT NOT NULL, day TEXT NOT NULL, cost_micro INTEGER NOT NULL DEFAULT 0, chats INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, PRIMARY KEY (user_id, day));
+    CREATE INDEX IF NOT EXISTS ai_user_spend_day ON ai_user_spend (day);
+    -- 第 0 阶段补的索引（docs/tech-stack-options.md 第四节“0. 马上”第 ① 项）：删除账号、定期清理、保存期限、按账号和按服务商查的语句都要走索引（test/phase0.test.js 用 EXPLAIN QUERY PLAN 查）。
+    -- 旧库打开时由 CREATE INDEX IF NOT EXISTS 补上，不用另外迁移。
+    CREATE INDEX IF NOT EXISTS events_user ON events (user_id, date);
+    CREATE INDEX IF NOT EXISTS audit_user ON audit (user_id);
+    CREATE INDEX IF NOT EXISTS audit_action ON audit (action, detail);
+    CREATE INDEX IF NOT EXISTS audit_at ON audit (at);
+    CREATE INDEX IF NOT EXISTS outbox_user ON outbox (user_id);
+    CREATE INDEX IF NOT EXISTS outbox_to ON outbox (to_addr);
+    CREATE INDEX IF NOT EXISTS outbox_created ON outbox (created_at);
+    CREATE INDEX IF NOT EXISTS rate_at ON rate_events (at);
+    CREATE INDEX IF NOT EXISTS inquiries_user ON inquiries (user_id);
+    CREATE INDEX IF NOT EXISTS inquiries_provider ON inquiries (provider_id, created_at);
+    CREATE INDEX IF NOT EXISTS replies_inquiry ON replies (inquiry_id, created_at);
+    CREATE INDEX IF NOT EXISTS challenges_user ON email_challenges (user_id);
+    CREATE INDEX IF NOT EXISTS challenges_email ON email_challenges (email);
+    CREATE INDEX IF NOT EXISTS challenges_code ON email_challenges (code_hash);
+    CREATE INDEX IF NOT EXISTS challenges_expires ON email_challenges (expires_at);
+    CREATE INDEX IF NOT EXISTS form_pending_user ON form_pending (user_id);
+    CREATE INDEX IF NOT EXISTS form_pending_created ON form_pending (created_at);
+    CREATE INDEX IF NOT EXISTS reminder_due ON reminder_sends (due);
+    CREATE INDEX IF NOT EXISTS papp_status ON provider_applications (status, updated_at);
+    CREATE INDEX IF NOT EXISTS chat_updated ON chat_history (updated_at);
   `;
   db.exec(schemaSql);
-  const SCHEMA_NAMES = [...schemaSql.matchAll(/CREATE (?:UNIQUE )?(?:TABLE|INDEX) IF NOT EXISTS (\w+)/g)].map((m) => m[1]);
   // 多台设备同时修改：users.version 每保存一次加一，网页端带着它保存，过时了服务器返回 409 和最新的内容。
   // 旧的库文件没有这一列，打开时补上（旧账号从 0 起）。
   if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'version')) db.exec('ALTER TABLE users ADD COLUMN version INTEGER NOT NULL DEFAULT 0');
@@ -137,7 +205,19 @@ function createStore(file, opts) {
   if (!cols('form_reviews').includes('attested_at')) db.exec('ALTER TABLE form_reviews ADD COLUMN attested_at TEXT');
   // 事件“我已经办了”的日期（用户自己标的）。旧库没有这一列，打开时补上（旧事件为空）。
   if (!cols('events').includes('done_on')) db.exec('ALTER TABLE events ADD COLUMN done_on TEXT');
-  const migrated = () => cols('users').includes('version') && ['form_draft_id', 'form_snapshot'].every((c) => cols('inquiries').includes(c)) && cols('form_reviews').includes('attested_at') && cols('events').includes('done_on');
+  // 助手对话每一轮开始的时间（JSON 数组，和存着的几轮一一对应）和其中最早的一个：对话保存 12 个月，按轮删（applyRetention）。
+  // 旧库没有这两列，打开时补上；旧行按最后保存的时间算（没有真实用户，见 docs/TODO.md 第 19 条）。
+  const ccols = cols('chat_history');
+  if (!ccols.includes('round_times')) db.exec('ALTER TABLE chat_history ADD COLUMN round_times TEXT');
+  if (!ccols.includes('oldest_at')) db.exec('ALTER TABLE chat_history ADD COLUMN oldest_at TEXT');
+  db.exec('UPDATE chat_history SET oldest_at=updated_at WHERE oldest_at IS NULL');
+  // 建在补出来的列上的索引：要在补列之后建
+  const lateSql = `
+    CREATE INDEX IF NOT EXISTS chat_oldest ON chat_history (oldest_at);
+  `;
+  db.exec(lateSql);
+  const SCHEMA_NAMES = [...(schemaSql + lateSql).matchAll(/CREATE (?:UNIQUE )?(?:TABLE|INDEX) IF NOT EXISTS (\w+)/g)].map((m) => m[1]);
+  const migrated = () => cols('users').includes('version') && ['form_draft_id', 'form_snapshot'].every((c) => cols('inquiries').includes(c)) && cols('form_reviews').includes('attested_at') && cols('events').includes('done_on') && ['round_times', 'oldest_at'].every((c) => cols('chat_history').includes(c));
   const now = () => new Date(clock()).toISOString();
   let txDepth = 0;
   const isoOf = (ms) => new Date(ms).toISOString();
@@ -189,7 +269,7 @@ function createStore(file, opts) {
     return Object.assign(q, { form: snap ? { formId: snap.formId, ja: snap.ja, zh: snap.zh } : null, review: r && r.confirmed_at ? { confirmedAt: r.confirmed_at, by: { name: JSON.parse(r.confirmed_by).name } } : null });
   };
 
-  return {
+  const impl = {
     EMPTY_PROFILE,
     // ---- 用户 ----
     createUser(consentVersion) {
@@ -234,16 +314,27 @@ function createStore(file, opts) {
       if (!r) return [];
       try { const m = JSON.parse(r.messages); return Array.isArray(m) ? m : []; } catch (e) { return []; }
     },
-    saveChat(userId, messages) {
+    // opts.newRound：这次保存比上次多了一轮（新问的一句）。每一轮开始的时间记在 round_times（和存着的几轮从后往前对齐），
+    // 最早的一个记在 oldest_at：保存期限到了按轮删（applyRetention）。缺时间的轮（旧行）按上次保存的时间补。
+    saveChat(userId, messages, opts) {
       if (!messages || !messages.length) { db.prepare('DELETE FROM chat_history WHERE user_id=?').run(userId); return; }
-      db.prepare('INSERT INTO chat_history (user_id, messages, updated_at) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET messages=excluded.messages, updated_at=excluded.updated_at').run(userId, JSON.stringify(messages), now());
+      const r = db.prepare('SELECT round_times, updated_at FROM chat_history WHERE user_id=?').get(userId);
+      const t = now(), n = Math.max(1, messages.filter(isRoundStart).length);
+      let times = r ? jsonOr(r.round_times, []) : [];
+      if (!Array.isArray(times)) times = [];
+      if (opts && opts.newRound) times = times.concat([t]);
+      if (times.length < n) times = Array(n - times.length).fill(r ? r.updated_at : t).concat(times);
+      times = times.slice(-n);
+      db.prepare('INSERT INTO chat_history (user_id, messages, updated_at, round_times, oldest_at) VALUES (?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET messages=excluded.messages, updated_at=excluded.updated_at, round_times=excluded.round_times, oldest_at=excluded.oldest_at')
+        .run(userId, JSON.stringify(messages), t, JSON.stringify(times), times[0]);
     },
+    // 测试用：每一轮开始的时间
+    chatRoundTimes(userId) { const r = db.prepare('SELECT round_times FROM chat_history WHERE user_id=?').get(userId); return r ? jsonOr(r.round_times, []) : []; },
     clearChat(userId) { return db.prepare('DELETE FROM chat_history WHERE user_id=?').run(userId).changes > 0; },
     // 删除账号：一个事务里删掉全部数据，并把留痕表里这个用户的痕迹抹掉。
     // 留痕只保留“什么时候发生过什么动作”，用户 id 和细节（改了哪些字段、发给了哪家服务商、咨询 id）都清空。
     deleteUser(id) {
-      db.exec('BEGIN IMMEDIATE');
-      try {
+      this.tx(() => {
         for (const q of db.prepare('SELECT id FROM inquiries WHERE user_id=?').all(id)) {
           db.prepare('DELETE FROM replies WHERE inquiry_id=?').run(q.id);
           db.prepare('DELETE FROM form_reviews WHERE inquiry_id=?').run(q.id);
@@ -260,6 +351,7 @@ function createStore(file, opts) {
         db.prepare('DELETE FROM exam_plans WHERE user_id=?').run(id);
         db.prepare('DELETE FROM exam_results WHERE user_id=?').run(id);
         db.prepare('DELETE FROM chat_history WHERE user_id=?').run(id);
+        db.prepare('DELETE FROM ai_user_spend WHERE user_id=?').run(id);
         // 邮箱、验证码、别的设备的登录、发给这个邮箱的邮件、按这个邮箱和账号记的限流次数，全部删掉
         const em = db.prepare('SELECT email FROM user_emails WHERE user_id=?').get(id);
         const addr = em ? em.email : '';
@@ -277,20 +369,20 @@ function createStore(file, opts) {
         db.prepare('DELETE FROM users WHERE id=?').run(id);
         db.prepare('UPDATE audit SET user_id=NULL, detail=NULL WHERE user_id=?').run(id);
         log(null, 'user.delete');
-        db.exec('COMMIT');
-      } catch (e) {
-        try { db.exec('ROLLBACK'); } catch (e2) { /* 事务已经不在了 */ }
-        throw e;
-      }
+      });
     },
     // ---- 事务：fn 里的几次写入要么都成，要么都不成 ----
     // 可以套用：已经在 tx 里时直接执行（日语考试的“记结果并改我的情况”在外层开事务，里面的增删改也各自用 tx）
+    // 只在本文件里用（不对外）。回调必须完全同步：返回了 Promise（async 函数、里面有 await）就回滚并抛错，见文件开头第 3 条。
     tx(fn) {
-      if (txDepth > 0) { txDepth++; try { return fn(); } finally { txDepth--; } }
+      const notAsync = (r) => { if (r && typeof r.then === 'function') throw new Error('store.tx：事务回调不能是异步的（不能 await、不能返回 Promise）'); return r; };
+      if (txDepth > 0) { txDepth++; try { return notAsync(fn()); } finally { txDepth--; } }
       db.exec('BEGIN IMMEDIATE'); txDepth = 1;
-      try { const r = fn(); txDepth = 0; db.exec('COMMIT'); return r; } catch (e) {
+      if (trace) trace('begin');
+      try { const r = notAsync(fn()); txDepth = 0; db.exec('COMMIT'); if (trace) trace('commit'); return r; } catch (e) {
         txDepth = 0;
         try { db.exec('ROLLBACK'); } catch (e2) { /* 事务已经不在了 */ }
+        if (trace) trace('rollback');
         throw e;
       }
     },
@@ -604,6 +696,78 @@ function createStore(file, opts) {
       // “资料库暂无”的按天统计保存 400 天（按日本时间的日期）
       db.prepare('DELETE FROM kb_gaps WHERE day<?').run(KB_GAP_KEEP_FROM(t));
     },
+    // 保存期限（RETENTION，见文件开头）。按批删：每批最多 batch 行、一个短事务，一次最多 maxBatches 批（删不完的下一轮接着删），
+    // 不会一次锁住库很久。由定时任务（npm start 的每分钟一轮，或 npm run jobs）调；返回每种删了几行（不带内容）。
+    applyRetention(o) {
+      o = o || {};
+      const batch = o.batch || 500, maxBatches = o.maxBatches || 20, t = clock();
+      const iso = (ms) => isoOf(ms), day = (ms) => jstToday(ms);
+      const del = (sql, ...args) => {
+        let n = 0;
+        for (let i = 0; i < maxBatches; i++) { const c = db.prepare(sql).run(...args, batch).changes; n += c; if (c < batch) break; }
+        return n;
+      };
+      const chatCut = iso(monthsBefore(t, RETENTION.chatMonths));
+      const out = {
+        audit: del('DELETE FROM audit WHERE id IN (SELECT id FROM audit WHERE at<? LIMIT ?)', iso(monthsBefore(t, RETENTION.auditMonths))),
+        // 还在排队的不删（照常发或放弃之后再按期限删）
+        outbox: del("DELETE FROM outbox WHERE id IN (SELECT id FROM outbox WHERE created_at<? AND status<>'queued' LIMIT ?)", iso(monthsBefore(t, RETENTION.outboxRowMonths))),
+        // 到期日（日本时间的日历日）以后 13 个月：这一档早就不会再发，去重用不上了
+        reminderSends: del('DELETE FROM reminder_sends WHERE rowid IN (SELECT rowid FROM reminder_sends WHERE due<? LIMIT ?)', day(monthsBefore(t, RETENTION.reminderMonthsAfterDue))),
+        // 助手对话：最后一次对话已经超过 12 个月的整行删掉；还在用的，删掉超过 12 个月的那几轮
+        chat: del('DELETE FROM chat_history WHERE user_id IN (SELECT user_id FROM chat_history WHERE updated_at<? LIMIT ?)', chatCut),
+        chatRounds: 0,
+        aiUserSpend: del('DELETE FROM ai_user_spend WHERE rowid IN (SELECT rowid FROM ai_user_spend WHERE day<? LIMIT ?)', day(t - (RETENTION.aiUserSpendDays - 1) * DAY)),
+        aiUsage: del('DELETE FROM ai_usage WHERE rowid IN (SELECT rowid FROM ai_usage WHERE day<? LIMIT ?)', day(t - (RETENTION.aiUsageDays - 1) * DAY))
+      };
+      for (let i = 0; i < maxBatches; i++) {
+        const rows = db.prepare('SELECT user_id, messages, round_times FROM chat_history WHERE oldest_at<? LIMIT ?').all(chatCut, batch);
+        this.tx(() => {
+          for (const r of rows) {
+            let ms; try { ms = JSON.parse(r.messages); } catch (e) { ms = []; }
+            if (!Array.isArray(ms)) ms = [];
+            const starts = []; ms.forEach((m, k) => { if (isRoundStart(m)) starts.push(k); });
+            let times = jsonOr(r.round_times, []); if (!Array.isArray(times)) times = [];
+            // 对不上的（缺时间）按“最早的那几轮”补成过期，宁可多删
+            if (times.length < starts.length) times = Array(starts.length - times.length).fill('').concat(times);
+            times = times.slice(-starts.length);
+            const keep = times.findIndex((x) => typeof x === 'string' && x >= chatCut);
+            if (keep < 0 || !starts.length) { db.prepare('DELETE FROM chat_history WHERE user_id=?').run(r.user_id); out.chatRounds++; continue; }
+            const kept = times.slice(keep);
+            db.prepare('UPDATE chat_history SET messages=?, round_times=?, oldest_at=? WHERE user_id=?').run(JSON.stringify(ms.slice(starts[keep])), JSON.stringify(kept), kept[0], r.user_id);
+            out.chatRounds++;
+          }
+        });
+        if (rows.length < batch) break;
+      }
+      return out;
+    },
+    // ---- 助手的用量和花费（src/aicost.js；不存对话内容） ----
+    // 一次对话（含工具循环里的几次请求）用完以后记一笔：按天和模型合计（ai_usage），并记到这个账号当天的花费上（ai_user_spend）。
+    // userId 为空（账号在这一轮里被删了）时只记全站的。costMicro 是百万分之一美元（整数）。
+    recordAiUsage(userId, day, model, u, costMicro, downgraded) {
+      const n = (k) => (u && Number.isFinite(u[k]) ? Math.max(0, Math.round(u[k])) : 0), c = Math.max(0, Math.round(costMicro || 0)), t = now();
+      this.tx(() => {
+        db.prepare('INSERT INTO ai_usage (day, model, chats, requests, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cost_micro, downgraded, created_at) VALUES (?,?,1,?,?,?,?,?,?,?,?) ' +
+          'ON CONFLICT (day, model) DO UPDATE SET chats=chats+1, requests=requests+excluded.requests, input_tokens=input_tokens+excluded.input_tokens, output_tokens=output_tokens+excluded.output_tokens, ' +
+          'cache_write_tokens=cache_write_tokens+excluded.cache_write_tokens, cache_read_tokens=cache_read_tokens+excluded.cache_read_tokens, cost_micro=cost_micro+excluded.cost_micro, downgraded=downgraded+excluded.downgraded')
+          .run(day, String(model).slice(0, 80), n('requests'), n('input_tokens'), n('output_tokens'), n('cache_creation_input_tokens'), n('cache_read_input_tokens'), c, downgraded ? 1 : 0, t);
+        if (userId) db.prepare('INSERT INTO ai_user_spend (user_id, day, cost_micro, chats, created_at) VALUES (?,?,?,1,?) ON CONFLICT (user_id, day) DO UPDATE SET cost_micro=cost_micro+excluded.cost_micro, chats=chats+1').run(userId, day, c, t);
+      });
+    },
+    // 全站这一天、这个月（monthStart 到 day）花了多少；userId 给了的话再加这个账号这一天的。都是百万分之一美元。
+    aiSpend(day, monthStart, userId) {
+      const sum = (sql, ...a) => (db.prepare(sql).get(...a) || {}).n || 0;
+      return {
+        day: sum('SELECT SUM(cost_micro) AS n FROM ai_usage WHERE day=?', day),
+        month: sum('SELECT SUM(cost_micro) AS n FROM ai_usage WHERE day>=? AND day<=?', monthStart, day),
+        user: userId ? sum('SELECT cost_micro AS n FROM ai_user_spend WHERE user_id=? AND day=?', userId, day) : 0
+      };
+    },
+    listAiUsage(from, to) {
+      return db.prepare('SELECT day, model, chats, requests, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cost_micro, downgraded FROM ai_usage WHERE day>=? AND day<=? ORDER BY day DESC, model').all(from, to)
+        .map((r) => ({ day: r.day, model: r.model, chats: r.chats, requests: r.requests, inputTokens: r.input_tokens, outputTokens: r.output_tokens, cacheWriteTokens: r.cache_write_tokens, cacheReadTokens: r.cache_read_tokens, costMicro: r.cost_micro, downgraded: r.downgraded }));
+    },
     // ---- “资料库暂无”的按天统计（kb_gaps）：只有日期、类别、节点编号和次数 ----
     bumpKbGap(day, category, nodes) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !/^[A-G?]$/.test(category) || typeof nodes !== 'string' || !/^([0-6]-\d{1,2}(,[0-6]-\d{1,2}){0,9})?$/.test(nodes)) throw new Error('kb_gaps 的值不对');
@@ -623,7 +787,9 @@ function createStore(file, opts) {
       };
     },
     // ---- 事件 ----
-    addEvent(userId, ev) {
+    // max：给了就在同一个方法里先数再写（满了抛 409），并发的请求也超不过
+    addEvent(userId, ev, max) {
+      if (max && this.countEvents(userId) >= max) throw Object.assign(new Error('记录的事件已经有 ' + max + ' 条了，请先删掉不需要的再记'), { status: 409 });
       const id = crypto.randomUUID();
       db.prepare('INSERT INTO events (id, user_id, type, date, note, created_at) VALUES (?,?,?,?,?,?)').run(id, userId, ev.type, ev.date, ev.note || null, now());
       log(userId, 'event.create', { type: ev.type });
@@ -1028,7 +1194,9 @@ function createStore(file, opts) {
     },
     inquiryOf(providerId, id) { return db.prepare('SELECT id, status FROM inquiries WHERE provider_id=? AND id=?').get(providerId, id); },
     // ---- 文书准备 ----
-    createFormDraft(userId, formId, checkedOn, vals) {
+    // max：同 addEvent（满了抛 409）
+    createFormDraft(userId, formId, checkedOn, vals, max) {
+      if (max && this.countFormDrafts(userId) >= max) throw Object.assign(new Error('文书准备最多存 ' + max + ' 份，请先删掉不需要的'), { status: 409 });
       const id = crypto.randomUUID(), t = now();
       db.prepare('INSERT INTO form_drafts (id,user_id,form_id,form_checked_on,vals,judgment,created_at,updated_at,version) VALUES (?,?,?,?,?,?,?,?,0)').run(id, userId, formId, checkedOn, JSON.stringify(vals || {}), '{}', t, t);
       log(userId, 'form.draft.create', {}); // 不写表格名
@@ -1126,6 +1294,116 @@ function createStore(file, opts) {
       db.prepare("UPDATE inquiries SET status='replied' WHERE id=?").run(inquiryId);
       log(null, 'inquiry.reply', { id: inquiryId });
     },
+    // ---- 有名字的事务方法：调用方原来自己开事务的几处（第 1a 阶段第 ② 项），都挪到这里 ----
+    // 回调参数（mailFor、mail、render）必须是纯函数：只拼文字，不碰 store（见文件开头第 4 条）。
+    // 存验证码并排一封邮件（同一个事务）。mail 为空时排一行占位（enqueuePad）：邮箱没绑定过时也写一样多的行。返回验证码的 id
+    createChallengeWithMail(c, ttlMs, mail) {
+      return this.tx(() => { const id = this.createChallenge(c, ttlMs); if (mail) this.enqueueMail(mail); else this.enqueuePad(); return id; });
+    },
+    // 用邮箱找回登录：发新令牌，并在同一个事务里排一封“有新设备登录”的通知。mail：{ userId, kind, to, subject, body }
+    createSessionWithMail(userId, via, mail) {
+      return this.tx(() => { const token = this.createSession(userId, via); this.enqueueMail(mail); return token; });
+    },
+    // 提交入驻申请并排一封“已收到”的邮件（同一个事务）。mailFor(ref) 返回 { subject, body }。
+    // 事务里再查一次：这个邮箱已经有审核中或等修改的申请、或已经是服务商的联系邮箱时什么都不写，返回 { conflict: 'open' 或 'provider' }
+    submitApplication(a, mailFor) {
+      return this.tx(() => {
+        if (this.openApplicationByEmail(a.email)) return { conflict: 'open' };
+        if (this.providerByContact(a.email)) return { conflict: 'provider' };
+        const x = this.createApplication(a), m = mailFor(x.ref);
+        this.enqueueMail({ kind: 'notice', to: a.email, subject: m.subject, body: m.body });
+        return x;
+      });
+    },
+    // 开一张账单（createInvoice）；有联系邮箱、没退信时在同一个事务里排一封账单邮件（invoice_reminders 的 issued 一档）。
+    // mailFor(账单) 返回 { subject, body }。同一期已经有了返回 null，否则返回新账单的 id
+    issueInvoice(inv, mailFor) {
+      return this.tx(() => {
+        const id = this.createInvoice(inv);
+        if (!id) return null;
+        const c = this.providerContact(inv.providerId);
+        if (c && !c.bounced && this.claimInvoiceReminder(id, 'issued')) {
+          const m = mailFor(this.getInvoice(id));
+          this.attachInvoiceReminder(id, 'issued', this.enqueueMail({ kind: 'billing', to: c.email, subject: m.subject, body: m.body }));
+        }
+        return id;
+      });
+    },
+    // 账单的一档邮件（付款提醒 -7、-1、+1，不再展示 hidden），一个事务。o：{ missed, stage, skipOnly, to, mail, audit }：
+    // missed 里的档记成“错过”（只占不发）；skipOnly 时这一档也只占不发，返回 false；这一档已经占过返回 false；
+    // 否则 mail()（返回 { subject, body }）排进发件箱，有 audit（[动作, 细节]）时写一条留痕，返回 true
+    sendInvoiceStage(invoiceId, o) {
+      return this.tx(() => {
+        for (const s of o.missed || []) this.claimInvoiceReminder(invoiceId, s);
+        if (o.skipOnly) { this.claimInvoiceReminder(invoiceId, o.stage); return false; }
+        if (!this.claimInvoiceReminder(invoiceId, o.stage)) return false;
+        const m = o.mail();
+        this.attachInvoiceReminder(invoiceId, o.stage, this.enqueueMail({ kind: 'billing', to: o.to, subject: m.subject, body: m.body }));
+        if (o.audit) log(null, o.audit[0], o.audit[1]);
+        return true;
+      });
+    },
+    // 现在能不能给这家发新咨询通知：在架、有联系邮箱、开着通知、没退信。能的话返回 { p, c }（getProvider、providerContact 的结果）
+    noticeTarget(providerId) {
+      const p = this.getProvider(providerId), c = p && p.active ? this.providerContact(providerId) : null;
+      return c && c.notify && !c.bounced ? { p, c } : null;
+    },
+    // 排一封新咨询通知（一个事务，notifier.runOnce 用）：from 到 to 的新咨询是 0 条、或现在不能发，只清掉 pending_since，返回 false。
+    // mailFor(条数, 类别, 退订令牌) 返回 { subject, body, headers }
+    queueProviderNotice(providerId, from, to, mailFor) {
+      return this.tx(() => {
+        const n = this.countInquiries(providerId, from, to), tg = this.noticeTarget(providerId);
+        if (!n || !tg) { this.noticeQueued(providerId, from, to, null); return false; }
+        const m = mailFor(n, tg.p.category, tg.c.unsubToken);
+        this.noticeQueued(providerId, from, to, this.enqueueMail({ kind: 'pnotice', to: tg.c.email, subject: m.subject, body: m.body, headers: m.headers }));
+        return true;
+      });
+    },
+    // 一个账号这一轮的期限提醒邮件（一个事务，scheduler.runOnce 用）：再确认一次还开着提醒（刚退订的不发）；每条占下自己的一档，
+    // 更早的档记成 skipped（以后也不补发）；新占到的合成一封排进发件箱。items：[{ rkey, due, stage, … }]；stages：全部的档（[7, 1, 0]）；
+    // mailFor(新占到的几条, { email, unsubToken }) 返回 { subject, body, headers }。返回排进去的条数（0 表示没排）
+    queueReminderMail(userId, items, stages, mailFor) {
+      return this.tx(() => {
+        const target = this.remindTarget(userId);
+        if (!target) return 0;
+        const fresh = [];
+        for (const it of items) {
+          if (this.claimReminder(userId, it.rkey, it.due, it.stage, 'queued')) fresh.push(it);
+          for (const s of stages) if (s > it.stage) this.claimReminder(userId, it.rkey, it.due, s, 'skipped');
+        }
+        if (!fresh.length) return 0;
+        const m = mailFor(fresh, target);
+        this.attachReminders(userId, fresh, this.enqueueMail({ userId, kind: 'reminder', to: target.email, subject: m.subject, body: m.body, headers: m.headers }));
+        return fresh.length;
+      });
+    },
+    // 记一条日语考试的成绩（新的，或改 o.resultId 那一条），o.apply 时在同一个事务里改“我的情况”（exams.applyResult 用）。
+    // o：{ resultId, r, max, apply: { user（整份账号，profile 已经改好）, detail } 或 null }。返回 { saved, version }；resultId 那一条已经不在了返回 { saved: null }
+    recordExamResult(userId, o) {
+      return this.tx(() => {
+        const saved = o.resultId ? this.updateExamResult(userId, o.resultId, o.r) : this.addExamResult(userId, o.r, o.max);
+        if (!saved || !o.apply) return { saved, version: null };
+        const v = this.saveUser(o.apply.user, 'profile.update', o.apply.detail);
+        this.markExamResultApplied(userId, saved.id);
+        return { saved: this.getExamResult(userId, saved.id), version: v };
+      });
+    },
+    // 发咨询（一次最多三家，一个事务）。items：addInquiry 的 q；guard：{ summary, formDraftId, maxFormProviders }。
+    // 在事务里再查一次（同时来的同样请求只进一条）：同样的摘要已经发给这家、还没关掉 → 抛 409（code 'dup'）；
+    // 同一份文书准备合计超过 maxFormProviders 家 → 422（code 'formMax'）；这份文书准备已经交给这家、还没结束 → 409（code 'formDup'）。返回新的几个 id
+    addInquiries(userId, items, guard) {
+      return this.tx(() => {
+        const g = guard || {}, fail = (status, code) => { throw Object.assign(new Error(code), { status, code }); };
+        const pids = items.map((q) => q.providerId);
+        if (g.formDraftId) {
+          const had = this.formInquiryProviders(userId, g.formDraftId);
+          if (g.maxFormProviders && new Set(had.concat(pids)).size > g.maxFormProviders) fail(422, 'formMax');
+          if (pids.some((pid) => this.hasOpenFormInquiry(userId, pid, g.formDraftId))) fail(409, 'formDup');
+        }
+        if (g.summary != null && pids.some((pid) => this.hasOpenInquiry(userId, pid, g.summary))) fail(409, 'dup');
+        return items.map((q) => this.addInquiry(userId, q));
+      });
+    },
     // 写一条不属于任何用户的留痕（只写编号和动作，不写邮箱、令牌、验证码）
     audit(action, detail) { log(null, action, detail); },
     // 留痕记录（测试和运维排查用，不经接口对外）
@@ -1157,5 +1435,24 @@ function createStore(file, opts) {
     schemaNames() { return SCHEMA_NAMES.slice(); },
     close() { db.close(); }
   };
+
+  // ---- 对外的接口（见文件开头的规则） ----
+  // 每个方法同步执行 impl 里的同名方法，把结果包成 Promise（出错时是被拒绝的 Promise）。tx 不对外。
+  // 事务回调（同步的）里调用对外的接口直接抛错，不返回 Promise：回调里本来就不能 await，这样写错了马上就会发现（事务回滚）。
+  const SYNC_METHODS = new Set(['rateKey', 'configureListing', 'schemaNames']);
+  const INTERNAL = new Set(['tx']);
+  const api = {};
+  for (const [k, v] of Object.entries(impl)) {
+    if (INTERNAL.has(k)) continue;
+    if (typeof v !== 'function') { api[k] = v; continue; }
+    if (SYNC_METHODS.has(k)) { api[k] = v.bind(impl); continue; }
+    api[k] = function () {
+      if (txDepth > 0) throw new Error('store.' + k + '：事务回调里不能调用对外的接口（回调必须同步，只用 store.js 内部的方法）');
+      if (trace) trace('call', k);
+      try { return Promise.resolve(impl[k].apply(impl, arguments)); } catch (e) { return Promise.reject(e); }
+    };
+  }
+  if (opts && opts.testTx) api._testTx = (fn) => { try { return Promise.resolve(impl.tx(() => fn(impl))); } catch (e) { return Promise.reject(e); } };
+  return api;
 }
-module.exports = { createStore, EMPTY_PROFILE, LEDGER_MAX, KB_GAP_DAYS, MAX_ATTEMPTS, CODE_TTL_MS, PROOF_TTL_MS, addDays, jstToday, safeCode, UNAUTH_PURPOSES };
+module.exports = { createStore, EMPTY_PROFILE, LEDGER_MAX, KB_GAP_DAYS, RETENTION, monthsBefore, MAX_ATTEMPTS, CODE_TTL_MS, PROOF_TTL_MS, addDays, jstToday, safeCode, UNAUTH_PURPOSES };

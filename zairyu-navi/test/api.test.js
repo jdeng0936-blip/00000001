@@ -26,7 +26,7 @@ test.before(async () => {
   await new Promise((ok) => app.server.listen(0, '127.0.0.1', ok));
   base = 'http://127.0.0.1:' + app.server.address().port;
 });
-test.after(() => { app.server.close(); app.store.close(); });
+test.after(async () => { app.server.close(); await app.store.close(); });
 
 test('健康检查和节点列表', async () => {
   assert.equal((await call('GET', '/api/health')).body.nodes, 37);
@@ -251,10 +251,10 @@ test('删除账号：留痕里不再有这个用户的 id、咨询 id 和服务�
   const sent = await call('POST', `/api/users/${u.id}/inquiries`, { consent: true, category: 'gyosei', providerId: p.id, summary: '想咨询在留更新的手续。' });
   const qid = sent.body.ids[0];
   assert.equal((await call('POST', `/api/provider/inquiries/${qid}/reply`, { text: '可以办理，请来面谈。' }, p.token)).status, 201);
-  const before = app.store.auditRows();
+  const before = await app.store.auditRows();
   assert.ok(before.some((a) => a.userId === u.id), '删除前留痕里有这个用户');
   assert.equal((await call('DELETE', `/api/users/${u.id}`)).status, 204);
-  const after = app.store.auditRows();
+  const after = await app.store.auditRows();
   assert.ok(!JSON.stringify(after).includes(u.id), '用户 id 不能留在留痕里');
   assert.ok(!JSON.stringify(after).includes(qid), '咨询 id 不能留在留痕里');
   assert.ok(!after.some((a) => a.action === 'inquiry.create' && a.detail && a.detail.includes(p.id)), '发给了哪家服务商不能留在留痕里');

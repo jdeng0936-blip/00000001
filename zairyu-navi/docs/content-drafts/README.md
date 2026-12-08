@@ -1,6 +1,6 @@
 # 内容草稿总览（2026-12-07）
 
-> **状态（2026-12-07 更新）：已按 PART 2、PART 3 写入 `data/nodes.json`。** PART 2 把 payments 的 9 行放进 1-3、1-4、4-4、5-2；PART 3 新建 5-4、5-5、6-1 至 6-7，给 4-1、4-2、4-3、4-9、5-1 加行或改行（明细见 `docs/compliance-review.md` 第二、四节）。全部 `r[2]=0`（没有人抽查过），新节点上线时都是“资料整理中”。没写进节点、又和现有节点有关的候选行在 `data/nodes-staging.json`；第 3.4 节列的内容仍然不放。第 6 节的问题已经并进 `docs/handoff/gyoseishoshi.md`（A3、A4、A5、A12 并入 Q9、Q6、Q12、Q14、Q13；其余是 Q37–Q57）。下面的正文是写入前的建议原文，没有改。另外 `jp-exams.md`、`jp-learning.md`、`jp-requirements.md`（日语考试和学习资源）是后来加的草稿，还没有写进节点。
+> **状态（2026-12-07 更新）：已按 PART 2、PART 3 写入 `data/nodes.json`。** PART 2 把 payments 的 9 行放进 1-3、1-4、4-4、5-2；PART 3 新建 5-4、5-5、6-1 至 6-7，给 4-1、4-2、4-3、4-9、5-1 加行或改行（明细见 `docs/compliance-review.md` 第二、四节）。全部 `r[2]=0`（没有人抽查过），新节点上线时都是“资料整理中”。没写进节点、又和现有节点有关的候选行在 `data/nodes-staging.json`；第 3.4 节列的内容仍然不放。第 6 节的问题已经并进 `docs/handoff/gyoseishoshi.md`（A3、A4、A5、A12 并入 Q9、Q6、Q12、Q14、Q13；其余是 Q37–Q57）。下面的正文是写入前的建议原文，没有改。另外 `jp-exams.md`、`jp-learning.md`、`jp-requirements.md`（日语考试和学习资源）是后来加的草稿，2026-12-08（日语考试 PART 1）写入：jp-requirements 行 1、4、8、9、12 和 jp-exams 行 2、4、10、12 合成新节点 4-11“日语考试和在留手续”，jp-learning 行 1、2、3、7、8、9、10、11 合成新节点 4-12“学日语”，都待核实、资料整理中；考试的日程、费用、证明书和学习资源放进 `data/exams.json`（全部 `v=0`）；没放进去的行（B1 的证明方法、特定技能2号、EJU 等）在 `data/nodes-staging.json` 写明原因。三份草稿的问题已并进 `docs/handoff/gyoseishoshi.md`（Q4 追加问、Q7(c)–(e)、Q59–Q61）。
 
 这个目录里是 2026-12-07 一轮资料调研的六份草稿，都是给 `data/nodes.json` 提的候选行，**都还没有写进节点**。草稿由 AI 调研，不是行政书士或税理士的意见。这份 README 汇总：每份草稿写了什么、各可信度有多少行、建议放进哪个节点（包括新设的永住主线节点和 6-x 生活事件节点）、和现有 `nodes.json` 冲突的地方，以及要问行政书士（永住优先）和税理士的问题。
 

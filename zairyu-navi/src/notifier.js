@@ -21,32 +21,25 @@ function createNotifier(opts) {
   const clock = opts.clock || (() => Date.now());
   const appUrl = () => String(typeof opts.appUrl === 'function' ? opts.appUrl() : opts.appUrl || 'http://localhost:8787').replace(/\/+$/, '');
   const render = (n, category, unsubToken) => TEXTS.newInquiry(n, catName(category), appUrl() + '/provider.html', appUrl() + '/api/provider-unsubscribe?t=' + encodeURIComponent(unsubToken));
-  // 现在能不能给这家发：在架、有联系邮箱、开着通知、没退信
-  const target = (providerId) => {
-    const p = store.getProvider(providerId), c = p && p.active ? store.providerContact(providerId) : null;
-    return c && c.notify && !c.bounced ? { p, c } : null;
-  };
+  // 现在能不能给这家发：在架、有联系邮箱、开着通知、没退信（store.noticeTarget）
 
   // 跑一轮，返回 { mails 排了几封, skipped 数量是 0 或不该发的 }
-  function runOnce() {
+  async function runOnce() {
     const res = { mails: 0, skipped: 0 };
-    for (const d of store.dueNotices(cfg.delayMin * 60000, cfg.intervalMin * 60000)) {
-      store.tx(() => {
-        const to = new Date(clock()).toISOString(), n = store.countInquiries(d.providerId, d.pendingSince, to), tg = target(d.providerId);
-        if (!n || !tg) { store.noticeQueued(d.providerId, d.pendingSince, to, null); res.skipped++; return; }
-        const m = render(n, tg.p.category, tg.c.unsubToken);
-        store.noticeQueued(d.providerId, d.pendingSince, to, store.enqueueMail({ kind: 'pnotice', to: tg.c.email, subject: m.subject, body: m.text, headers: m.headers }));
-        res.mails++;
-      });
+    for (const d of await store.dueNotices(cfg.delayMin * 60000, cfg.intervalMin * 60000)) {
+      // 数新咨询、确认还能发、排进发件箱、清掉 pending_since：一个事务（store.queueProviderNotice）
+      const to = new Date(clock()).toISOString();
+      if (await store.queueProviderNotice(d.providerId, d.pendingSince, to, (n, category, unsubToken) => { const m = render(n, category, unsubToken); return { subject: m.subject, body: m.text, headers: m.headers }; })) res.mails++;
+      else res.skipped++;
     }
     return res;
   }
 
-  function prepare(row) {
+  async function prepare(row) {
     if (row.kind !== 'pnotice') return undefined;
-    const w = store.noticeOfMail(row.id), tg = w && target(w.providerId);
+    const w = await store.noticeOfMail(row.id), tg = w && await store.noticeTarget(w.providerId);
     if (!tg || tg.c.email !== row.to) return null;
-    const n = store.countInquiries(w.providerId, w.winStart, w.winEnd);
+    const n = await store.countInquiries(w.providerId, w.winStart, w.winEnd);
     return n ? render(n, tg.p.category, tg.c.unsubToken) : null;
   }
 

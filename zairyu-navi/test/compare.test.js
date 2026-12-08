@@ -202,7 +202,7 @@ test('未知的种类抛错（接口回 404）', () => {
   assert.throws(() => compare.compare(createEngine({}), 'form-drafts', {}, []), (e) => e.code === 'kind', '文书准备的写法不进 KINDS');
 });
 
-test('日语考试和学法的比较：BJT（能否加分待确认）和考试费没找到的（资料整理中）排在后面；按省钱排时用的是待核实的考试费并照说；服务商一格只写类别和“含推广”，不写名字', () => {
+test('日语考试和学法的比较：BJT（能否加分待确认）和考试费没找到的（资料整理中）排在后面；按省钱排时用的是待核实的考试费并照说；服务商一格只写类别和“含推广”，不写名字', async () => {
   const eng = engOf(PERSONAS.work, '2026-12-07');
   const v = compare.compare(eng, 'exams', {}, ['cost']);
   assert.deepEqual(v.options.map((o) => o.key), ['jlpt', 'jft', 'bjt', 'jtest', 'nattest']);
@@ -223,7 +223,7 @@ test('日语考试和学法的比较：BJT（能否加分待确认）和考试�
   const { createStore } = require('../src/store');
   const store = createStore();
   try {
-    store.createProvider({ name: '甲日语教室', category: 'jplang', area: '大阪', langs: '中文', feeNote: '', licenseNo: '', feeModel: 'affiliate_disclosed' });
+    await store.createProvider({ name: '甲日语教室', category: 'jplang', area: '大阪', langs: '中文', feeNote: '', licenseNo: '', feeModel: 'affiliate_disclosed' });
     assert.doesNotMatch(JSON.stringify(compare.compare(eng, 'study', {}, [])), /甲日语教室/);
-  } finally { store.close(); }
+  } finally { await store.close(); }
 });

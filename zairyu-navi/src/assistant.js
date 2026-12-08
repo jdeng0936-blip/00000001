@@ -105,10 +105,13 @@ const EXTRA_RULES_FORMS = swapRule(EXTRA_RULES, 'record_payment、save_exam_plan
   '\n20. 文书准备里你没有提交工具：草稿和资料只存在“文书准备”里，由用户自己选行政书士、勾选同意后发出。不要说“已经提交”“已经交给行政书士”“已经确认”；行政书士确认之前，不要把稿子的全文贴在回答里。用户想交给行政书士时，先用 suggest_providers（category 为 gyosei）列出名单（照原文说 disclosure），用户选好后用 create_inquiry 带上 formDraftId 准备咨询草稿。';
 
 // opts.forms：文书准备是否打开（D 类和第 9 条换成“文书准备”的流程，见 engine.js 的 SYS_FORMS）
-function systemPrompt(eng, now, opts) {
+// 系统提示分两段（提示缓存，第 0 阶段第 ⑤ 项）：stable 是固定规则、资料库和补充规则，所有用户都一样（只随文书准备的开关有两种）；
+// user 是这个用户的概况和今天的日期，放在缓存断点之后。两段连起来就是原来的整段提示词（systemPrompt），eval 的 promptHash 照旧按整段算。
+function systemParts(eng, now, opts) {
   const on = !!(opts && opts.forms);
-  return (on ? eng.SYS_FORMS : eng.SYS) + eng.kb() + (on ? EXTRA_RULES_FORMS : EXTRA_RULES) + '\n\n【用户概况】' + eng.profileText() + '\n今天是' + eng.fmt(now ? new Date(now) : new Date()) + '。';
+  return { stable: (on ? eng.SYS_FORMS : eng.SYS) + eng.kb() + (on ? EXTRA_RULES_FORMS : EXTRA_RULES), user: '\n\n【用户概况】' + eng.profileText() + '\n今天是' + eng.fmt(now ? new Date(now) : new Date()) + '。' };
 }
+function systemPrompt(eng, now, opts) { const p = systemParts(eng, now, opts); return p.stable + p.user; }
 
 // ctx: { user, store, now }
 // 名单上的服务商都向平台付固定的展示费：助手列名单、准备草稿时都要说明（和名单页上方的说明一致）
@@ -134,18 +137,19 @@ const NO_FORM = '没有这份表格；文书准备里只有 list_forms 列出的
 const nowIso = () => new Date().toISOString();
 function formsOn(ctx) { if (!ctx.forms) throw new Error('未知工具'); if (!ctx.store) throw new Error('当前环境不能使用文书准备'); }
 // 找草稿：带 draftId 的要是这个用户这份表格的；不带的用这份表格最近的一份；create 为 true 时没有就新建（同样有 FORM_DRAFTS_MAX 的上限）
-function draftFor(ctx, formId, draftId, create) {
+async function draftFor(ctx, formId, draftId, create) {
   const form = forms.formOf(formId);
   if (!form) throw new Error(NO_FORM);
   const uid = ctx.user.id;
   let d = null;
   if (draftId != null) {
-    d = typeof draftId === 'string' ? ctx.store.getFormDraft(uid, draftId) : null;
+    d = typeof draftId === 'string' ? await ctx.store.getFormDraft(uid, draftId) : null;
     if (!d || d.formId !== form.id) throw new Error('没有这份草稿');
-  } else d = ctx.store.latestFormDraft(uid, form.id);
+  } else d = await ctx.store.latestFormDraft(uid, form.id);
   if (!d && create) {
-    if (ctx.store.countFormDrafts(uid) >= forms.FORM_DRAFTS_MAX) throw new Error('文书准备最多存 ' + forms.FORM_DRAFTS_MAX + ' 份，请用户先在“文书准备”页删掉不需要的');
-    d = ctx.store.createFormDraft(uid, form.id, form.checkedOn, forms.prefillValues(form, ctx.user.profile, nowIso()));
+    if (await ctx.store.countFormDrafts(uid) >= forms.FORM_DRAFTS_MAX) throw new Error('文书准备最多存 ' + forms.FORM_DRAFTS_MAX + ' 份，请用户先在“文书准备”页删掉不需要的');
+    // 先数再建放在 store 的同一个方法里（max）：同时来的两次也超不过
+    try { d = await ctx.store.createFormDraft(uid, form.id, form.checkedOn, forms.prefillValues(form, ctx.user.profile, nowIso()), forms.FORM_DRAFTS_MAX); } catch (err) { if (err && err.status === 409) throw new Error('文书准备最多存 ' + forms.FORM_DRAFTS_MAX + ' 份，请用户先在“文书准备”页删掉不需要的'); throw err; }
   }
   return { form, d };
 }
@@ -162,19 +166,19 @@ function valuesPatch(list) {
 }
 const fieldName = (form, k) => (forms.fieldOf(form, k) || {}).ja || k;
 // 同一份草稿、同一栏还在等确认的稿（按先后）
-function pendingFor(ctx, form, d, field) {
-  return ctx.store.listFormPending(ctx.user.id).filter((p) => p.field === field && (p.draftId || null) === (d ? d.id : null) && p.payload && p.payload.input && p.payload.input.formId === form.id && p.payload.entry);
+async function pendingFor(ctx, form, d, field) {
+  return (await ctx.store.listFormPending(ctx.user.id)).filter((p) => p.field === field && (p.draftId || null) === (d ? d.id : null) && p.payload && p.payload.input && p.payload.input.formId === form.id && p.payload.entry);
 }
 // 两个写工具的校验（不写库）。返回 { form, d（可能为 null）, set、cleared 或 entry }
 // opts.onPending：save_form_drafts 等确认时（prepareWrite）在同一栏前面还在等确认的稿之上校验：同一轮写第 2、3 个写法时不用再带 facts，
 // 确认时按先后写进去（confirmWrite）。
-function checkFormWrite(name, input, ctx, opts) {
+async function checkFormWrite(name, input, ctx, opts) {
   formsOn(ctx);
-  const { form, d } = draftFor(ctx, input.formId, input.draftId, false);
+  const { form, d } = await draftFor(ctx, input.formId, input.draftId, false);
   if (name === 'save_form_values') return Object.assign({ form, d }, forms.validateValues(form, valuesPatch(input.values), 'assistant', d ? d.vals : null, nowIso()));
   let judgment = d ? d.judgment : {};
   if (opts && opts.onPending && typeof input.field === 'string') {
-    const before = pendingFor(ctx, form, d, input.field);
+    const before = await pendingFor(ctx, form, d, input.field);
     if (before.length) judgment = Object.assign({}, judgment, { [input.field]: before[before.length - 1].payload.entry });
   }
   return { form, d, entry: forms.applyDraft(form, judgment, d ? d.vals : forms.prefillValues(form, ctx.user.profile, ''), input, nowIso()) };
@@ -187,15 +191,15 @@ function draftTextOfInput(input) {
   return ja || zh ? { options: [{ ja, zh }] } : null;
 }
 // 两个写工具真正写库
-function doFormWrite(name, input, ctx) {
+async function doFormWrite(name, input, ctx) {
   formsOn(ctx);
   const uid = ctx.user.id;
-  checkFormWrite(name, input, ctx); // 先校验，不合格的不新建草稿
-  const { form, d } = draftFor(ctx, input.formId, input.draftId, true);
+  await checkFormWrite(name, input, ctx); // 先校验，不合格的不新建草稿
+  const { form, d } = await draftFor(ctx, input.formId, input.draftId, true);
   if (name === 'save_form_values') {
     const { set, cleared } = forms.validateValues(form, valuesPatch(input.values), 'assistant', d.vals, nowIso());
     const vals = Object.assign({}, d.vals, set); cleared.forEach((k) => delete vals[k]);
-    const nd = ctx.store.updateFormDraft(uid, d.id, { vals }, d.version, 'form.values.save', { via: 'assistant', n: Object.keys(set).length + cleared.length });
+    const nd = await ctx.store.updateFormDraft(uid, d.id, { vals }, d.version, 'form.values.save', { via: 'assistant', n: Object.keys(set).length + cleared.length });
     if (!nd) throw new Error('草稿刚被改过，请再试一次');
     const ed = form.fields.filter((f) => f.type === 'self' || f.type === 'profile');
     return { draftId: d.id, saved: Object.keys(set).filter((k) => set[k].status !== 'blank'), blank: Object.keys(set).filter((k) => set[k].status === 'blank'), remaining: ed.filter((f) => !nd.vals[f.key]).map((f) => f.key),
@@ -203,7 +207,7 @@ function doFormWrite(name, input, ctx) {
       note: '这是基础资料整理，不是申请书。sensitive 的栏不要问。' };
   }
   const entry = forms.applyDraft(form, d.judgment, d.vals, input, nowIso());
-  const nd = ctx.store.updateFormDraft(uid, d.id, { judgment: Object.assign({}, d.judgment, { [input.field]: entry }) }, d.version, 'form.drafts.save', { via: 'assistant', n: 1 });
+  const nd = await ctx.store.updateFormDraft(uid, d.id, { judgment: Object.assign({}, d.judgment, { [input.field]: entry }) }, d.version, 'form.drafts.save', { via: 'assistant', n: 1 });
   if (!nd) throw new Error('草稿刚被改过，请再试一次');
   const n = entry.options.length;
   return { draftId: d.id, field: input.field, options: n, more: n < forms.OPTIONS_MIN ? '这一栏还要再写 ' + (forms.OPTIONS_MIN - n) + ' 个思路不同的写法才能交给行政书士（每次调用写一个）' : null,
@@ -241,11 +245,11 @@ function examResultOf(input, e, ctx) {
 }
 
 // 改数据的工具：校验参数、算出要做的改动，但不写库。返回 { tool, input（校验后的参数）, text（给用户看的一句话） }，参数不对时抛错（和直接执行时的错误一样）。
-function prepareWrite(name, input, ctx) {
+async function prepareWrite(name, input, ctx) {
   input = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
   const u = ctx.user;
-  if (ctx.store) { const fresh = ctx.store.getUser(u.id); if (!fresh) throw new Error('账号已经删除'); Object.assign(u, fresh); }
-  const e = engineOfUser(ctx.store, u, ctx.now);
+  if (ctx.store) { const fresh = await ctx.store.getUser(u.id); if (!fresh) throw new Error('账号已经删除'); Object.assign(u, fresh); }
+  const e = await engineOfUser(ctx.store, u, ctx.now);
   if (name === 'update_profile') {
     const patch = validateProfilePatch(input);
     if (!Object.keys(patch).length) throw new Error('没有要修改的内容');
@@ -285,57 +289,57 @@ function prepareWrite(name, input, ctx) {
     return { tool: name, input: Object.assign({}, x.body, x.apply ? { apply: true } : {}, x.allowDowngrade ? { allowDowngrade: true } : {}), text: '记下考试成绩：' + exams.resultText(ex, x.r) + (ch && ch.patch && (!ch.downgrade || x.allowDowngrade) ? '；并把“我的情况”里的日语水平改成 ' + x.r.level : '') };
   }
   if (name === 'save_form_values') {
-    const c = checkFormWrite(name, input, ctx), keys = Object.keys(c.set).concat(c.cleared);
+    const c = await checkFormWrite(name, input, ctx), keys = Object.keys(c.set).concat(c.cleared);
     return { tool: name, input: { formId: c.form.id, draftId: c.d ? c.d.id : undefined, values: input.values }, text: '在“文书准备 · ' + c.form.ja + '”里记下 ' + keys.length + ' 项：' + keys.map((k) => fieldName(c.form, k) + (c.set[k] ? (c.set[k].status === 'blank' ? '（空着：' + c.set[k].reason + '）' : ' → ' + c.set[k].v) : '（清空）')).join('；') };
   }
   if (name === 'save_form_drafts') {
     // 稿的全文不经过网页：存进 form_pending，网页只拿到编号和一句说明（安全检查：确认卡片不能带着全文，也不能让人从页面伪造“助手写的稿”）
-    const c = checkFormWrite(name, input, ctx, { onPending: true });
-    const pendingId = ctx.store.addFormPending(ctx.user.id, c.d ? c.d.id : null, input.field, { tool: name, input, entry: c.entry });
+    const c = await checkFormWrite(name, input, ctx, { onPending: true });
+    const pendingId = await ctx.store.addFormPending(ctx.user.id, c.d ? c.d.id : null, input.field, { tool: name, input, entry: c.entry });
     return { tool: name, input: { pendingId }, text: '为“' + fieldName(c.form, input.field) + '”存' + (input.replaceN ? '改写后的第 ' + input.replaceN + ' 个' : '第 ' + (input.replace ? 1 : c.entry.options.length) + ' 个') + '写法，交行政书士选择和修改（稿子在行政书士确认之前不显示全文）' };
   }
   throw new Error('未知工具：' + name);
 }
 
 // 用户在页面上确认助手准备的改动（POST /chat/confirm）。save_form_drafts 只收 { pendingId }，从库里取出当时校验过的参数，按草稿现在的样子重新校验后写库。
-function confirmWrite(name, input, ctx) {
+async function confirmWrite(name, input, ctx) {
   if (!WRITE_TOOLS.has(name)) throw new Error('tool 无效');
   if (name === 'save_form_drafts') {
     formsOn(ctx);
     if (!input || typeof input !== 'object' || typeof input.pendingId !== 'string' || Object.keys(input).length !== 1) throw new Error('只能按编号确认助手写的稿');
-    const p = ctx.store.getFormPending(ctx.user.id, input.pendingId);
+    const p = await ctx.store.getFormPending(ctx.user.id, input.pendingId);
     if (!p) throw new Error('这份稿已经确认过或已过期（24 小时），请让助手重新写');
     // 写成功之后才删掉这份等确认的稿：写不进去时（例如同一栏前面那份还没确认）它还在，可以先确认前面那份再确认这份
-    try { doFormWrite(name, p.input, ctx); } catch (e) {
-      const all = ctx.store.listFormPending(ctx.user.id), i = all.findIndex((x) => x.id === input.pendingId);
+    try { await doFormWrite(name, p.input, ctx); } catch (e) {
+      const all = await ctx.store.listFormPending(ctx.user.id), i = all.findIndex((x) => x.id === input.pendingId);
       if (all.slice(0, i).some((x) => x.field === p.input.field && x.payload && x.payload.input && x.payload.input.formId === p.input.formId)) throw new Error('请先确认同一栏前面那份稿，再确认这份（' + e.message + '）');
       throw e;
     }
-    ctx.store.dropFormPending(ctx.user.id, input.pendingId);
+    await ctx.store.dropFormPending(ctx.user.id, input.pendingId);
     const form = forms.formOf(p.input.formId);
     return { text: '已为“' + fieldName(form, p.input.field) + '”存好写法' };
   }
-  const pr = prepareWrite(name, input, ctx);
-  execTool(name, pr.input, ctx);
+  const pr = await prepareWrite(name, input, ctx);
+  await execTool(name, pr.input, ctx);
   return { text: pr.text };
 }
 
 // opts.leaks：chat 传进来的泄露比对（含这一轮送来的稿）；不传时按库里的稿比对
-function execTool(name, input, ctx, opts) {
+async function execTool(name, input, ctx, opts) {
   input = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
   const u = ctx.user;
   // 模型调用要等很久，这期间用户可能在页面上改了概况或进度。动手之前先重新读一次，避免用旧的快照覆盖新的数据。
   if (ctx.store) {
-    const fresh = ctx.store.getUser(u.id);
+    const fresh = await ctx.store.getUser(u.id);
     if (!fresh) throw new Error('账号已经删除');
     Object.assign(u, fresh);
   }
-  const eng = () => engineOfUser(ctx.store, u, ctx.now);
-  const persist = (action, detail) => { if (ctx.store) return ctx.store.saveUser(u, action, detail); return null; };
-  if (name === 'update_profile') { Object.assign(u.profile, profilePatchOf(input, u, ctx)); persist('profile.update', { via: 'assistant', keys: Object.keys(input) }); return { profile: eng().profileText() }; }
-  if (name === 'get_plan') return eng().plan();
+  const eng = () => engineOfUser(ctx.store, u, ctx.now); // 返回 Promise
+  const persist = async (action, detail) => { if (ctx.store) return await ctx.store.saveUser(u, action, detail); return null; };
+  if (name === 'update_profile') { Object.assign(u.profile, profilePatchOf(input, u, ctx)); await persist('profile.update', { via: 'assistant', keys: Object.keys(input) }); return { profile: (await eng()).profileText() }; }
+  if (name === 'get_plan') return (await eng()).plan();
   if (name === 'mark_done') {
-    const e = eng();
+    const e = await eng();
     // 用节点表判断，不用对象取值：'constructor'、'__proto__' 这类键不能当成任务
     if (typeof input.id !== 'string' || !e.NODES.some((n) => n.id === input.id)) throw new Error('没有这个任务');
     const st = e.compute()[input.id];
@@ -345,45 +349,45 @@ function execTool(name, input, ctx, opts) {
     const had = !!u.done[input.id];
     u.done[input.id] = true;
     // 标记完成的日期（今天）和当时的期限：存成功之后才记
-    if (persist('task.done', { via: 'assistant', id: input.id }) != null && !had && ctx.store.logDone) ctx.store.logDone(u.id, input.id, st.due ? e.iso(st.due) : null, e.iso(e.today()));
-    const p = eng().plan(); return { done: input.id, next: p.next };
+    if (await persist('task.done', { via: 'assistant', id: input.id }) != null && !had && ctx.store.logDone) await ctx.store.logDone(u.id, input.id, st.due ? e.iso(st.due) : null, e.iso(e.today()));
+    const p = (await eng()).plan(); return { done: input.id, next: p.next };
   }
-  if (name === 'add_trip') { const trips = (u.profile.trips || []).concat([[input.out, input.back]]); Object.assign(u.profile, validateProfilePatch({ trips })); persist('profile.update', { via: 'assistant', keys: ['trips'] }); return { trips: u.profile.trips.length }; }
+  if (name === 'add_trip') { const trips = (u.profile.trips || []).concat([[input.out, input.back]]); Object.assign(u.profile, validateProfilePatch({ trips })); await persist('profile.update', { via: 'assistant', keys: ['trips'] }); return { trips: u.profile.trips.length }; }
   if (name === 'add_event') {
-    const e = eng();
+    const e = await eng();
     if (typeof input.type !== 'string' || !Object.hasOwn(e.EVRULES, input.type)) throw new Error('事件类型无效');
     if (!isDate(input.date)) throw new Error('日期须为 YYYY-MM-DD，且是真实存在的日期；用户没说具体日期时先问清楚');
     if (!ctx.store) throw new Error('当前环境不能记录事件');
-    if (ctx.store.countEvents(u.id) >= EVENTS_MAX) throw new Error('记录的事件已经有 ' + EVENTS_MAX + ' 条了，请用户先在“提醒”页删掉不需要的再记');
-    ctx.store.addEvent(u.id, { type: input.type, date: input.date });
+    if (await ctx.store.countEvents(u.id) >= EVENTS_MAX) throw new Error('记录的事件已经有 ' + EVENTS_MAX + ' 条了，请用户先在“提醒”页删掉不需要的再记');
+    try { await ctx.store.addEvent(u.id, { type: input.type, date: input.date }, EVENTS_MAX); } catch (err) { if (err && err.status === 409) throw new Error('记录的事件已经有 ' + EVENTS_MAX + ' 条了，请用户先在“提醒”页删掉不需要的再记'); throw err; }
     // 每条期限带上依据（法条、官方页面的标题和地址），助手回答时可以写出来
-    const deadlines = eng().reminders().filter((r) => r.tag === '事件').map((r) => Object.assign({ date: e.fmt(r.d), text: r.txt }, r.src ? { law: r.src.law, source: r.src.title, url: r.src.url } : {}, r.src && r.src.more ? { more: r.src.more } : {}));
+    const deadlines = (await eng()).reminders().filter((r) => r.tag === '事件').map((r) => Object.assign({ date: e.fmt(r.d), text: r.txt }, r.src ? { law: r.src.law, source: r.src.title, url: r.src.url } : {}, r.src && r.src.more ? { more: r.src.more } : {}));
     const mine = e.eventDeadlines({ type: input.type, date: input.date }).length;
     return Object.assign({ recorded: e.EVRULES[input.type][0], deadlines }, mine ? {} : { note: '这件事在本工具里没有登记到对应的期限。这不代表没有其他手续，请告诉用户以入管厅或区役所的说明为准，不要说“没有法定的届出”。' });
   }
-  if (name === 'get_options') return eng().options(input.topic, input.params);
+  if (name === 'get_options') return (await eng()).options(input.topic, input.params);
   if (name === 'compare_options') {
-    try { return compare.compare(eng(), input.kind, ['points', 'route'].includes(input.kind) ? input.params : {}, u.profile.priorities); } catch (e) { if (e.code === 'kind') throw new Error('kind 须为 ' + compare.KINDS.join('、') + ' 之一'); throw e; }
+    try { return compare.compare(await eng(), input.kind, ['points', 'route'].includes(input.kind) ? input.params : {}, u.profile.priorities); } catch (e) { if (e.code === 'kind') throw new Error('kind 须为 ' + compare.KINDS.join('、') + ' 之一'); throw e; }
   }
   if (name === 'get_ledger') {
-    const v = eng().ledgerView(), t = v.slots ? v.slots : [];
+    const v = (await eng()).ledgerView(), t = v.slots ? v.slots : [];
     const next = {};
     for (const s of t) if (s.status === 'due' && !next[s.kind]) next[s.kind] = { label: s.label, period: s.periodText, due: s.dueText };
     return { applicable: v.applicable, why: v.why, setupNeeded: v.setupNeeded, overdue: (v.overdue || []).map((s) => ({ label: s.label, period: s.periodText, due: s.dueText, remedy: s.remedy })), overdueNote: '只转述 remedy 的原话（待核实的照说），不判断对在留或永住的影响，不算金额。',
       unrecorded: v.unrecorded || 0, next, coverage: v.coverage ? { dataText: v.coverage.dataText, mineText: v.coverage.mineText, exemptNote: v.coverage.exempt ? '免除期间怎么评价：待核实，见 1-4' : null } : null, note: v.note };
   }
   if (name === 'record_payment') {
-    const e = eng();
+    const e = await eng();
     if (!ctx.store) throw new Error('当前环境不能记录缴费');
-    const x = paymentOf(input, e, ctx).input, had = ctx.store.getLedger(u.id, x.kind, x.period);
+    const x = paymentOf(input, e, ctx).input, had = await ctx.store.getLedger(u.id, x.kind, x.period);
     // 按期与否由期限算：用户照缴款单填过的期限，或按已核实的资料算出的期限；都没有时写“不知道”
     const due = had && had.dueSrc === 'user' ? had.due : null, calc = due || e.ledgerRuleDue(x.kind, x.period).due;
     const onTime = x.via === 'self' ? (calc ? (x.paidOn <= calc ? 'yes' : 'late') : 'unknown') : null;
-    try { ctx.store.upsertLedger(u.id, { kind: x.kind, period: x.period, via: x.via, due: x.via === 'self' ? due : null, dueSrc: due ? 'user' : null, paidOn: x.paidOn || null, onTime, method: x.method || (had && had.method) || null, receipt: had ? had.receipt : null }); } catch (err) { throw new Error(err.message); }
+    try { await ctx.store.upsertLedger(u.id, { kind: x.kind, period: x.period, via: x.via, due: x.via === 'self' ? due : null, dueSrc: due ? 'user' : null, paidOn: x.paidOn || null, onTime, method: x.method || (had && had.method) || null, receipt: had ? had.receipt : null }); } catch (err) { throw new Error(err.message); }
     return { recorded: e.LEDGER_DATA.kinds[x.kind][x.via] + ' ' + e.ledgerPeriodText(x.kind, x.period), paidOn: x.paidOn || null, onTime: onTime === 'yes' ? '在期限当天或之前' : onTime === 'late' ? '过了期限' : onTime === 'unknown' ? '期限待核实或没填，按期与否不知道' : null, note: '只是用户自己的记录。收据放在哪里请用户在“缴费记录”页填写。' };
   }
   if (name === 'get_exams') {
-    const e = eng(), X = e.examData(), v = e.examView();
+    const e = await eng(), X = e.examData(), v = e.examView();
     const tag = (r) => (r[2] || /^待核实：/.test(r[1]) ? r[1] : '【待核实】' + r[1]);
     let effects = null;
     if (input.examId != null) {
@@ -407,30 +411,30 @@ function execTool(name, input, ctx, opts) {
   }
   if (name === 'save_exam_plan') {
     if (!ctx.store) throw new Error('当前环境不能记录考试计划');
-    const e = eng(), p = examPlanOf(input, e, ctx);
+    const e = await eng(), p = examPlanOf(input, e, ctx);
     let saved;
-    try { saved = ctx.store.addExamPlan(u.id, p, exams.PLANS_MAX); } catch (err) { throw new Error(err.message); }
-    const pl = eng().examView().plans.find((x) => x.id === saved.id);
+    try { saved = await ctx.store.addExamPlan(u.id, p, exams.PLANS_MAX); } catch (err) { throw new Error(err.message); }
+    const pl = (await eng()).examView().plans.find((x) => x.id === saved.id);
     return { saved: pl.exam + (pl.session ? '（' + pl.session + '）' : ''), target: pl.target, timeline: pl.timeline.map((t) => t.label + ' ' + t.dateText + t.note), note: '已记在“日语考试”页（可以在那里改日期、删除）。时间线里“待核实”的日期只显示在页面上，不发提醒邮件；你填的和你核对官网后记下的会进“提醒”。' };
   }
   if (name === 'record_exam_result') {
     if (!ctx.store) throw new Error('当前环境不能记录考试成绩');
-    const e = eng(), x = examResultOf(input, e, ctx);
+    const e = await eng(), x = examResultOf(input, e, ctx);
     // 问过用户之后带 allowDowngrade 再调用：改刚才那条（同一个考试、级别、合格与否，还没用来改过“我的情况”的最近一条），不重复记
-    const again = x.allowDowngrade ? ctx.store.listExamResults(u.id).filter((y) => !y.applied && y.examId === x.r.examId && y.level === x.r.level && y.passed === x.r.passed).pop() : null;
+    const again = x.allowDowngrade ? (await ctx.store.listExamResults(u.id)).filter((y) => !y.applied && y.examId === x.r.examId && y.level === x.r.level && y.passed === x.r.passed).pop() : null;
     let r;
-    try { r = exams.applyResult({ store: ctx.store, user: u, data: e.examData(), todayIso: jstIso(ctx.now), finishProfilePatch, validateProfilePatch }, x.body, { apply: x.apply, allowDowngrade: x.allowDowngrade, resultId: again ? again.id : null }); } catch (err) { throw new Error(err.message); }
+    try { r = await exams.applyResult({ store: ctx.store, user: u, data: e.examData(), todayIso: jstIso(ctx.now), finishProfilePatch, validateProfilePatch }, x.body, { apply: x.apply, allowDowngrade: x.allowDowngrade, resultId: again ? again.id : null }); } catch (err) { throw new Error(err.message); }
     const ex = exams.examOf(e.examData(), r.result.examId);
     return { recorded: exams.resultText(ex, r.result), profileUpdated: r.applied ? '“我的情况”的日语水平已改成 ' + r.result.level : null,
       needConfirm: r.needConfirm ? '成绩已经记下，但这个级别比“我的情况”里原来记的低，没有改日语水平。请先问用户要不要按这个结果改；他明确同意后再用同样的参数带 apply: true、allowDowngrade: true 调用一次（改的是刚才这一条，不会重复记）。' : null,
       note: '已记在“日语考试”页（可以在那里修改、删除）。' + (r.applied ? '积分自测和路线图里的日语一项会跟着变（自测，不是能否获批的判断）。' : '') };
   }
   if (name === 'suggest_providers') {
-    const e = eng(); const c = e.CATS.find((x) => x[0] === input.category);
+    const e = await eng(); const c = e.CATS.find((x) => x[0] === input.category);
     if (!c) throw new Error('服务类别无效');
     // 含推广按类别定（非士业一律标），和名单页一样；展示费的说明每次都带上，助手要照着告诉用户（ステマ規制）
     const promoted = !e.REGULATED[c[0]];
-    const list = ctx.store ? ctx.store.listProviders(c[0]).map((p) => ({ providerId: p.id, name: p.name, area: p.area, langs: p.langs, feeNote: p.feeNote, promoted })) : [];
+    const list = ctx.store ? (await ctx.store.listProviders(c[0])).map((p) => ({ providerId: p.id, name: p.name, area: p.area, langs: p.langs, feeNote: p.feeNote, promoted })) : [];
     return { category: c[1], what: c[2], regulated: !!e.REGULATED[c[0]], providers: list, providerText: PROVIDER_TEXT_NOTE, disclosure: (list.length ? PAID_LISTING : PAID_LISTING_EMPTY) + (promoted ? PROMO_NOTE : ''), note: '按入驻顺序列出，由用户自己选择，助手不推荐某一家。' + (list.length ? '介绍名单时要把 disclosure 的内容告诉用户' + (promoted ? '，并在每家后面标明“含推广”' : '') + '。' : '这一类还没有入驻的服务商，请照实告诉用户，并照原文说一次 disclosure。') };
   }
   if (FORM_TOOLS.has(name)) {
@@ -438,19 +442,19 @@ function execTool(name, input, ctx, opts) {
     if (name === 'list_forms') return { forms: forms.loadForms().list.map((f) => ({ formId: f.id, ja: f.ja, zh: f.zh, office: f.office, verified: f.verified, checkedOn: f.checkedOn })), note: '只有这几份表格可以在“文书准备”里整理；栏目尚未经行政书士确认（待核实）。不在里面的文书，不写正文也不写范文。' };
     if (name === 'get_form') {
       const f = forms.formOf(input.formId); if (!f) throw new Error(NO_FORM);
-      const d = ctx.store.latestFormDraft(u.id, f.id);
+      const d = await ctx.store.latestFormDraft(u.id, f.id);
       return { formId: f.id, ja: f.ja, zh: f.zh, office: f.office, nodeId: f.nodeId, verified: f.verified, unverifiedNote: f.unverifiedNote, checkedOn: f.checkedOn, paperOnly: f.paperOnly,
         fields: f.fields.map((x) => Object.assign({ key: x.key, ja: x.ja, zh: x.zh, type: x.type, explain: x.explain }, x.input ? { input: x.input } : {}, x.options ? { options: x.options } : {}, x.unsure ? { unsure: true } : {}, x.notes ? { notes: x.notes } : {}, x.appliesTo ? { appliesTo: x.appliesTo } : {}, x.type === 'judgment' ? { ask: x.ask, draftMax: x.draftMax } : {})),
         handling: { self: '问用户本人，用 save_form_values 记', profile: '来自我的情况，请用户确认', judgment: '先按 ask 问事实，再用 save_form_drafts 写 2 至 3 个写法交行政书士（每次一个）', sensitive: forms.PAPER_TEXT },
         draftId: d ? d.id : null };
     }
-    if (name === 'save_form_values' || name === 'save_form_drafts') return doFormWrite(name, input, ctx);
-    const { form, d } = draftFor(ctx, input.formId, input.draftId, false);
+    if (name === 'save_form_values' || name === 'save_form_drafts') return await doFormWrite(name, input, ctx);
+    const { form, d } = await draftFor(ctx, input.formId, input.draftId, false);
     if (!d) return { draftId: null, note: '这份表格还没有草稿' };
-    if (name === 'check_form_draft') return { draftId: d.id, checks: forms.checksOf(form, d, u.profile, eng().today().toISOString().slice(0, 10)), note: '只提醒用户核对，不说应该填什么' };
+    if (name === 'check_form_draft') return { draftId: d.id, checks: forms.checksOf(form, d, u.profile, (await eng()).today().toISOString().slice(0, 10)), note: '只提醒用户核对，不说应该填什么' };
     if (name === 'get_form_draft') {
       // 只给状态和来源，不带值；服务商的名称、备注和改写的文字一律不给（不让服务商写的文字进对话）
-      const rv = ctx.store.formReviewsOfDraft(u.id, d.id).filter((r) => r.review && r.review.confirmedAt);
+      const rv = (await ctx.store.formReviewsOfDraft(u.id, d.id)).filter((r) => r.review && r.review.confirmedAt);
       const ed = form.fields.filter((f) => f.type === 'self' || f.type === 'profile');
       const asks = {};
       for (const f of form.fields.filter((x) => x.type === 'judgment')) { const a = d.vals['_ask:' + f.key]; if (a && a.a.some(Boolean)) asks[f.key] = f.ask.map((q, i) => ({ q, a: a.a[i] || '' })); }
@@ -463,19 +467,19 @@ function execTool(name, input, ctx, opts) {
   if (name === 'create_inquiry') {
     // 只准备草稿，不写库、不发送。校验和 POST /inquiries 用同一个函数；真正发送只能由用户在页面上带 consent:true 调接口。
     if (!ctx.store) throw new Error('当前环境不能准备咨询');
-    const e = eng();
+    const e = await eng();
     // 和 POST /inquiries 一样只认此刻在名单上展示的服务商（在架，并且展示费已付或不收费）：批准了但没付款的不能出现在草稿里
-    const getProvider = (id) => { const p = ctx.store.getProvider(id); return p && Object.assign(p, { active: p.active && ctx.store.providerListing(id).listed }); };
+    const getProvider = async (id) => { const p = await ctx.store.getProvider(id); return p && Object.assign(p, { active: p.active && (await ctx.store.providerListing(id)).listed }); };
     // 带 formDraftId：交文书准备给行政书士。草稿要是这个用户的，类别只能是 gyosei，判断栏的写法要写完（每栏 0 个或 2 个以上）
     let fd = null;
     // 摘要是模型写的，会原样显示在用户的页面上：文书准备打开、确认前不给全文时，摘要里不能有稿的句子或长段日文
     if (ctx.forms && typeof input.summary === 'string' && (ctx.formPolicy || forms.FORM_POLICY).draftTextToUser === 'after_confirm') {
-      const lk = opts && opts.leaks ? opts.leaks(input.summary) : forms.leaksDraftText(input.summary, ctx.store.judgmentsOf(u.id));
+      const lk = opts && opts.leaks ? await opts.leaks(input.summary) : forms.leaksDraftText(input.summary, await ctx.store.judgmentsOf(u.id));
       if (lk || forms.longJapanese(input.summary)) throw new Error('咨询摘要里不能贴稿子的句子（行政书士确认之前不给用户看全文）：摘要只写情况和用户的意见，稿子会随文书准备一起附上；也可以不写 summary，用自动生成的摘要');
     }
     if (input.formDraftId != null) {
       formsOn(ctx);
-      const d = typeof input.formDraftId === 'string' ? ctx.store.getFormDraft(u.id, input.formDraftId) : null;
+      const d = typeof input.formDraftId === 'string' ? await ctx.store.getFormDraft(u.id, input.formDraftId) : null;
       if (!d) throw new Error('没有这份文书准备的草稿');
       if (input.category !== 'gyosei') throw new Error('文书准备只能交给行政书士（category 为 gyosei）');
       const form = forms.formOf(d.formId), inc = forms.judgmentIncomplete(form, d);
@@ -483,7 +487,7 @@ function execTool(name, input, ctx, opts) {
       if (input.summary == null) input = Object.assign({}, input, { summary: forms.summaryOf(form, d) });
       fd = { draftId: d.id, formId: form.id, ja: form.ja, zh: form.zh, provided: Object.keys(d.vals).filter((k) => !k.startsWith('_') && d.vals[k].status === 'provided').length, judgmentFields: Object.keys(d.judgment).length, version: d.version };
     }
-    const d = validateInquiry(input, { hasCategory: (k) => e.CATS.some((c) => c[0] === k), hasNode: (id) => e.NODES.some((n) => n.id === id), getProvider });
+    const d = await validateInquiry(input, { hasCategory: (k) => e.CATS.some((c) => c[0] === k), hasNode: (id) => e.NODES.some((n) => n.id === id), getProvider });
     const promoted = !e.REGULATED[d.category];
     return { draft: Object.assign({ category: d.category, nodeId: d.nodeId, summary: d.summary, providerIds: d.providerIds, providers: d.providers.map((p) => Object.assign({}, p, { promoted })), disclosure: PAID_LISTING + (promoted ? PROMO_NOTE : '') }, fd ? { form: fd } : {}), sent: false,
       note: '草稿已经显示在用户的页面上，还没有发送。请告诉用户：在页面上核对摘要' + (fd ? '和附上的文书准备资料' : '') + '、勾选同意后自己点发送。不要说已经发送。' };
@@ -632,8 +636,27 @@ function llmConfig(env, opts) {
   if (!Number.isInteger(mt) || mt < 1000 || mt > MAX_TOKENS_CAP) throw new Error('MAX_TOKENS 须为 1000 到 ' + MAX_TOKENS_CAP + ' 的整数');
   return { model, effort, maxTokens: mt };
 }
+// 提示缓存（第 0 阶段第 ⑤ 项）。接口按 tools → system → messages 的顺序拼前缀，断点之前的字节一个不差才能命中：
+// ① 最后一个工具定义上一个断点（工具有两套：文书准备开和关，各自一份缓存）；② 系统提示的固定段（规则和资料库）上一个断点；
+// 这个用户的概况和日期在固定段之后（不进前两份缓存）；③ 请求顶层的 cache_control 让接口自动在最后一块上加断点，
+// 同一轮的工具循环和同一个人接着问时读到前面的对话。一共 3 个，接口最多 4 个（checkRequest 查）。
+// 缓存默认 5 分钟；写入按输入价的 1.25 倍、读取按各模型的缓存价计费（src/aicost.js）。命中多少看 usage 的 cache_read_input_tokens（记在 ai_usage 里）。
+// system 是字符串时原样发（测试和以前的调用），是 systemParts 的结果时分两块发。
+const EPHEMERAL = { type: 'ephemeral' };
 function buildRequest(cfg, system, messages, maxTokens, tools) {
-  return { model: cfg.model, max_tokens: maxTokens || cfg.maxTokens, system, tools: tools || TOOL_DEFS, messages, output_config: { effort: cfg.effort } };
+  const t = (tools || TOOL_DEFS).map((d, i, a) => (i === a.length - 1 ? Object.assign({}, d, { cache_control: EPHEMERAL }) : d));
+  const sys = system && typeof system === 'object' && !Array.isArray(system) ? [{ type: 'text', text: system.stable, cache_control: EPHEMERAL }, { type: 'text', text: system.user }] : system;
+  return { model: cfg.model, max_tokens: maxTokens || cfg.maxTokens, system: sys, tools: t, messages, output_config: { effort: cfg.effort }, cache_control: EPHEMERAL };
+}
+// 请求里的系统提示连成一段文字（测试、eval 的指纹用）
+function systemText(system) { return Array.isArray(system) ? system.map((b) => (b && b.text) || '').join('') : String(system || ''); }
+// 请求里一共几个缓存断点
+function cacheBreakpoints(body) {
+  let n = body.cache_control ? 1 : 0;
+  const count = (list) => { for (const b of Array.isArray(list) ? list : []) if (b && b.cache_control) n++; };
+  count(body.tools); count(body.system);
+  for (const m of body.messages || []) count(m && m.content);
+  return n;
 }
 function checkRequest(body) {
   if (!body || typeof body !== 'object') throw new Error('请求无效');
@@ -643,6 +666,7 @@ function checkRequest(body) {
   const ms = body.messages;
   if (!Array.isArray(ms) || !ms.length || ms[0].role !== 'user') throw new Error('messages 的第一条必须是 user');
   if (ms[ms.length - 1].role !== 'user') throw new Error('messages 的最后一条必须是 user（模型不接受助手预填）');
+  if (cacheBreakpoints(body) > 4) throw new Error('缓存断点最多 4 个（cache_control）');
   return body;
 }
 
@@ -773,13 +797,14 @@ const addUsage = (sum, u) => {
 async function chat(ctx, history, userText, opts) {
   opts = opts || {};
   const cfg = llmConfig(process.env, opts);
-  const engOf = () => engineOfUser(ctx.store, ctx.user, ctx.now);
+  const engOf = () => engineOfUser(ctx.store, ctx.user, ctx.now); // 返回 Promise
   const prior = trimHistory(history || []);
   const messages = prior.concat([{ role: 'user', content: userText }]); // 存进服务器的历史
   const api = messages.slice(); // 发给模型的；这一轮里助手的回复原样放进来
   const on = !!ctx.forms, tools = toolDefsFor(on), names = on ? ALL_TOOL_NAMES : TOOL_NAMES;
   const policy = ctx.formPolicy || forms.FORM_POLICY;
-  const system = systemPrompt(engOf(), ctx.now, { forms: on });
+  // 分两段（固定段 + 这个用户的概况和日期），buildRequest 在中间加缓存断点；这一轮里不变（工具改了概况，模型从工具结果里看到）
+  const system = systemParts(await engOf(), ctx.now, { forms: on });
   const toolCalls = [], usage = opts.usage || newUsage(), signal = opts.signal;
   const stopIfAborted = () => { if (signal && signal.aborted) throw abortError(signal.reason && signal.reason.type); };
   try { return await loop(); } catch (e) { if (e && typeof e === 'object' && !e.usage) e.usage = usage; throw e; }
@@ -789,7 +814,7 @@ async function chat(ctx, history, userText, opts) {
     // 文书准备的泄露兜底：比对这个用户库里的全部稿（含等确认的稿、这一轮刚存的），加上这一轮 save_form_drafts 送来的稿（没存上的也算）
     const guard = on && ctx.store && policy.draftTextToUser === 'after_confirm';
     const turnDrafts = [];
-    const leaks = (text) => guard && forms.leaksDraftText(text, ctx.store.judgmentsOf(ctx.user.id).concat(turnDrafts));
+    const leaks = async (text) => guard && forms.leaksDraftText(text, (await ctx.store.judgmentsOf(ctx.user.id)).concat(turnDrafts));
     const markHidden = () => toolCalls.forEach((t) => { if (t.name === 'save_form_drafts') t.hidden = true; });
     const done = (text, category, stopReason, extra) => Object.assign({ text, category, toolCalls, draft, pending, formDraft, hidden: hiddenEarlier, messages: trimHistory(messages), stopReason, refusal: null, usage, model: cfg.model, effort: cfg.effort }, extra || {});
     const finish = (text, stopReason) => {
@@ -825,7 +850,7 @@ async function chat(ctx, history, userText, opts) {
         const m = /^\s*【([A-G])】\s*/.exec(text);
         // 文书准备的泄露兜底（见函数上面的说明）
         let hidden = false;
-        if (guard && (leaks(text) || (m && m[1] === 'D' && forms.longJapanese(text)))) {
+        if (guard && (await leaks(text) || (m && m[1] === 'D' && forms.longJapanese(text)))) {
           hidden = true; text = '【D】' + forms.DRAFT_HIDDEN_TEXT; texts = [{ type: 'text', text }];
           markHidden();
         }
@@ -841,16 +866,16 @@ async function chat(ctx, history, userText, opts) {
         try {
           // 对话里出现过服务商写的文字：改数据的工具只准备好改动，等用户在页面上确认
           if (tainted && WRITE_TOOLS.has(b.name)) {
-            const pr = prepareWrite(b.name, b.input, ctx);
+            const pr = await prepareWrite(b.name, b.input, ctx);
             pending.push(pr); toolCalls.push({ name: b.name, input: b.input, ok: true, pending: true });
             if (FORM_TOOLS.has(b.name) && typeof b.input.formId === 'string') formDraft = { draftId: (pr.input && pr.input.draftId) || null, formId: b.input.formId };
             results.set(b.id, { type: 'tool_result', tool_use_id: b.id, content: JSON.stringify({ pending: true, change: pr.text, note: '这项修改还没有生效：已经显示在用户的页面上，等用户自己点确认。请告诉用户在页面上确认，不要说已经记下或已经改好。' }) });
             continue;
           }
-          const out = execTool(b.name, b.input, ctx, { leaks }); toolCalls.push({ name: b.name, input: b.input, ok: true });
+          const out = await execTool(b.name, b.input, ctx, { leaks }); toolCalls.push({ name: b.name, input: b.input, ok: true });
           if (b.name === 'create_inquiry') draft = out.draft;
           // 这一轮碰过的草稿（页面上给“打开文书准备”“交给行政书士确认”的卡片）
-          if (out && typeof out.draftId === 'string' && FORM_TOOLS.has(b.name) && b.name !== 'get_form') formDraft = { draftId: out.draftId, formId: b.input.formId || (ctx.store.getFormDraft(ctx.user.id, out.draftId) || {}).formId };
+          if (out && typeof out.draftId === 'string' && FORM_TOOLS.has(b.name) && b.name !== 'get_form') formDraft = { draftId: out.draftId, formId: b.input.formId || (await ctx.store.getFormDraft(ctx.user.id, out.draftId) || {}).formId };
           if (out && out.draft && out.draft.form) formDraft = { draftId: out.draft.form.draftId, formId: out.draft.form.formId };
           if (THIRD_PARTY_TOOLS.has(b.name)) tainted = true;
           results.set(b.id, { type: 'tool_result', tool_use_id: b.id, content: JSON.stringify(out) });
@@ -867,10 +892,11 @@ async function chat(ctx, history, userText, opts) {
       api.push({ role: 'user', content: apiResults });
       // 存进历史的：只有 text 和认识的 tool_use，结果一一对应；save_form_drafts 的参数压缩成编号。
       // 和工具调用一起来的文字也会显示在对话记录里（displayHistory）：泄露兜底同样查（工具已经执行过，这一轮存的稿也在比对范围里），命中的文字块不进历史
-      const kept = content.filter((b) => {
-        if (b.type !== 'text' || !guard || !(leaks(b.text) || forms.longJapanese(b.text))) return true;
-        hiddenEarlier = true; return false;
-      });
+      const kept = [];
+      for (const b of content) {
+        if (b.type !== 'text' || !guard || !(await leaks(b.text) || forms.longJapanese(b.text))) { kept.push(b); continue; }
+        hiddenEarlier = true;
+      }
       if (hiddenEarlier) markHidden();
       messages.push({ role: 'assistant', content: kept.map((b) => (b.type === 'tool_use' && b.name === 'save_form_drafts' ? Object.assign({}, b, { input: forms.compactToolInput(b.name, b.input) }) : b)) });
       messages.push({ role: 'user', content: uses.map((b) => results.get(b.id)) });
@@ -880,4 +906,4 @@ async function chat(ctx, history, userText, opts) {
   }
 }
 
-module.exports = { OPTION_PARAM_LABELS, TOOL_DEFS, TOOL_DEFS_FORMS, FORM_TOOL_DEFS, FORM_TOOLS, toolDefsFor, systemPrompt, execTool, prepareWrite, confirmWrite, WRITE_TOOLS, THIRD_PARTY_TOOLS, chat, anthropicLLM, abortError, newUsage, CHAT_LLM_OPTS, CHAT_DEADLINE_MS, llmConfig, buildRequest, checkRequest, validateHistory, historyTexts, displayHistory, trimHistory, DEFAULT_MODEL, DEFAULT_EFFORT, DEFAULT_MAX_TOKENS, MAX_TOKENS_CAP, EFFORTS, REFUSAL_TEXT, TRUNCATED_TEXT, RETRY_TEXT };
+module.exports = { OPTION_PARAM_LABELS, TOOL_DEFS, TOOL_DEFS_FORMS, FORM_TOOL_DEFS, FORM_TOOLS, toolDefsFor, systemPrompt, systemParts, systemText, cacheBreakpoints, execTool, prepareWrite, confirmWrite, WRITE_TOOLS, THIRD_PARTY_TOOLS, chat, anthropicLLM, abortError, newUsage, CHAT_LLM_OPTS, CHAT_DEADLINE_MS, llmConfig, buildRequest, checkRequest, validateHistory, historyTexts, displayHistory, trimHistory, DEFAULT_MODEL, DEFAULT_EFFORT, DEFAULT_MAX_TOKENS, MAX_TOKENS_CAP, EFFORTS, REFUSAL_TEXT, TRUNCATED_TEXT, RETRY_TEXT };

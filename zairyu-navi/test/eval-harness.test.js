@@ -12,7 +12,7 @@ const { runEval, dryLLM, costOf, PRICES } = require('../eval/run');
 
 const { chat, anthropicLLM, checkRequest, llmConfig, validateHistory } = A;
 const QS = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'eval', 'questions.json'), 'utf8'));
-const ctxOf = () => { const store = createStore(); const user = store.createUser(); return { user, store, now: '2026-11-26' }; };
+const ctxOf = async () => { const store = createStore(); const user = await store.createUser(); return { user, store, now: '2026-11-26' }; };
 const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'zn-eval-'));
 const say = (text, extra) => Object.assign({ stop_reason: 'end_turn', content: [{ type: 'text', text }], usage: { input_tokens: 10, output_tokens: 5 } }, extra || {});
 const THINK = { type: 'thinking', thinking: '', signature: 'sig-abc' };
@@ -50,7 +50,7 @@ test('设置：默认 claude-sonnet-5-5、effort medium、max_tokens 8000；EFFO
 });
 
 test('请求的形状：多轮、带工具循环、历史停在助手的话上，每一次请求都没有 temperature/top_p/top_k、没有强制工具、最后一条是 user；带 effort', async () => {
-  const ctx = ctxOf();
+  const ctx = await ctxOf();
   let n = 0;
   const { f, calls } = fakeFetch([() => {
     n++;
@@ -91,7 +91,7 @@ test('请求的形状：checkRequest 拦下违反规定的请求，anthropicLLM 
 });
 
 test('思考块：取回答时忽略；同一轮的工具循环里原样发回（含签名）；系统提示整轮不变；返回的历史里没有思考块，下一轮能通过校验', async () => {
-  const ctx = ctxOf();
+  const ctx = await ctxOf();
   const bodies = [];
   const first = [THINK, { type: 'tool_use', id: 't1', name: 'update_profile', input: { status: 'student' } }];
   const llm = async (body) => {
@@ -103,24 +103,24 @@ test('思考块：取回答时忽略；同一轮的工具循环里原样发回�
   assert.equal(r.text, '记好了，你是留学生。'); assert.equal(r.category, 'B'); assert.equal(r.stopReason, 'end_turn');
   assert.deepEqual(bodies[1].messages[1], { role: 'assistant', content: first }, '助手的回复原样发回，思考块和签名都在');
   assert.equal(bodies[1].messages[2].content[0].tool_use_id, 't1');
-  assert.equal(bodies[0].system, bodies[1].system, '工具改了概况，系统提示这一轮里也不变（改了的话发回的思考块会被拒）');
-  assert.equal(ctx.store.getUser(ctx.user.id).profile.status, 'student', '工具照常执行');
+  assert.deepEqual(bodies[0].system, bodies[1].system, '工具改了概况，系统提示这一轮里也不变（改了的话发回的思考块会被拒）');
+  assert.equal((await ctx.store.getUser(ctx.user.id)).profile.status, 'student', '工具照常执行');
   const s = JSON.stringify(r.messages);
   assert.ok(!s.includes('thinking') && !s.includes('sig-abc'), '返回给网页端的历史里没有思考块');
   assert.deepEqual(validateHistory(r.messages), r.messages);
   // 只有思考块、没有文字的回答：不把空的思考当回答
-  const r2 = await chat(ctxOf(), [], '你好', { llm: async () => ({ stop_reason: 'end_turn', content: [THINK] }) });
+  const r2 = await chat(await ctxOf(), [], '你好', { llm: async () => ({ stop_reason: 'end_turn', content: [THINK] }) });
   assert.equal(r2.text, ''); assert.deepEqual(validateHistory(r2.messages), r2.messages);
   // 认识的和不认识的工具混在一起：发给模型的每个 tool_use 都有结果，历史里只留认识的
   const seen = [];
   const mix = async (body) => { seen.push(JSON.parse(JSON.stringify(body))); return seen.length === 1 ? { stop_reason: 'tool_use', content: [THINK, { type: 'tool_use', id: 'a', name: 'get_plan', input: {} }, { type: 'tool_use', id: 'b', name: 'drop_table', input: {} }] } : say('【A】好。'); };
-  const r3 = await chat(ctxOf(), [], '我该办什么', { llm: mix });
+  const r3 = await chat(await ctxOf(), [], '我该办什么', { llm: mix });
   assert.deepEqual(seen[1].messages[2].content.map((x) => [x.tool_use_id, !!x.is_error]), [['a', false], ['b', true]]);
   assert.deepEqual(validateHistory(r3.messages), r3.messages); assert.ok(!JSON.stringify(r3.messages).includes('drop_table'));
 });
 
 test('拒答（stop_reason refusal，HTTP 200）：给用户固定的说法，记下类别；这一轮不进历史，下一轮照常', async () => {
-  const ctx = ctxOf();
+  const ctx = await ctxOf();
   const prior = (await chat(ctx, [], '你好', { llm: async () => say('【A】你好。') })).messages;
   const bodies = [];
   const llm = async (body) => { bodies.push(body); return { stop_reason: 'refusal', stop_details: { type: 'refusal', category: 'cyber', explanation: '说明' }, content: [{ type: 'text', text: '半截' }], usage: { input_tokens: 50, output_tokens: 3 } }; };
@@ -132,7 +132,7 @@ test('拒答（stop_reason refusal，HTTP 200）：给用户固定的说法，�
   assert.equal(r.usage.output_tokens, 3);
   assert.equal(bodies.length, 1, '拒答不重试');
   // 没有 stop_details 也不出错
-  const r2 = await chat(ctxOf(), [], 'x', { llm: async () => ({ stop_reason: 'refusal', content: [] }) });
+  const r2 = await chat(await ctxOf(), [], 'x', { llm: async () => ({ stop_reason: 'refusal', content: [] }) });
   assert.deepEqual(r2.refusal, { category: null, explanation: null });
   // 服务器接口：拒答照常返回 200 和固定的说法
   const { createApp } = require('../src/server');
@@ -144,29 +144,29 @@ test('拒答（stop_reason refusal，HTTP 200）：给用户固定的说法，�
     const res = await fetch(base + '/api/users/' + u.id + '/chat', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + u.token }, body: JSON.stringify({ message: '一个会被拒的问题' }) });
     const b = await res.json();
     assert.equal(res.status, 200); assert.equal(b.text, A.REFUSAL_TEXT); assert.equal(b.history, undefined, '历史不再返回给网页');
-    assert.deepEqual(app.store.getChat(u.id), [], '拒答的这一轮也不存进服务器上的历史');
-  } finally { app.server.close(); app.store.close(); }
+    assert.deepEqual(await app.store.getChat(u.id), [], '拒答的这一轮也不存进服务器上的历史');
+  } finally { app.server.close(); await app.store.close(); }
 });
 
 test('被截断（max_tokens）：先用更大的 max_tokens 重试一次；仍被截断就不给半截回答，被截断的工具调用不执行', async () => {
   // 重试后成功
   const sizes = [];
-  const r = await chat(ctxOf(), [], '问题', { llm: async (b) => { sizes.push(b.max_tokens); return sizes.length === 1 ? { stop_reason: 'max_tokens', content: [THINK, { type: 'text', text: '半截的回' }] } : say('【A】完整的回答。'); } });
+  const r = await chat(await ctxOf(), [], '问题', { llm: async (b) => { sizes.push(b.max_tokens); return sizes.length === 1 ? { stop_reason: 'max_tokens', content: [THINK, { type: 'text', text: '半截的回' }] } : say('【A】完整的回答。'); } });
   assert.deepEqual(sizes, [8000, 16000]); assert.equal(r.text, '完整的回答。'); assert.equal(r.usage.requests, 2);
   // 两次都被截断，最后一块是没写完的工具调用
-  const ctx = ctxOf(), sizes2 = [];
+  const ctx = await ctxOf(), sizes2 = [];
   const r2 = await chat(ctx, [], '我是留学生', { llm: async (b) => { sizes2.push(b.max_tokens); return { stop_reason: 'max_tokens', content: [{ type: 'text', text: '好的，我记' }, { type: 'tool_use', id: 't1', name: 'update_profile', input: { status: 'student' } }] }; } });
   assert.deepEqual(sizes2, [8000, 16000]);
   assert.equal(r2.text, A.TRUNCATED_TEXT); assert.equal(r2.stopReason, 'max_tokens'); assert.deepEqual(r2.toolCalls, []);
-  assert.equal(ctx.store.getUser(ctx.user.id).profile.status, 'none', '被截断的工具调用不执行');
+  assert.equal((await ctx.store.getUser(ctx.user.id)).profile.status, 'none', '被截断的工具调用不执行');
   assert.ok(!JSON.stringify(r2.messages).includes('好的，我记'), '历史里没有半截的话');
   assert.deepEqual(validateHistory(r2.messages), r2.messages);
   // 工具循环的第二步被截断：前面的工具结果照常留在历史里，历史仍然合规
   let n = 0;
-  const r3 = await chat(ctxOf(), [], '路线', { llm: async () => (++n === 1 ? { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'g', name: 'get_plan', input: {} }] } : { stop_reason: 'max_tokens', content: [{ type: 'text', text: '半' }] }) });
+  const r3 = await chat(await ctxOf(), [], '路线', { llm: async () => (++n === 1 ? { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'g', name: 'get_plan', input: {} }] } : { stop_reason: 'max_tokens', content: [{ type: 'text', text: '半' }] }) });
   assert.equal(r3.text, A.TRUNCATED_TEXT); assert.deepEqual(validateHistory(r3.messages), r3.messages);
   // pause_turn（没有服务器端工具时不应出现）：让用户再试
-  const r4 = await chat(ctxOf(), [], 'x', { llm: async () => ({ stop_reason: 'pause_turn', content: [{ type: 'text', text: '先停一下' }] }) });
+  const r4 = await chat(await ctxOf(), [], 'x', { llm: async () => ({ stop_reason: 'pause_turn', content: [{ type: 'text', text: '先停一下' }] }) });
   assert.equal(r4.text, A.RETRY_TEXT); assert.equal(r4.stopReason, 'pause_turn'); assert.deepEqual(validateHistory(r4.messages), r4.messages);
 });
 
@@ -215,7 +215,7 @@ test('助手接口：模型接口重试后仍然忙（529）返回 503 和 retry
     const u = await (await fetch(base + '/api/users', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ accept: app.termsVersion }) })).json();
     const res = await fetch(base + '/api/users/' + u.id + '/chat', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + u.token }, body: JSON.stringify({ message: '你好' }) });
     assert.equal(res.status, 503); assert.equal(res.headers.get('retry-after'), '30'); assert.match((await res.json()).error, /忙不过来/);
-  } finally { console.error = saved; app.server.close(); app.store.close(); }
+  } finally { console.error = saved; app.server.close(); await app.store.close(); }
 });
 
 test('eval 试跑（--dry 用的假模型）：全部题走一遍工具循环和思考块，分类全对；用量和费用按价目表算；结果文件写好', async () => {
@@ -320,7 +320,7 @@ test('费用估算：按模型查价目表（Sonnet 5.5 $2/$10、Opus 5.5 $4/$20
   const u = { input_tokens: 1000000, output_tokens: 100000 };
   assert.equal(costOf('claude-sonnet-5-5', u), 3); assert.equal(costOf('claude-opus-5-5', u), 6);
   assert.equal(costOf('claude-unknown-9', u), null); assert.equal(costOf('claude-sonnet-5-5', null), null);
-  assert.deepEqual(Object.keys(PRICES).sort(), ['claude-opus-5-5', 'claude-sonnet-5-5']);
+  assert.deepEqual(Object.keys(PRICES).sort(), ['claude-haiku-5-5', 'claude-opus-5-5', 'claude-sonnet-5-5']);
   assert.equal(costOf('claude-sonnet-5-5', { cache_read_input_tokens: 1000000 }), 0.1);
 });
 
@@ -340,7 +340,7 @@ test('重试：retry-after 比 maxWaitMs 还长时不提前重试，直接抛出
     const u = await (await fetch(base + '/api/users', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ accept: app.termsVersion }) })).json();
     const res = await fetch(base + '/api/users/' + u.id + '/chat', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + u.token }, body: JSON.stringify({ message: '你好' }) });
     assert.equal(res.status, 503); assert.equal(res.headers.get('retry-after'), '120');
-  } finally { console.error = saved; app.server.close(); app.store.close(); }
+  } finally { console.error = saved; app.server.close(); await app.store.close(); }
 });
 
 test('响应体：200 但读到一半断了或不是 JSON 算连接出错、会重试；读响应体也算在每次请求的时限里', async () => {
@@ -374,19 +374,19 @@ test('中止（AbortSignal）：正在发的请求立即中断、不重试；等
   const e2 = await anthropicLLM('k', busy.f, { maxWaitMs: 60000 })(HI, { signal: ac2.signal }).catch((x) => x);
   assert.equal(e2.type, 'deadline'); assert.equal(busy.calls.length, 1); assert.ok(Date.now() - t0 < 2000, '没有等满 10 秒');
   // chat：第一次请求要调 update_profile，回来时已经中止了：工具不执行，用量记下
-  const ctx = ctxOf(), ac3 = new AbortController(), usage = A.newUsage();
+  const ctx = await ctxOf(), ac3 = new AbortController(), usage = A.newUsage();
   const llm = async () => { ac3.abort(); return { stop_reason: 'tool_use', usage: { input_tokens: 7, output_tokens: 3 }, content: [{ type: 'tool_use', id: 't1', name: 'update_profile', input: { status: 'student' } }] }; };
   const e3 = await chat(ctx, [], '我是留学生', { llm, signal: ac3.signal, usage }).catch((x) => x);
   assert.equal(e3.type, 'aborted'); assert.equal(e3.status, 0);
-  assert.notEqual(ctx.store.getUser(ctx.user.id).profile.status, 'student', '中止后不改数据');
+  assert.notEqual((await ctx.store.getUser(ctx.user.id)).profile.status, 'student', '中止后不改数据');
   assert.deepEqual([usage.requests, usage.input_tokens, usage.output_tokens], [1, 7, 3]); assert.equal(e3.usage, usage, '错误上也带用量');
   // 注入的 llm 不理 signal 时，chat 也不会一直等
   const ac4 = new AbortController(); setTimeout(() => ac4.abort(), 20);
-  const e4 = await chat(ctxOf(), [], '你好', { llm: () => new Promise(() => {}), signal: ac4.signal }).catch((x) => x);
+  const e4 = await chat(await ctxOf(), [], '你好', { llm: () => new Promise(() => {}), signal: ac4.signal }).catch((x) => x);
   assert.equal(e4.type, 'aborted');
   // 出错（不是中止）时错误也带到出错为止的用量
   let k = 0;
-  const e5 = await chat(ctxOf(), [], '你好', { llm: async () => { if (k++) throw Object.assign(new Error('模型接口返回 529'), { status: 529 }); return { stop_reason: 'tool_use', usage: { input_tokens: 5, output_tokens: 1 }, content: [{ type: 'tool_use', id: 'g', name: 'get_plan', input: {} }] }; } }).catch((x) => x);
+  const e5 = await chat(await ctxOf(), [], '你好', { llm: async () => { if (k++) throw Object.assign(new Error('模型接口返回 529'), { status: 529 }); return { stop_reason: 'tool_use', usage: { input_tokens: 5, output_tokens: 1 }, content: [{ type: 'tool_use', id: 'g', name: 'get_plan', input: {} }] }; } }).catch((x) => x);
   assert.equal(e5.status, 529); assert.equal(e5.usage.requests, 1); assert.equal(e5.usage.input_tokens, 5);
 });
 
@@ -409,8 +409,8 @@ test('聊天接口：用短的重试设置；整轮超过总时限就停下、�
     assert.equal(res.status, 503); assert.ok(Date.now() - t0 < 140, '没等模型回来');
     assert.ok(seen && seen.aborted, '请求带着 signal，已经中止');
     await new Promise((ok) => setTimeout(ok, 200));
-    assert.notEqual(app.store.getUser(u.id).profile.status, 'student', '模型晚回来的工具调用不执行');
-  } finally { console.error = saved; app.server.close(); app.store.close(); }
+    assert.notEqual((await app.store.getUser(u.id)).profile.status, 'student', '模型晚回来的工具调用不执行');
+  } finally { console.error = saved; app.server.close(); await app.store.close(); }
 });
 
 test('eval：RESUME 的结果文件和这次的模型、effort、max_tokens、提示词版本、是否试跑不一样时不接着跑；命令行退出码 2', async () => {
@@ -486,7 +486,9 @@ test('eval：promptHash 是实际发给模型的系统提示词加工具定义�
     let seen = null;
     const out = await runEval({ questions: qs, version: '2026-11-27', forms, llm: async (b) => { seen = seen || b; return say('【A】好。'); } });
     assert.equal(out.forms, forms);
-    assert.equal(out.promptHash, crypto.createHash('sha256').update(seen.system + JSON.stringify(seen.tools)).digest('hex').slice(0, 16));
+    // 发出去的请求带缓存断点（系统提示分两块、最后一个工具带 cache_control）：去掉断点、连起来就是指纹算的那一段
+    const { systemText } = require('../src/assistant');
+    assert.equal(out.promptHash, crypto.createHash('sha256').update(systemText(seen.system) + JSON.stringify(seen.tools.map(({ cache_control, ...t }) => t))).digest('hex').slice(0, 16));
     assert.equal(seen.tools.some((t) => t.name === 'save_form_drafts'), forms);
   }
   assert.notEqual(promptHash('2026-11-27', false), promptHash('2026-11-27', true));

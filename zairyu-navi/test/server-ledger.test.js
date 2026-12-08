@@ -20,7 +20,7 @@ async function start(opts) {
     assert.equal(r.status, 200, JSON.stringify(r.body));
     return u;
   };
-  return { app, call, newUser, stop: () => { app.server.close(); app.store.close(); } };
+  return { app, call, newUser, stop: async () => { app.server.close(); await app.store.close(); } };
 }
 
 test('第一次设置缴费记录（city 或 jumin）的日子由服务器记为 ledgerOn，客户端传的不用，以后不变', async () => {
@@ -75,7 +75,7 @@ test('记一期：要登录；缴纳日不晚于今天；按期与否由服务�
     assert.equal((await s.call('GET', `/api/users/${u.id}/ledger?from=2026-13-01`, null, u.token)).status, 422);
     assert.equal((await s.call('GET', `/api/users/${u.id}/pr-timeline`, null, u.token)).status, 200);
     // 留痕只记动作和条数，不记期、日期和收据放在哪里
-    const audit = JSON.stringify(s.app.store.auditRows().filter((r) => /^ledger\./.test(r.action)).map((r) => [r.action, r.detail]));
+    const audit = JSON.stringify((await s.app.store.auditRows()).filter((r) => /^ledger\./.test(r.action)).map((r) => [r.action, r.detail]));
     assert.match(audit, /ledger\.save/); assert.doesNotMatch(audit, /2026-1|蓝色|FY20/);
   } finally { s.stop(); }
 });
@@ -95,7 +95,7 @@ test('限流：逐期保存和补记各有上限（429）；每个账号最多 L
   try {
     const u = await s2.newUser(), st = s2.app.store, items = [];
     for (let i = 0; items.length < LEDGER_MAX; i++) { const y = 1900 + Math.floor(i / 12), m = String(i % 12 + 1).padStart(2, '0'); items.push({ kind: 'pension', period: y + '-' + m, via: 'self', onTime: 'yes' }); }
-    assert.equal(st.backfillLedger(u.id, items, false), LEDGER_MAX);
+    assert.equal(await st.backfillLedger(u.id, items, false), LEDGER_MAX);
     const r = await s2.call('PUT', `/api/users/${u.id}/ledger/health/2026-10`, { via: 'self' }, u.token);
     assert.equal(r.status, 409); assert.match(r.body.error, new RegExp(String(LEDGER_MAX)));
     assert.equal((await s2.call('PUT', `/api/users/${u.id}/ledger/pension/1900-01`, { via: 'company' }, u.token)).status, 200, '改已有的期不算新的一期');
@@ -110,12 +110,12 @@ test('补记：先 preview（不写库，列出会补记哪几期、跳过哪几
     const body = { kind: 'pension', from: '2025-01', to: '2025-06', via: 'self', onTime: 'yes' };
     const pv = await B(Object.assign({ preview: true }, body));
     assert.equal(pv.status, 200); assert.equal(pv.body.n, 5); assert.deepEqual(pv.body.skipped, ['2025年3月份']); assert.equal(pv.body.periods[0], '2025年1月份');
-    assert.equal(s.app.store.countLedger(u.id), 1, '预览不写库');
+    assert.equal(await s.app.store.countLedger(u.id), 1, '预览不写库');
     const no = await B(body); assert.equal(no.status, 422); assert.match(no.body.error, /要先预览并确认/);
     const ok = await B(Object.assign({ confirm: true }, body)); assert.equal(ok.body.n, 5);
-    assert.equal(s.app.store.countLedger(u.id), 6);
-    assert.equal(s.app.store.getLedger(u.id, 'pension', '2025-03').paidOn, '2025-04-20', '已记过的不覆盖');
-    assert.equal(s.app.store.getLedger(u.id, 'pension', '2025-01').backfill, true);
+    assert.equal(await s.app.store.countLedger(u.id), 6);
+    assert.equal((await s.app.store.getLedger(u.id, 'pension', '2025-03')).paidOn, '2025-04-20', '已记过的不覆盖');
+    assert.equal((await s.app.store.getLedger(u.id, 'pension', '2025-01')).backfill, true);
     // 住民税按年度补记
     const j = await B({ kind: 'jumin', from: '2022-06', to: '2025-05', via: 'company', preview: true });
     assert.deepEqual(j.body.periods, ['2022年度（全年）', '2023年度（全年）', '2024年度（全年）']);
@@ -123,27 +123,27 @@ test('补记：先 preview（不写库，列出会补记哪几期、跳过哪几
       { kind: 'pension', from: '2025-01', to: '2027-01', via: 'self', onTime: 'yes', preview: true }, { kind: 'pension', from: '2025-01', to: '2025-02', via: 'self', preview: true }, { kind: 'pension', from: '2025-01', to: '2025-02', via: 'self', onTime: 'yes', preview: true, receipt: '文件夹' }]) {
       assert.equal((await B(b)).status, 422, JSON.stringify(b));
     }
-    assert.match(JSON.stringify(s.app.store.auditRows().filter((r) => r.action === 'ledger.backfill').map((r) => r.detail)), /\{\\"n\\":5\}/);
+    assert.match(JSON.stringify((await s.app.store.auditRows()).filter((r) => r.action === 'ledger.backfill').map((r) => r.detail)), /\{\\"n\\":5\}/);
   } finally { s.stop(); }
 });
 
 test('删除一期、清空：条款改版后没重新同意也能删（算“收回”），但不能记；删除账号时一并删掉', async () => {
   const s = await start({ termsVersion: '2099-01-01' });
   try {
-    const st = s.app.store, u = st.createUser('2000-01-01');
-    st.upsertLedger(u.id, { kind: 'pension', period: '2026-10', via: 'self', paidOn: '2026-11-20', onTime: 'unknown' });
-    st.upsertLedger(u.id, { kind: 'pension', period: '2026-09', via: 'self' });
-    st.upsertLedger(u.id, { kind: 'pension', period: '2026-08', via: 'self' });
+    const st = s.app.store, u = await st.createUser('2000-01-01');
+    await st.upsertLedger(u.id, { kind: 'pension', period: '2026-10', via: 'self', paidOn: '2026-11-20', onTime: 'unknown' });
+    await st.upsertLedger(u.id, { kind: 'pension', period: '2026-09', via: 'self' });
+    await st.upsertLedger(u.id, { kind: 'pension', period: '2026-08', via: 'self' });
     assert.equal((await s.call('PUT', `/api/users/${u.id}/ledger/pension/2026-07`, { via: 'self' }, u.token)).status, 409, '没同意新条款不能记');
     assert.equal((await s.call('GET', `/api/users/${u.id}/ledger`, null, u.token)).status, 409);
     assert.equal((await s.call('DELETE', `/api/users/${u.id}/ledger/pension/2026-10`, null, u.token)).status, 204);
     assert.equal((await s.call('DELETE', `/api/users/${u.id}/ledger/pension/2026-10`, null, u.token)).status, 404);
     assert.deepEqual((await s.call('DELETE', `/api/users/${u.id}/ledger`, null, u.token)).body, { n: 2 });
-    assert.equal(st.countLedger(u.id), 0);
-    st.upsertLedger(u.id, { kind: 'jumin', period: 'FY2025', via: 'company' });
+    assert.equal(await st.countLedger(u.id), 0);
+    await st.upsertLedger(u.id, { kind: 'jumin', period: 'FY2025', via: 'company' });
     assert.equal((await s.call('DELETE', `/api/users/${u.id}`, null, u.token)).status, 204);
-    assert.equal(st.countRows('ledger_items', u.id), 0);
-    assert.doesNotMatch(JSON.stringify(st.auditRows().map((r) => r.detail)), /FY2025|2026-10/);
+    assert.equal(await st.countRows('ledger_items', u.id), 0);
+    assert.doesNotMatch(JSON.stringify((await st.auditRows()).map((r) => r.detail)), /FY2025|2026-10/);
   } finally { s.stop(); }
 });
 
@@ -163,10 +163,10 @@ test('助手的 record_payment：对话里出现过服务商的文字之后不�
     assert.equal(r.status, 200, JSON.stringify(r.body));
     assert.deepEqual(r.body.toolCalls, [{ name: 'suggest_providers', ok: true }, { name: 'record_payment', ok: true, pending: true }]);
     assert.deepEqual(r.body.pending, [{ tool: 'record_payment', input: { kind: 'pension', period: '2026-10', via: 'self', paidOn: '2026-10-20' }, text: '记下缴费：国民年金（自己交） 2026年10月份，缴纳日 2026-10-20' }]);
-    assert.equal(s.app.store.countLedger(u.id), 0, '没有确认，没写');
+    assert.equal(await s.app.store.countLedger(u.id), 0, '没有确认，没写');
     const ok = await s.call('POST', `/api/users/${u.id}/chat/confirm`, { tool: 'record_payment', input: r.body.pending[0].input }, u.token);
     assert.equal(ok.status, 200); assert.equal(ok.body.text, r.body.pending[0].text);
-    assert.equal(s.app.store.getLedger(u.id, 'pension', '2026-10').paidOn, '2026-10-20');
+    assert.equal((await s.app.store.getLedger(u.id, 'pension', '2026-10')).paidOn, '2026-10-20');
     assert.equal((await s.call('POST', `/api/users/${u.id}/chat/confirm`, { tool: 'record_payment', input: { kind: 'pension', period: '2026-10', paidOn: '2027-01-01' } }, u.token)).status, 422, '同一套校验');
   } finally { s.stop(); }
 });

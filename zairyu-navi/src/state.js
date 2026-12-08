@@ -5,20 +5,16 @@
 // forms.js 按表格里的日期单算一个期限（没有账号），以及 eval/run.js 的提示词指纹（固定的测试用户，没有库）。test/engine.test.js 查这份名单。
 const createEngine = require('./engine');
 
-function engineState(store, u, now) {
+// store 的方法都返回 Promise（见 src/store.js 开头），所以 engineState 和 engineFor 也是异步的。几张表一起读（store-pg 时可以并行）。
+// store 为空（没有库，例如 eval 的提示词指纹）时这几项都是空的。
+async function engineState(store, u, now) {
   const id = u && u.id;
-  return {
-    profile: u.profile, done: u.done, plan: u.plan, auth: u.auth,
-    events: store && id ? store.listEvents(id) : [],
-    doneLog: store && id && store.listDoneLog ? store.listDoneLog(id) : [],
-    ledger: store && id && store.listLedger ? store.listLedger(id) : [],
-    // 日语考试的计划和成绩（“日语考试”页、助手的 save_exam_plan、record_exam_result）
-    examPlans: store && id && store.listExamPlans ? store.listExamPlans(id) : [],
-    examResults: store && id && store.listExamResults ? store.listExamResults(id) : [],
-    now
-  };
+  const read = (k) => (store && id && store[k] ? store[k](id) : []);
+  // 日语考试的计划和成绩：“日语考试”页、助手的 save_exam_plan、record_exam_result
+  const [events, doneLog, ledger, examPlans, examResults] = await Promise.all(['listEvents', 'listDoneLog', 'listLedger', 'listExamPlans', 'listExamResults'].map(read));
+  return { profile: u.profile, done: u.done, plan: u.plan, auth: u.auth, events, doneLog, ledger, examPlans, examResults, now };
 }
 
-function engineFor(store, u, now) { return createEngine(engineState(store, u, now)); }
+async function engineFor(store, u, now) { return createEngine(await engineState(store, u, now)); }
 
 module.exports = { engineState, engineFor };

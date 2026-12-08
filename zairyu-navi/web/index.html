@@ -157,11 +157,21 @@
   </section>
 </div>
 
+<div class="view" id="v-exams">
+  <section class="panel">
+    <h2 id="ex-h" tabindex="-1">日语考试</h2>
+    <p class="lead">比较几种考试和学法、排考试日程、记录成绩。资料全部待核实，请以官网为准；不记受验番号；不保证考试结果。</p>
+    <p class="lead" id="ex-msg" role="status"></p>
+  </section>
+  <div id="ex-body"></div>
+</div>
+
 <div class="view" id="v-plans">
   <section class="panel">
     <h2>选方案</h2>
     <p class="lead">需要自己做选择的事，按你的情况排出几套方案，写明每套花多少钱、适合谁、要注意什么。每套方案都写明依据是官网还是二手资料，以及核对日期；每项资料都定了下次复核的日期，到期前重新核对。</p>
     <div class="row mt0" id="pl-tabs"></div>
+    <p class="lead">日语考试的比较、日程和成绩：<a href="#exams" id="pl-exams-link">日语考试</a></p>
   </section>
   <section class="panel">
     <form class="q" id="pl-q" data-nosubmit></form>
@@ -210,7 +220,7 @@
   <section class="panel">
     <h2>我的提醒</h2>
     <p class="lead">按你的情况和已完成的任务自动生成，按日期排序。</p>
-    <p class="lead">年金、医保、住民税每一期的期限和交了没有：<a href="#ledger" id="rem-ledger-link">缴费记录</a></p>
+    <p class="lead">年金、医保、住民税每一期的期限和交了没有：<a href="#ledger" id="rem-ledger-link">缴费记录</a>；考试日程：<a href="#exams" id="rem-exams-link">日语考试</a></p>
     <ul class="rem" id="rem"></ul>
     <div id="rm-mail" hidden></div>
   </section>

@@ -20,7 +20,7 @@ async function start(opts) {
     const text = await r.text();
     return { status: r.status, headers: r.headers, body: text ? JSON.parse(text) : null };
   };
-  return { app, call, stop: () => { app.server.close(); app.store.close(); } };
+  return { app, call, stop: async () => { app.server.close(); await app.store.close(); } };
 }
 // 一台“设备”：读一次账号，记下 base（上次和服务器对上的内容），本机改 mine，保存时带 base 的版本；409 就合并后重试（和网页端同一套做法）
 function device(s, u) {
@@ -66,7 +66,7 @@ test('概况有版本号：每存一次加一；带过时的版本保存返回 4
     assert.equal((await s.call('PUT', `/api/users/${u.id}/tasks/2-1/done`, { done: true }, u.token)).status, 200);
     const v4 = (await s.call('GET', `/api/users/${u.id}`, null, u.token)).body.version;
     assert.equal(v4, 4);
-    execTool('update_profile', { entry: '2026-11-18' }, { user: s.app.store.getUser(u.id), store: s.app.store, now: '2026-11-26' });
+    await execTool('update_profile', { entry: '2026-11-18' }, { user: await s.app.store.getUser(u.id), store: s.app.store, now: '2026-11-26' });
     const after = (await s.call('GET', `/api/users/${u.id}`, null, u.token)).body;
     assert.equal(after.version, 5); assert.equal(after.profile.entry, '2026-11-18');
     assert.equal((await s.call('PUT', `/api/users/${u.id}/state`, { profile: { entry: '' }, done: {}, version: 4 }, u.token)).status, 409);
@@ -147,7 +147,7 @@ test('合并函数：积分条件（cond）按整体比较，长期打算按字�
   assert.deepEqual(merge(base, { profile: Object.assign({}, base.profile, { cond: { pAge: '30', pEdu: '10' } }), done: {} }, theirs).profile.cond, { pAge: '30', pEdu: '20' });
 });
 
-test('旧的库文件（users 表没有 version 列）：打开时补上，旧账号从 0 起，照常保存', () => {
+test('旧的库文件（users 表没有 version 列）：打开时补上，旧账号从 0 起，照常保存', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zairyu-ver-')), file = path.join(dir, 'old.db');
   try {
     const db = new DatabaseSync(file);
@@ -155,12 +155,12 @@ test('旧的库文件（users 表没有 version 列）：打开时补上，旧�
     db.prepare('INSERT INTO users VALUES (?,?,?,?,?,?,?,?,?)').run('old-user', 'x', '2026-11-01T00:00:00Z', V, '2026-11-01T00:00:00Z', JSON.stringify({ status: 'work' }), '{}', '{}', '{}');
     db.close();
     const st = createStore(file);
-    const u = st.getUser('old-user');
+    const u = await st.getUser('old-user');
     assert.equal(u.version, 0); assert.equal(u.profile.status, 'work');
-    assert.equal(st.saveUser(u, 'test', null, 0), 1);
-    assert.equal(st.saveUser(u, 'test', null, 0), null, '过时的版本不保存');
-    const n = st.createUser(V); assert.equal(n.version, 0, '新账号也能建');
-    st.close();
+    assert.equal(await st.saveUser(u, 'test', null, 0), 1);
+    assert.equal(await st.saveUser(u, 'test', null, 0), null, '过时的版本不保存');
+    const n = await st.createUser(V); assert.equal(n.version, 0, '新账号也能建');
+    await st.close();
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

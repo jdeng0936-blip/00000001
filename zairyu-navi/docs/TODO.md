@@ -107,7 +107,29 @@
       - 资料补齐后比较才更有用：现在大多数维度的数值读不出（人民币、美元报价，“只需报名费”），按“省钱”“快”多半排不了，页面照实写“资料不全，没有按它排”。5-5、6-5、6-6 资料整理中，四个打算的比较多数行只给概要。
       - 题集 O1–O4 用真实模型跑一次并逐条复核（`promptHash` 变了）。
       - 条款版本照第 15 条的先例在 PART 3 统一改一次（这一部分只改了隐私政策第 2 条的文字）。
-    - PART 1 日语考试、PART 2 服务商一侧和对话翻译、PART 3 对接的邮件：还没做（规格见本次的实现规格）。LINE 公式账号的通知和回复以后再做（要另定隐私和委托）。
+    - **PART 1 日语考试（已完成，2026-12-08）**。已做（规则见 README“写进代码的合规规则”的“日语考试”和“网页端的行为”，测试在 `test/exams.test.js`、`test/exams-data.test.js`、`test/server-exams.test.js`、`test/assistant.test.js`、`test/reminders.test.js`、`test/provider-listing.test.js`、`test/compare.test.js`、`test/web-pages.test.js`、`test/server-delete.test.js`，端到端“日语考试”一步和无障碍那一步的新状态）：`data/exams.json`（五种考试、四种学法、公开资源，全部待核实）、节点 4-11、4-12（参考，资料整理中，带 `ja` 名）；`src/exams.js`；引擎 `examReminders`（你填的和你核对官网后记下的日期标“考试”，进提醒邮件；资料里待核实的标“考试待核实”，只在页面上）、`examEffects`（自测）、`examView`、离目标还差什么的日语一项用最近的合格成绩、路线图的日语考试入口、永驻体检日语一行改写（C4）；比较种类 `exams`、`study`；服务商类别 `jplang`（日语学习，含推广）；表 `exam_plans`、`exam_results`（删号时删除）；接口 `GET /api/exams`、`/users/:id/exams`、`/exams/effects`、考试计划和成绩的增改删（限流 `examUser`，每人 10 份计划、30 条成绩）；助手 `get_exams`、`save_exam_plan`、`record_exam_result`（和接口同一套校验，复查第 3 条），补充规则第 24 条，第 17、19 条加了考试，SYS 第 1 条加练习和学习计划的说明；`web/exams.js`（`#exams`，打开时才加载）和首页、目标页、4-11/4-12 详情、选方案页、提醒页的入口；隐私政策第 2、3、5、6 条；题集 J1–J8。首页读 `/api/nodes?full=1&links=0`（不重复带服务商对照），首页压缩后约 99KB。
+      和规格不同、按复查意见改的：计划只存你填的日期和场次，资料里的日期读的时候再取（复查第 27 条）；`target` 只收级别或分数（第 14 条）；“我核对过官网”记为 `{ src: 'user', from: 'data' }`、写“你核对官网后记下的”，先弹出确认（第 13 条）；成绩只在填过积分条件时才一起改 `pJp`（第 12 条）；JLPT 可以同时记级别和总分（第 21 条）；“隐去数字”只在引擎里写一处，`loadExams(hideRow)` 由引擎传进来（第 28 条）；4-11 的说明和概要不重复待核实的 5-1 内容（第 15 条）；比较卡片上 `jplang` 只写“名单上的服务商含推广”，页面上服务商链接放在免费资源下面（第 17 条）；助手可以直接记考试计划和成绩（第 3 条，题集 J7、J8）。
+      还要做：
+      - 人工抽查 `data/exams.json` 和 4-11、4-12（顺序见 `docs/handoff/owner-inputs.md` 第 11 节）；2027 年 JLPT 的日程公布后补进 `sessions`（要有资料行的原文）。这次开发打不开 info.jees-jlpt.jp（网络没放行）、moj.go.jp（403），jlpt.jp 在维护，没有再核对。
+      - 行政书士答 Q4 追加问、Q7(c)–(e)、Q59–Q61（不挡用户功能上线）。
+      - 题集 J1–J8 用真实模型跑一次并逐条复核（`promptHash` 变了）。
+      - `web/exams.js` 压缩后约 6.6KB，比规格写的 6KB 目标多一点（主要是中文注释），`npm run e2e` 按 8KB 查。
+      - 选方案“来日本走哪条路”的留学一条写了民间日语学校的名字（C14），等负责人定。
+    - PART 2 服务商一侧和对话翻译、PART 3 对接的邮件：还没做（规格见本次的实现规格）。LINE 公式账号的通知和回复以后再做（要另定隐私和委托）。
+19. （代码已完成，2026-12-08）第 0 阶段的加固（`docs/tech-stack-options.md` 第四节“0. 马上”和“四之三”E3 的“第 0 阶段里不碰 store 的几项”；4 人走方案 H，负责人 2026-12-08 决定“三处细化都按建议”）。已做（规则见 README“运行”“助手调用模型”和 `docs/ops.md`“定时任务”“保存期限”“助手的花费”“备份”，测试在 `test/phase0.test.js`，另改了 `test/server-delete.test.js`、`test/eval-harness.test.js`、`test/server-forms.test.js`、`test/ops.test.js`，端到端在 `e2e/browser.js` 的“资料缺口和 AI 花费”一步和无障碍那一步）：
+    - ① 补索引：`events(user_id, date)`、`audit(user_id)`、`audit(action, detail)`、`audit(at)`、`outbox(user_id)`、`outbox(to_addr)`、`outbox(created_at)`、`rate_events(at)`、`inquiries(user_id)`、`inquiries(provider_id, created_at)`、`replies(inquiry_id, created_at)`、`email_challenges` 的 `user_id`、`email`、`code_hash`、`expires_at`、`form_pending` 的 `user_id`、`created_at`、`reminder_sends(due)`、`provider_applications(status, updated_at)`、`chat_history` 的 `updated_at`、`oldest_at`、`ai_user_spend(day)`（日语考试的两张表原来就有 `user_id` 索引）。旧库打开时自动补（`CREATE INDEX IF NOT EXISTS`，补列之后才能建的放在 `lateSql`），就绪检查和备份核对按建表语句查。测试用 `EXPLAIN QUERY PLAN` 查删除账号、清理、保存期限和日常的 48 条语句都走索引。没改的一处：删除账号和解除邮箱时按哈希删限流记录（`dropRate`，`LIKE '%:哈希%'`）还是扫 `rate_events`（只有 24 小时的行），换 PG 时把限流的键拆成单独的列。
+    - ② 定期清理（`purgeExpired`）不在网页请求里做了（原来找回账号、入驻申请、领取令牌、邮箱这几个请求会顺手清理），改由定时任务做（`src/jobs.js` 的 `maintain`）。
+    - ③ `JOBS_IN_WEB=0` 时网页进程不跑任何定时任务（新咨询通知、展示费、发件箱重试、清理和保存期限、提醒），由 cron 跑 `npm run jobs`（每分钟）和 `npm run remind`（每小时）；默认 `1`，开发时和以前一样。网页进程只在请求里排了验证码等邮件时马上发一次。
+    - ④⑥ 按金额的 AI 上限（`src/aicost.js`）：全站每天、每月和每个账号每天（日本时间），快到全站上限时可以换便宜模型（`AI_DOWNGRADE_MODEL`，默认不换），到了就停（429，中文说明，`retry-after` 到第二天 0 点或下个月 1 日）；启动时检查设置和模型在不在价目表里。每次对话的 token（含缓存写入和读取）和估算花费按天、按模型记（`ai_usage`，400 天）、记到账号当天的额度上（`ai_user_spend`，2 天，删除账号时一并删除），写一行没有账号和内容的日志；管理后台“AI 花费”页和 `GET /api/admin/ai-usage`。价目表和 eval 共用（加了 Haiku 5.5 的价格）。
+    - ⑤ 提示缓存：系统提示的固定段（规则、资料库、补充规则）和最后一个工具定义带断点，用户概况和日期在固定段之后；请求顶层 `cache_control` 给对话的尾巴。工具和固定段各有文书准备开、关两份。`promptHash` 照旧按整段提示词加工具定义算（不含断点），意思没变，数值也没变。
+    - ⑦ 保存期限按 2026-12-08 的决定分批删（`applyRetention`）：操作记录 13 个月、发件箱整行 13 个月（地址和正文照旧 30 天）、提醒发送记录到期后 13 个月、助手对话每一轮 12 个月（`chat_history` 加了 `round_times`、`oldest_at` 两列，按轮删）。
+    - 隐私政策（草案）：第 8 条“删除的数据在数据库文件里会被覆盖……【备份的保存期限和清除方法】”换成决定的那句“删除后线上立即无法访问；数据加密存储；备份最长保留 14 天。”（后面标了律师确认）；第 2 条请求日志 90 天、第 6 条操作记录 13 个月，并补了发件箱整行、提醒发送记录、助手对话 12 个月和每天的助手花费的保存期限。**没有真实用户，版本号（2026-12-07）照第 15 条的先例没改**；上线前有真实用户的话要改版本让老用户重新同意。`docs/ops.md` 的备份一节按 14 天写，`BACKUP_KEEP` 最多 14。
+    还要做：
+    - 负责人定 AI 花费的三个上限和要不要换便宜模型（`docs/handoff/owner-inputs.md` 第 11 节；默认 300 / 6000 / 1 美元、不换）；换用的模型要先跑过 eval。Anthropic 控制台设花费上限和告警（应用里的是估算）。
+    - 提示缓存的命中率和每月花费要用真实模型实测（看 `ai_usage` 的缓存读取，上线后两周重算）；改了提示词的请求形状后要重跑 eval（`promptHash` 没变，但请求多了断点）。
+    - 保存期限的两处出入请负责人确认：`owner-inputs.md`“2026-12-08 负责人已决定”表里写的是“提醒发送记录和发件箱 90 天”，而“12 月 10 日要定的三件事”的表（本次按它做）是发件箱地址和正文 30 天、整行 13 个月，提醒发送记录到期后 13 个月；数据库备份那一格写 35 天，已被补充决定改成 14 天。
+    - 正在回答时被中断（总时限到了）的请求，响应晚于记账回来的那部分用量记不上（少记，不多记）；全站的上限按已经记下的数判断，同时在答的几句可能超出一点（每个账号同一时间只答一句）。
+    - 换 PG 时（E1）：`applyRetention` 的按批删改成 `DELETE … WHERE ctid IN (SELECT … LIMIT n)` 或按主键分批；`ai_usage` 的累加用 `ON CONFLICT DO UPDATE` 已经是通用写法。
 
 ## 第一期之后
 

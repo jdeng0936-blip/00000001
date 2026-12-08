@@ -666,6 +666,89 @@ async function step(name, fn) {
     await lc.close();
   });
 
+  // ---- 日语考试（#exams）：比较考试和学法、考试计划（资料日期待核实、自己填的进提醒）、记录成绩（不记受验番号）、更新我的情况、删除 ----
+  await step('日语考试：比较考试和学法；建考试计划（资料里的日期标“待核实”，自己填的日期进提醒）；记录 JLPT N2 合格并更新我的情况后，积分自测和目标页的“日语”一项变化；删除记录后恢复', async () => {
+    const { assertNoRank } = require('../test/no-judgment');
+    const ec = await b.newContext({ viewport: { width: 390, height: 844 } }); const ex = await ec.newPage(); ex.on('pageerror', (e) => errs.push(e.message));
+    const exDialogs = []; ex.on('dialog', (d) => { exDialogs.push(d.message()); return d.accept(); });
+    await ex.goto(base + '/'); await ex.waitForSelector('#consent-ok', { timeout: 5000 }); await ex.click('#consent-ok'); await apiReady(ex); await skipStart(ex);
+    const ea = await ex.evaluate(() => JSON.parse(localStorage.getItem('zairyu-account'))), eh = { authorization: 'Bearer ' + ea.token, 'content-type': 'application/json' };
+    const prof = { status: 'work', entry: isoDay(-2000), addr: isoDay(-1998), arrive: isoDay(-2000), work: isoDay(-2000), exp: isoDay(300), lifeGoal: 'pr', pr: true, setup: 'done', jp: 'n3', cond: { pEdu: '20', pAge: '30', pInc: '600', pExp: '5', pJp: 'none' } };
+    assert.equal((await fetch(`${base}/api/users/${ea.id}/profile`, { method: 'PATCH', headers: eh, body: JSON.stringify(prof) })).status, 200);
+    await ex.reload(); await apiReady(ex);
+    // 首页“离目标还差什么”的日语一项链接到日语考试页
+    await ex.waitForSelector('[data-gap="jp"]', { timeout: 5000 });
+    assert.equal(await ex.locator('#gaps li:has([data-gap="jp"]) a[href="#exams"]').count(), 1, '日语一项链接到 #exams');
+    assert.doesNotMatch(await ex.innerText('[data-gap="jp"]'), /JLPT N2 合格/);
+    assert.equal(await ex.locator('#nav a[href="#exams"]').count(), 0, '日语考试不占导航');
+    assert.equal(await ex.locator('#pl-exams-link').count(), 1, '选方案页有入口'); assert.equal(await ex.locator('#rem-exams-link').count(), 1, '提醒页有入口');
+    await ex.click('#gaps li:has([data-gap="jp"]) a[href="#exams"]');
+    await ex.waitForSelector('#ex-plans', { timeout: 8000 });
+    const top = await ex.innerText('#ex-body');
+    assert.match(top, /第一次考日语？先看这三点/); assert.match(top, /待核实＝我们还没对照官网核对/); assert.match(top, /不保证考试结果/);
+    // 积分自测：换成 N2 合格后（什么都不保存）
+    await ex.selectOption('#ex-ef-lv', 'N2'); await ex.click('[data-k="ex-ef-go"]');
+    await ex.waitForFunction(() => /现在 \d+ 分，换成 N2 合格后 \d+ 分/.test(document.getElementById('ex-body').innerText), null, { timeout: 5000 });
+    assert.match(await ex.innerText('#ex-body'), /自测，不是能否获批的判断/);
+    const before = /现在 (\d+) 分，换成 N2 合格后 (\d+) 分/.exec(await ex.innerText('#ex-body'));
+    assert.equal((await json(`/api/users/${ea.id}`, { headers: eh })).profile.jp, 'n3', '自测不保存');
+    // 并排比较考试和学法（ZNCompare）：每格写依据，没有推荐、排名的说法
+    await ex.click('[data-k="ex-cmp-exams"]'); await ex.waitForSelector('#cmp-exams-h', { timeout: 8000 });
+    await ex.click('[data-k="ex-cmp-study"]'); await ex.waitForSelector('#cmp-study-h', { timeout: 8000 });
+    const cmpText = await ex.innerText('#ex-body');
+    assert.match(cmpText, /JFT-Basic/); assert.match(cmpText, /地域的日语教室/); assertNoRank(cmpText.replace(/平台不推荐某一家/g, ''), '日语考试页');
+    // 新建计划：2027年7月的场次资料里没有日期，自己填报名截止和考试日（进提醒）
+    await ex.click('#ex-new summary'); await ex.selectOption('#ex-n-exam', 'jlpt'); await ex.selectOption('#ex-n-sess', '2027-07'); await ex.selectOption('#ex-n-target', 'N2');
+    await ex.fill('#ex-n-close', isoDay(120)); await ex.fill('#ex-n-day', isoDay(200)); await ex.click('[data-k="ex-n-save"]');
+    await ex.waitForFunction(() => document.querySelectorAll('#ex-plans li[data-plan]').length === 1, null, { timeout: 5000 });
+    assert.match(await ex.innerText('#ex-plans'), /报名截止：.*（你填的）/);
+    // 2026年12月的场次：资料里的日期标“待核实，请以官网为准”，不进提醒
+    await ex.click('#ex-new summary'); await ex.selectOption('#ex-n-sess', '2026-12'); await ex.click('[data-k="ex-n-save"]');
+    await ex.waitForFunction(() => document.querySelectorAll('#ex-plans li[data-plan]').length === 2, null, { timeout: 5000 });
+    assert.match(await ex.innerText('#ex-plans'), /考试日：2026年12月6日（待核实，请以官网为准）/);
+    const rem = (await json(`/api/users/${ea.id}/reminders`, { headers: eh })).filter((x) => /^考试/.test(x.tag || ''));
+    assert.deepEqual(rem.map((x) => [x.tag, /（你填的）/.test(x.text)]), [['考试', true], ['考试', true]], '只有自己填的日期进提醒');
+    await ex.evaluate(() => { location.hash = '#reminders'; }); await ex.waitForFunction(() => /考试：JLPT（2027年7月）报名截止（你填的）/.test(document.getElementById('rem').textContent), null, { timeout: 5000 });
+    await ex.click('#rem-exams-link'); await ex.waitForSelector('#ex-results', { timeout: 5000 });
+    // 记录成绩：备注里写受验番号被拒，输入保留
+    await ex.selectOption('#ex-r-exam', 'jlpt'); await ex.selectOption('#ex-r-lv', 'N2'); await ex.fill('#ex-r-day', isoDay(-2)); await ex.check('#ex-r-pass-yes');
+    await ex.fill('#ex-r-note', '受験番号 12345678'); await ex.click('[data-k="ex-r-save"]');
+    await ex.waitForFunction(() => /受验番号/.test(document.getElementById('ex-r-msg').textContent), null, { timeout: 5000 });
+    assert.equal(await ex.inputValue('#ex-r-note'), '受験番号 12345678', '被拒时输入保留');
+    assert.equal((await json(`/api/users/${ea.id}/exams`, { headers: eh })).results.length, 0);
+    await ex.fill('#ex-r-note', '在大阪考的'); assert.ok(await ex.isChecked('#ex-r-apply'), '默认用成绩更新我的情况');
+    await ex.click('[data-k="ex-r-save"]');
+    await ex.waitForFunction(() => document.querySelectorAll('#ex-results li[data-result]').length === 1, null, { timeout: 8000 });
+    const u = await json(`/api/users/${ea.id}`, { headers: eh });
+    assert.deepEqual([u.profile.jp, u.profile.cond.pJp], ['n2', 'n2'], '日语水平和积分条件跟着改');
+    assert.match(await ex.innerText('#ex-results'), /JLPT N2 合格.*已更新我的情况/s);
+    await ex.waitForFunction(() => /按你记录的：JLPT N2 合格/.test(document.getElementById('ex-body').innerText), null, { timeout: 5000 });
+    const after = /按你记录的：JLPT N2 合格[^\n]*\n[^\n]*现在 (\d+) 分/.exec(await ex.innerText('#ex-body'));
+    assert.ok(after && +after[1] === +before[2], '积分自测按新的日语水平算：' + (after && after[1]) + ' / ' + before[2]);
+    // 本机的“我的情况”也跟着变（不会被旧内容盖回去）
+    await ex.waitForFunction(() => P.jp === 'n2', null, { timeout: 5000 });
+    // 目标页的“日语”一项：你记录的是最近的合格结果
+    await ex.evaluate(() => { location.hash = '#route'; });
+    await ex.waitForFunction(() => /你记录的：JLPT N2 合格/.test((document.querySelector('[data-gap="jp"]') || {}).textContent || ''), null, { timeout: 5000 });
+    await ex.evaluate(() => { location.hash = '#goal'; }); await ex.waitForSelector('#gl-exams-link', { timeout: 5000 });
+    assert.match(await ex.innerText('#gl-body'), /你记录的：JLPT N2 合格/);
+    // 删除记录（先确认）：记录没了，“离目标还差什么”回到“我的情况”里的日语水平
+    await ex.click('#gl-exams-link'); await ex.waitForSelector('#ex-results li[data-result]', { timeout: 5000 });
+    exDialogs.length = 0; await ex.click('#ex-results [data-k^="ex-res-del-"]');
+    await ex.waitForFunction(() => document.querySelectorAll('#ex-results li[data-result]').length === 0, null, { timeout: 5000 });
+    assert.equal(exDialogs.length, 1, '删除前先确认');
+    assert.equal((await json(`/api/users/${ea.id}/exams`, { headers: eh })).results.length, 0);
+    await ex.evaluate(() => { location.hash = '#route'; });
+    await ex.waitForFunction(() => { const t = (document.querySelector('[data-gap="jp"]') || {}).textContent || ''; return /你记录的：N2/.test(t) && !/JLPT N2 合格/.test(t); }, null, { timeout: 5000 });
+    // 删除计划：提醒里的日期也去掉
+    await ex.evaluate(() => { location.hash = '#exams'; }); await ex.waitForSelector('#ex-plans li[data-plan]', { timeout: 5000 });
+    for (let i = 0; i < 2; i++) { await ex.click('#ex-plans [data-k^="ex-plan-del-"]'); await ex.waitForFunction((n) => document.querySelectorAll('#ex-plans li[data-plan]').length === n, 1 - i, { timeout: 5000 }); }
+    assert.equal((await json(`/api/users/${ea.id}/reminders`, { headers: eh })).filter((x) => /^考试/.test(x.tag || '')).length, 0);
+    // 助手的一句话入口：打开对话框并带上例句
+    await ex.click('[data-k="ex-ai"]'); assert.match(await ex.inputValue('#ask-t'), /N2/);
+    await ec.close();
+  });
+
   // ---- 文书准备（e2e/run.js 用 forms: true 起服务器；判断栏的写法直接写进库里，代替助手） ----
   let formDid = null;
   const formsLib = require('../src/forms');
@@ -1283,7 +1366,7 @@ async function step(name, fn) {
 
   // 无障碍和手机布局：e2e/a11y.js 在浏览器里查（不加依赖）。每个页面、每种状态在手机（390×844）和电脑（1280×800）、浅色和深色下各查一遍，
   // 有问题就列出来（哪个元素、量到多少、要求多少）。截图放在 /tmp/e2e-a11y-*.png。
-  await step('资料缺口：管理后台“资料缺口”按天列出助手答“资料库暂无”的类别、提到的任务和次数（e2e/run.js 先经 store 记了一条；真的对话路径在 test/server-kbgap.test.js）；没有账号和对话内容', async () => {
+  await step('资料缺口和 AI 花费：管理后台“资料缺口”按天列出助手答“资料库暂无”的类别、提到的任务和次数，“AI 花费”按天、按模型列出用量和估算花费（e2e/run.js 先经 store 各记了一条；真的对话路径在 test/server-kbgap.test.js、test/phase0.test.js）；没有账号和对话内容', async () => {
     const c = await b.newContext({ viewport: { width: 390, height: 844 } });
     const x = await c.newPage(); x.on('pageerror', (e) => errs.push(e.message));
     await x.goto(base + '/admin.html');
@@ -1297,6 +1380,17 @@ async function step(name, fn) {
     const api = await json('/api/admin/kb-gaps', { headers: { authorization: 'Bearer ' + REVIEWER } });
     assert.deepEqual(Object.keys(api.rows[0]).sort(), ['category', 'day', 'n', 'nodes'], '只有日期、类别、任务编号和次数');
     assert.equal((await fetch(base + '/api/admin/kb-gaps')).status, 401);
+    // AI 花费：按天、按模型的用量和估算花费（e2e/run.js 先经 store 记了一笔），上限设置；没有账号和对话内容
+    await x.click('#tab-ai');
+    await x.waitForSelector('#ai table.gaps td', { timeout: 5000 });
+    assert.equal(await x.getAttribute('#tab-ai', 'aria-pressed'), 'true');
+    assert.equal(await x.isHidden('#sec-gaps'), true);
+    const ai = await x.locator('#ai table.gaps tr').nth(1).locator('td').allInnerTexts();
+    assert.equal(ai[1], 'claude-sonnet-5-5'); assert.equal(ai[2], '1'); assert.equal(ai[7], '20000'); assert.equal(ai[8], '$0.01');
+    assert.match(await x.innerText('#ai'), /每个账号每天 \$1\.00/);
+    const aiApi = await json('/api/admin/ai-usage', { headers: { authorization: 'Bearer ' + REVIEWER } });
+    assert.deepEqual(Object.keys(aiApi.rows[0]).sort(), ['cacheReadTokens', 'cacheWriteTokens', 'chats', 'costMicro', 'day', 'downgraded', 'inputTokens', 'model', 'outputTokens', 'requests', 'usd'], '没有账号和对话内容');
+    assert.equal((await fetch(base + '/api/admin/ai-usage')).status, 401);
     await c.close();
   });
 
@@ -1330,7 +1424,7 @@ async function step(name, fn) {
       await check('start-4');
       await x.evaluate(() => { P.status = 'work'; P.entry = '2026-11-18'; P.addr = '2026-11-20'; P.trips = [['2026-01-02', '2026-01-10']]; P.lifeGoal = 'pr'; P.pr = true; P.arrive = '2019-04-01'; P.work = '2021-04-01'; P.setup = 'done'; save(); bind(); renderAll(); location.hash = '#route'; });
       await x.waitForFunction(() => VIEW && VIEW.done === 0 && document.querySelectorAll('.node').length > 5 && VIEW.goal.goal === 'pr', null, { timeout: 5000 });
-      for (const v of ['route', 'goal', 'goal-compare', 'goal-undecided', 'ledger', 'plans', 'city', 'docs', 'reminders', 'providers']) {
+      for (const v of ['route', 'goal', 'goal-compare', 'goal-undecided', 'ledger', 'exams', 'plans', 'city', 'docs', 'reminders', 'providers']) {
         await x.evaluate((h) => { location.hash = h; }, '#' + v.replace('-undecided', '').replace('-compare', ''));
         // 闯关页：第 6 关“遇到时看”展开
         if (v === 'route') { await x.evaluate(() => { document.getElementById('prof').open = true; document.querySelector('#detail details').open = true; document.getElementById('ys').open = true; document.querySelector('.stage.ref details').open = true; }); await x.waitForSelector('#em-addr', { timeout: 5000 }); await x.waitForFunction(() => document.querySelectorAll('#ys-list li').length > 0 && document.querySelectorAll('#gaps li').length > 0, null, { timeout: 5000 }); }
@@ -1341,6 +1435,8 @@ async function step(name, fn) {
         if (v === 'goal-compare') { await x.waitForSelector('#gl-cmp-pr', { timeout: 5000 }); await x.click('#gl-cmp-pr'); await x.waitForSelector('#gl-body .cmp-opt', { timeout: 5000 }); await x.click('[data-k="cmp-pr-paths-more"]'); await x.waitForFunction(() => document.activeElement && document.activeElement.getAttribute('data-k') === 'cmp-pr-paths-more', null, { timeout: 5000 }); }
         // 还没想好：四个打算并排比较（展开全部）
         if (v === 'goal-undecided') { await x.evaluate(() => { P.lifeGoal = 'undecided'; P.pr = false; save(); }); await x.waitForSelector('#gl-cmp-goals .cmp-opt', { timeout: 8000 }); await x.click('[data-k="cmp-goals-more"]'); await x.waitForFunction(() => document.querySelectorAll('#gl-cmp-goals .cmp-opt .cmp-row').length >= 40, null, { timeout: 5000 }); }
+        // 日语考试：一份计划（有时间线和“自己填或改日期”）、并排比较考试，所有收起的部分都展开
+        if (v === 'exams') { await x.waitForSelector('#ex-plans', { timeout: 8000 }); if (!(await x.locator('#ex-plans li[data-plan]').count())) { await x.evaluate(() => LGH.api('POST', '/users/' + LGH.uid() + '/exam-plans', { examId: 'jlpt', sessionId: '2026-12' }).then(() => ZExams.load())); await x.waitForSelector('#ex-plans li[data-plan]', { timeout: 5000 }); } await x.click('[data-k="ex-cmp-exams"]'); await x.waitForSelector('#ex-body .cmp-opt', { timeout: 8000 }); await x.evaluate(() => { document.querySelectorAll('#ex-body details').forEach((d) => { d.open = true; }); }); }
         if (v === 'plans') await x.waitForFunction(() => document.querySelectorAll('#pl-list .card').length > 2, null, { timeout: 5000 });
         if (v === 'docs') { await x.evaluate(() => routeSheet()); }
         if (v === 'reminders') await x.waitForSelector('#ev-add', { timeout: 5000 });
@@ -1361,6 +1457,7 @@ async function step(name, fn) {
       await x.click('#tab-providers'); await x.waitForSelector('#providers .card', { timeout: 5000 }); await check('admin-providers');
       await x.click('#tab-invoices'); await x.selectOption('#inv-status', ''); await x.waitForTimeout(300); await check('admin-invoices');
       await x.click('#tab-gaps'); await x.waitForSelector('#gaps table.gaps', { timeout: 5000 }); await check('admin-kb-gaps', true);
+      await x.click('#tab-ai'); await x.waitForSelector('#ai table.gaps', { timeout: 5000 }); await check('admin-ai-usage', true);
       await c.close();
     }
     assert.deepEqual(problems, [], '无障碍和手机布局的问题：\n' + problems.join('\n'));
@@ -1463,6 +1560,8 @@ async function step(name, fn) {
       if (path === '/') assert.ok(m.ready < 6000, '首页在慢 4G 下 ' + m.ready + 'ms 才可用');
       await c.close();
     }
+    // 打开时才加载的脚本（不算进首页）：日语考试页压缩后不超过 8KB
+    for (const [f, kb] of [['/exams.js', 8]]) { const r = await fetch(base + f, { headers: { 'accept-encoding': 'gzip' } }); const n = require('node:zlib').gzipSync(Buffer.from(await r.arrayBuffer())).length; rows.push(f + '（点开才加载）：压缩后约 ' + (n / 1024).toFixed(1) + 'KB'); assert.ok(n <= kb * 1024, f + ' 压缩后 ' + n + ' 字节，超过 ' + kb + 'KB'); }
     console.log('  ' + rows.join('\n  '));
   });
 

@@ -138,7 +138,7 @@ function drawGaps(V){
   G.gaps.forEach(function(x){var li=el("li"),d=el("div");d.setAttribute("data-gap",x.key);
     var h=el("b",null,x.title+"　");d.appendChild(h);d.appendChild(el("span","tag"+(x.state==="ok"?" ok":x.state==="todo"?" info":""),x.state==="ok"?"已记录":x.state==="todo"?"待办":"还没记录"));
     d.appendChild(el("small","gap-data","资料写的："+x.data));d.appendChild(el("small","gap-mine",x.mine.replace(/^你记录的：/,"你记录的：")));li.appendChild(d);
-    if(x.href){var a=el("a",null,x.href==="#start"?"去回答":x.href==="#goal"?"看路线图":x.href==="#ledger"?"去记录":x.key==="jp"?"看 "+x.node:"去办");a.href=x.href;if(x.node&&x.href==="#route")a.onclick=function(){openNode(x.node)};li.appendChild(a)}
+    if(x.href){var a=el("a",null,x.href==="#start"?"去回答":x.href==="#goal"?"看路线图":x.href==="#ledger"?"去记录":x.key==="jp"?"看日语考试":"去办");a.href=x.href;if(x.node&&x.href==="#route")a.onclick=function(){openNode(x.node)};li.appendChild(a)}
     ul.appendChild(li)});
   if(!G.gaps.length)ul.appendChild(el("li",null,"按你记录的情况，路线图里暂时没有要补的项目。"));
 }
@@ -165,6 +165,7 @@ function renderDetail(){
   else if(r.state==="ref")row.appendChild(el("span",null,"这是遇到时看的参考，不算进度，也不用标记完成"+(r.note?"（"+r.note+"）":"")+"。"));
   else row.appendChild(el("span",null,"当前状态："+(r.note||"未解锁")));
   var mk=el("button","ghost","生成办事准备单");mk.type="button";mk.onclick=function(){prepSheet(n.id)};row.appendChild(mk);
+  if(/^4-1[12]$/.test(n.id)){var xb=el("button","ghost","去日语考试页");xb.type="button";xb.onclick=function(){location.hash="#exams"};row.appendChild(xb)}
   var ask=el("button","ghost","问助手");ask.type="button";ask.onclick=function(){openDrawer()};row.appendChild(ask);
   LINKS.filter(function(x){return x.nodeId===n.id}).forEach(function(x){var g=el("button","ghost","找"+x.categoryName+"帮忙");g.type="button";g.title=x.what;g.onclick=function(){quickInquiry(x.nodeId,x.category)};row.appendChild(g)});
   d.appendChild(row);
@@ -362,6 +363,7 @@ function show(){
   if(v==="route"&&WANT_DETAIL){WANT_DETAIL=false;setTimeout(focusDetail,0)}else WANT_DETAIL=false;
   prPanels();
   if(v==="ledger")withLedger(function(){ZLedger.load()});
+  if(v==="exams")withExams();
   if(anchor){var t=$(anchor);if(t)t.scrollIntoView({block:"start"})}
 }
 // 缴费记录（web/ledger.js）只在打开“缴费记录”或“目标”页时才加载（首页的大小有预算）。LGH：接后端的部分设好的接口等
@@ -371,6 +373,9 @@ function withLedger(fn){
   lgWait.push(fn);if(lgWait.length>1)return;
   var s=document.createElement("script");s.src="/ledger.js";s.onload=function(){var w=lgWait;lgWait=[];if(LGH)ZLedger.init(LGH);if(LGH)w.forEach(function(f){f()})};s.onerror=function(){lgWait=[];toast("缴费记录的页面没有加载出来，请刷新")};document.body.appendChild(s);
 }
+// 日语考试（web/exams.js）：打开这一页时才加载，和缴费记录共用 LGH
+var exLd=0;
+function withExams(){if(window.ZExams){ZExams.load();return}if(exLd)return;exLd=1;var s=document.createElement("script");s.src="/exams.js";s.onload=function(){ZExams.load()};s.onerror=function(){exLd=0;toast("日语考试的页面没有加载出来，请刷新")};document.body.appendChild(s)}
 // 多方案比较（web/compare.js）：点了才加载和读取（首页的大小有预算）。by：这次临时按哪几项重点排（不保存）；focus：重画后焦点放回的按钮
 var cmpWait=[],cmpCss=false;
 function withCompare(fn){if(window.ZNCompare&&cmpCss){fn();return}cmpWait.push(fn);if(cmpWait.length>1)return;
@@ -503,13 +508,13 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
       if(n!==refreshN)return;
       PLAN=r[0];VIEW=r[0].view;REM=r[1];ADV=r[2];PRC=r[3];CITYD=r[4];
       renderRoute();renderAdvice();renderRem();renderPR();renderCity();if($("drawer").classList.contains("on"))chips();
-      if($("v-goal").classList.contains("on"))loadRoad();if($("ys").open)loadYear();if($("v-ledger").classList.contains("on"))withLedger(function(){ZLedger.load()});
+      if($("v-goal").classList.contains("on"))loadRoad();if($("ys").open)loadYear();if($("v-ledger").classList.contains("on"))withLedger(function(){ZLedger.load()});if($("v-exams").classList.contains("on"))withExams();
       return loadOptions();
     }).catch(function(e){if(n===refreshN)toast("有些内容没有读出来："+why(e))});
   }
   // 不随账号变的资料：节点、环节和服务商类别的对照、事件种类
   function loadStatic(){
-    return Promise.all([api("GET","/nodes?full=1"),api("GET","/links"),api("GET","/providers/categories"),api("GET","/event-types")]).then(function(r){
+    return Promise.all([api("GET","/nodes?full=1&links=0"),api("GET","/links"),api("GET","/providers/categories"),api("GET","/event-types")]).then(function(r){
       NODES=r[0];LINKS=r[1];CATS=r[2];EVTYPES=r[3];
       var sel=$("pv-cat"),was=sel.value;sel.textContent="";CATS.forEach(function(c){var o=el("option",null,c.name);o.value=c.key;sel.appendChild(o)});if(was)sel.value=was;
       renderLinks();
@@ -827,7 +832,7 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
     // 助手可能改了概况和进度：本机没有未保存的修改就直接用服务器的；有的话下次保存时服务器回 409，合并后再存
     function after(){return api("GET","/users/"+acct.id).then(function(u){if(!dirty())adopt(u);return loadEvents()}).catch(function(){})}
     flush().then(function(){return api("POST","/users/"+acct.id+"/chat",{message:body})}).then(function(r){
-      setAns(m,(r.category?"【"+r.category+"】":"")+r.text);draftCard(r.draft);pendingCards(r.pending);extraCards(r);
+      setAns(m,(r.category?"【"+r.category+"】":"")+r.text);if(r.notice)m.appendChild(el("p","src",r.notice));draftCard(r.draft);pendingCards(r.pending);extraCards(r);
       return after();
     },function(e){
       var t;
@@ -916,7 +921,7 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
   function start(u){
     started=true;bootN=0;install();accountUi();$("ask-state").textContent="";
     // 缴费记录（web/ledger.js）：接口、保存队列、打开某个任务的说明
-    LGH={api:api,uid:function(){return acct?acct.id:null},why:why,flush:flush,refresh:function(){return refresh()},openNode:function(id){SEL=id;renderRoute();setTimeout(focusDetail,0)}};if(window.ZLedger)ZLedger.init(LGH);
+    LGH={api:api,uid:function(){return acct?acct.id:null},why:why,flush:flush,refresh:function(){return refresh()},pull:function(){return api("GET","/users/"+acct.id).then(function(u){return dirty()?refresh():adopt(u)})},openNode:function(id){SEL=id;renderRoute();setTimeout(focusDetail,0)}};if(window.ZLedger)ZLedger.init(LGH);
     SRV={get:function(p){return api("GET","/users/"+acct.id+p)},why:why};
     // 上次的修改没存上：以本机的内容为准发给服务器（服务器上的内容比 base 新时回 409，逐项合并后再存），不拿服务器的旧内容覆盖
     var resend=dirty()&&owned();

@@ -22,7 +22,7 @@ async function start(opts) {
     assert.equal(r.status, 200, JSON.stringify(r.body));
     return u;
   };
-  return { app, call, newUser, stop: () => { app.server.close(); app.store.close(); } };
+  return { app, call, newUser, stop: async () => { app.server.close(); await app.store.close(); } };
 }
 
 test('GET /api/exams：不用登录；资料全部待核实，带官方链接；不写民间学校的名字', async () => {
@@ -137,7 +137,7 @@ test('用成绩更新我的情况：JLPT 合格才改日语水平；积分条件
     assert.equal(r1.body.result.applied, true);
     // 离目标还差什么：日语一项用最近一次合格的记录，点进去是“日语考试”页
     const st = s.app.store, { engineFor } = require('../src/state');
-    const jp = engineFor(st, st.getUser(a.id), '2026-12-07').goalGaps().find((x) => x.key === 'jp');
+    const jp = (await engineFor(st, await st.getUser(a.id), '2026-12-07')).goalGaps().find((x) => x.key === 'jp');
     assert.equal(jp.mine, '你记录的：JLPT N2 合格（2026年7月）'); assert.equal(jp.href, '#exams');
     // 填过积分条件：一起改 pJp；积分自测跟着变
     const b = await s.newUser({ cond: { pEdu: '20', pAge: '30', pInc: '600', pExp: '5', pJp: 'none' } });
@@ -173,18 +173,18 @@ test('上限 409、限流 429；删除算“收回”（条款改版后也能删
     assert.equal(full.status, 409); assert.match(full.body.error, /最多存 10 份/);
     const res = await s.call('POST', `/api/users/${u.id}/exam-results`, { examId: 'jlpt', passed: 'yes', level: 'N2' }, u.token);
     // 留痕只有动作
-    const audit = s.app.store.auditRows().filter((r) => /^exam\./.test(r.action));
+    const audit = (await s.app.store.auditRows()).filter((r) => /^exam\./.test(r.action));
     assert.ok(audit.length >= 11);
     for (const a of audit) assert.ok(a.detail == null || !/jlpt|N2|2026/.test(JSON.stringify(a.detail)), JSON.stringify(a));
     assert.equal(res.status, 201);
-    const plans = s.app.store.listExamPlans(u.id);
+    const plans = await s.app.store.listExamPlans(u.id);
     assert.equal((await s.call('DELETE', P + '/' + plans[0].id, null, u.token)).status, 204);
-    assert.equal(s.app.store.listExamPlans(u.id).length, exams.PLANS_MAX - 1);
+    assert.equal((await s.app.store.listExamPlans(u.id)).length, exams.PLANS_MAX - 1);
     // 删账号
     await s.call('POST', `/api/users/${u.id}/exam-results`, { examId: 'jlpt', passed: 'yes', level: 'N2' }, u.token);
     assert.equal((await s.call('DELETE', `/api/users/${u.id}`, null, u.token)).status, 204);
-    assert.equal(s.app.store.listExamPlans(u.id).length, 0);
-    assert.equal(s.app.store.listExamResults(u.id).length, 0);
+    assert.equal((await s.app.store.listExamPlans(u.id)).length, 0);
+    assert.equal((await s.app.store.listExamResults(u.id)).length, 0);
   } finally { s.stop(); }
   const t = await start({ writeLimits: { examUser: [{ max: 2, windowMs: 3600000 }] } });
   try {
@@ -198,8 +198,8 @@ test('上限 409、限流 429；删除算“收回”（条款改版后也能删
 test('条款改版后没重新同意：考试的计划和成绩只能删（算“收回”），不能看、不能记', async () => {
   const s = await start({ termsVersion: '2099-01-01' });
   try {
-    const st = s.app.store, u = st.createUser('2000-01-01');
-    const p = st.addExamPlan(u.id, { examId: 'jlpt', sessionId: '2026-12', dates: {} }), r = st.addExamResult(u.id, { examId: 'jlpt', passed: 'yes', level: 'N2' });
+    const st = s.app.store, u = await st.createUser('2000-01-01');
+    const p = await st.addExamPlan(u.id, { examId: 'jlpt', sessionId: '2026-12', dates: {} }), r = await st.addExamResult(u.id, { examId: 'jlpt', passed: 'yes', level: 'N2' });
     assert.equal((await s.call('GET', `/api/users/${u.id}/exams`, null, u.token)).status, 409);
     assert.equal((await s.call('POST', `/api/users/${u.id}/exam-plans`, { examId: 'jlpt', sessionId: '2026-12' }, u.token)).status, 409);
     assert.equal((await s.call('PUT', `/api/users/${u.id}/exam-plans/${p.id}`, { target: 'N1' }, u.token)).status, 409);

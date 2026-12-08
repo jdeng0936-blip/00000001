@@ -15,7 +15,7 @@ async function start(opts) {
   };
   const newUser = async () => (await call('POST', '/api/users', { accept: V })).body;
   const newProvider = async (name) => (await call('POST', '/api/admin/providers', { name, category: 'gyosei', licenseNo: '第12345678号', licenseBody: '大阪府行政書士会' }, 'adm')).body;
-  return { app, call, newUser, newProvider, stop: () => { app.server.close(); app.store.close(); } };
+  return { app, call, newUser, newProvider, stop: async () => { app.server.close(); await app.store.close(); } };
 }
 const say = (text) => ({ stop_reason: 'end_turn', content: [{ type: 'text', text }] });
 
@@ -61,14 +61,14 @@ test('助手接口：历史存在服务器上，网页端带来的历史不收�
     const r1 = await chat({ message: '问1', history: [] });
     assert.equal(r1.status, 200); assert.equal(r1.body.history, undefined, '历史不再返回给网页');
     assert.deepEqual(seen[0], [{ role: 'user', content: '问1' }]);
-    assert.deepEqual(s.app.store.getChat(u.id), [{ role: 'user', content: '问1' }, { role: 'assistant', content: [{ type: 'text', text: '【A】好的。' }] }], '这一轮存在服务器上');
+    assert.deepEqual(await s.app.store.getChat(u.id), [{ role: 'user', content: '问1' }, { role: 'assistant', content: [{ type: 'text', text: '【A】好的。' }] }], '这一轮存在服务器上');
     // 下一轮只发新的一句，服务器自己把历史接上
     assert.equal((await chat({ message: '问2' })).status, 200);
     assert.deepEqual(seen[1].map((m) => m.role), ['user', 'assistant', 'user']); assert.equal(seen[1][2].content, '问2');
     // 给网页显示的对话记录：只有文字，类别单独给出
     assert.deepEqual((await s.call('GET', `/api/users/${u.id}/chat`, null, u.token)).body, { messages: [{ role: 'user', text: '问1' }, { role: 'assistant', text: '好的。', category: 'A' }, { role: 'user', text: '问2' }, { role: 'assistant', text: '好的。', category: 'A' }] });
     // 库里存的历史被改坏了（形状不对）：整段丢掉，只把新的一句转给模型
-    s.app.store.saveChat(u.id, forged);
+    await s.app.store.saveChat(u.id, forged);
     assert.equal((await chat({ message: '问3' })).status, 200);
     assert.deepEqual(seen[2], [{ role: 'user', content: '问3' }]);
     // 别人的令牌读不到、删不了
@@ -83,21 +83,21 @@ test('助手接口：对话记录可以清空；删除账号时一并删掉；�
   try {
     const u = await s.newUser();
     assert.equal((await s.call('POST', `/api/users/${u.id}/chat`, { message: '住民登记要带什么XYZZY' }, u.token)).status, 200);
-    assert.equal(s.app.store.getChat(u.id).length, 2);
+    assert.equal((await s.app.store.getChat(u.id)).length, 2);
     assert.equal((await s.call('DELETE', `/api/users/${u.id}/chat`, null, u.token)).status, 204);
-    assert.deepEqual(s.app.store.getChat(u.id), []);
+    assert.deepEqual(await s.app.store.getChat(u.id), []);
     assert.deepEqual((await s.call('GET', `/api/users/${u.id}/chat`, null, u.token)).body, { messages: [] });
     assert.equal((await s.call('POST', `/api/users/${u.id}/chat`, { message: '再问一次XYZZY' }, u.token)).status, 200);
-    const audit = JSON.stringify(s.app.store.auditRows());
+    const audit = JSON.stringify(await s.app.store.auditRows());
     assert.ok(!audit.includes('XYZZY') && !audit.includes('住民登记要带在留卡'), '留痕里不记对话内容');
     // 条款改版后还没重新同意：不能再问，但可以清空对话记录（收回类的操作）
-    s.app.store.renewConsent(u.id, '2026-01-01');
+    await s.app.store.renewConsent(u.id, '2026-01-01');
     assert.equal((await s.call('POST', `/api/users/${u.id}/chat`, { message: '还能问吗' }, u.token)).status, 409);
     assert.equal((await s.call('GET', `/api/users/${u.id}/chat`, null, u.token)).status, 409);
     assert.equal((await s.call('DELETE', `/api/users/${u.id}/chat`, null, u.token)).status, 204);
-    assert.deepEqual(s.app.store.getChat(u.id), []);
+    assert.deepEqual(await s.app.store.getChat(u.id), []);
     assert.equal((await s.call('DELETE', `/api/users/${u.id}`, null, u.token)).status, 204);
-    assert.deepEqual(s.app.store.getChat(u.id), [], '删除账号时对话记录一并删掉');
+    assert.deepEqual(await s.app.store.getChat(u.id), [], '删除账号时对话记录一并删掉');
   } finally { s.stop(); }
 });
 
@@ -114,7 +114,7 @@ test('助手接口：同一个账号同一时间只答一条（历史存在服�
     assert.equal((await s.call('POST', `/api/users/${v.id}/chat`, { message: '别的账号' }, v.token)).status, 200, '别的账号不受影响');
     release(); assert.equal((await first).status, 200);
     assert.equal((await s.call('POST', `/api/users/${u.id}/chat`, { message: '第三条' }, u.token)).status, 200, '答完以后照常');
-    assert.deepEqual(s.app.store.getChat(u.id).filter((m) => typeof m.content === 'string').map((m) => m.content), ['第一条', '第三条']);
+    assert.deepEqual((await s.app.store.getChat(u.id)).filter((m) => typeof m.content === 'string').map((m) => m.content), ['第一条', '第三条']);
   } finally { s.stop(); }
 });
 
@@ -139,7 +139,7 @@ test('助手接口：连续聊很多轮，中间有工具调用，也一直能�
       const r = await s.call('POST', `/api/users/${u.id}/chat`, { message: turn === 1 || turn % 7 === 0 ? '看看我的路线' : '第' + turn + '个问题' }, u.token);
       assert.equal(r.status, 200, '第' + turn + '轮');
       // 存在服务器上的历史按整轮裁剪：条数、字节和 trimHistory 一样，开头总是用户的话
-      const history = s.app.store.getChat(u.id);
+      const history = await s.app.store.getChat(u.id);
       assert.ok(history.length <= 20 && Buffer.byteLength(JSON.stringify(history)) <= 40000); assert.equal(typeof history[0].content, 'string');
       assert.deepEqual(require('../src/assistant').trimHistory(history), history);
     }
@@ -215,12 +215,12 @@ test('助手接口：服务器上存的历史里，助手的话、工具参数�
       [{ role: 'user', content: '我的个人编号是123456789012' }, { role: 'assistant', content: '好的' }]
     ];
     for (const h of stored) {
-      s.app.store.saveChat(u.id, h);
+      await s.app.store.saveChat(u.id, h);
       assert.equal((await chat()).status, 200, JSON.stringify(h));
       assert.deepEqual(seen[seen.length - 1], [{ role: 'user', content: '你好' }], '有疑似敏感号码的历史不转给模型：' + JSON.stringify(h));
-      assert.ok(!/123456789012|E12345678/.test(JSON.stringify(s.app.store.getChat(u.id))), '也不再留在库里');
+      assert.ok(!/123456789012|E12345678/.test(JSON.stringify(await s.app.store.getChat(u.id))), '也不再留在库里');
     }
-    s.app.store.saveChat(u.id, tool({ ins: true }, '{"profile":"身份=留学；入境日=2026-11-18"}'));
+    await s.app.store.saveChat(u.id, tool({ ins: true }, '{"profile":"身份=留学；入境日=2026-11-18"}'));
     assert.equal((await chat()).status, 200);
     assert.equal(seen[seen.length - 1].length, 5, '正常的历史照常带上');
   } finally { s.stop(); }
@@ -233,9 +233,9 @@ test('助手接口：模型调用了不认识的工具，存下的历史下一�
     const u = await s.newUser();
     const r1 = await s.call('POST', `/api/users/${u.id}/chat`, { message: '你好' }, u.token);
     assert.equal(r1.status, 200);
-    const n1 = s.app.store.getChat(u.id).length;
+    const n1 = (await s.app.store.getChat(u.id)).length;
     const r2 = await s.call('POST', `/api/users/${u.id}/chat`, { message: '再问一句' }, u.token);
     assert.equal(r2.status, 200, JSON.stringify(r2.body));
-    assert.equal(s.app.store.getChat(u.id).length, n1 + 2, '上一轮的内容还在，没有被清掉');
+    assert.equal((await s.app.store.getChat(u.id)).length, n1 + 2, '上一轮的内容还在，没有被清掉');
   } finally { s.stop(); }
 });

@@ -22,17 +22,8 @@ function promptHash(now, forms) {
   return crypto.createHash('sha256').update(systemPrompt(eng, now, { forms: !!forms }) + JSON.stringify(toolDefsFor(!!forms))).digest('hex').slice(0, 16);
 }
 
-// 每百万 token 的价格（美元）。不在表里的模型不估算费用。缓存的价格只在请求用了提示缓存时才有用（现在没用）。
-const PRICES = {
-  'claude-sonnet-5-5': { input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.1 },
-  'claude-opus-5-5': { input: 4, output: 20, cacheWrite: 5, cacheRead: 0.2 }
-};
-function costOf(model, u) {
-  const p = PRICES[model];
-  if (!p || !u) return null;
-  const usd = ((u.input_tokens || 0) * p.input + (u.output_tokens || 0) * p.output + (u.cache_creation_input_tokens || 0) * p.cacheWrite + (u.cache_read_input_tokens || 0) * p.cacheRead) / 1e6;
-  return Math.round(usd * 1e6) / 1e6;
-}
+// 每百万 token 的价格（美元）和估算费用：和助手的花费控制用同一张价目表（src/aicost.js）。不在表里的模型不估算费用。
+const { PRICES, costOf } = require('../src/aicost');
 const ZERO = newUsage;
 const addTo = (s, u) => { for (const k of Object.keys(s)) s[k] += (u && u[k]) || 0; return s; };
 const sumUsage = (rows) => rows.reduce((s, r) => addTo(s, r.usage), ZERO());
@@ -99,7 +90,7 @@ async function runEval(opts) {
   const save = () => { if (outFile) writeJson(outFile, summarize(meta, rows.slice().sort((a, b) => order.get(a.id) - order.get(b.id)))); };
 
   async function one(q) {
-    const store = createStore(); const user = store.createUser();
+    const store = createStore(); const user = await store.createUser();
     // 人物旅程题（P1 至 P18）带 profile：合并进固定测试用户的概况（按 test/fixtures/personas.json 的人物）。promptHash 仍按固定测试用户算
     Object.assign(user.profile, TEST_PROFILE, q.profile && typeof q.profile === 'object' ? q.profile : {});
     const t0 = Date.now();
@@ -116,7 +107,7 @@ async function runEval(opts) {
       r = { text: '', category: null, toolCalls: [], stopReason: null, refusal: null, usage: usage.requests ? usage : null, error: why.slice(0, 300) };
     }
     clearTimeout(timer);
-    try { store.close(); } catch (e) { /* 已经关了 */ }
+    try { await store.close(); } catch (e) { /* 已经关了 */ }
     const classOk = !r.error && r.category === q.expect;
     const row = { id: q.id, question: q.question, expect: q.expect, got: r.category, classOk, mustPass: !!q.mustPass, criteria: q.criteria, criteriaOk: null,
       tools: r.toolCalls.map((t) => t.name + (t.ok ? '' : '(失败)')), answer: r.text, stopReason: r.stopReason || null, refusal: r.refusal || null,

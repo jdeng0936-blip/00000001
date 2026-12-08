@@ -13,7 +13,7 @@ async function start(opts) {
     return { status: r.status, body: text && /json/.test(r.headers.get('content-type') || '') ? JSON.parse(text) : text };
   };
   const newUser = async () => (await call('POST', '/api/users', { accept: V })).body;
-  return { app, call, newUser, stop: () => { app.server.close(); app.store.close(); } };
+  return { app, call, newUser, stop: async () => { app.server.close(); await app.store.close(); } };
 }
 
 test('概况的新字段：存得进、读得回；取值不对 422；积分条件只认积分规划的键，数字限范围，键排好序；填写日由服务器记', async () => {
@@ -28,7 +28,7 @@ test('概况的新字段：存得进、读得回；取值不对 422；积分条�
     assert.deepEqual(got.cond, { pAge: '33', pEdu: '20', pInc: '650' });
     assert.equal(got.condOn, '2026-11-28', '填写日由服务器记为今天（日本时间），客户端传的不用');
     // 条件没变：填写日不动
-    await s.app.store.tx(() => { const x = s.app.store.getUser(u.id); x.profile.condOn = '2026-01-01'; s.app.store.saveUser(x, 'test'); });
+    { const x = await s.app.store.getUser(u.id); x.profile.condOn = '2026-01-01'; await s.app.store.saveUser(x, 'test'); }
     await P({ cond: { pEdu: '20', pAge: '33', pInc: '650' } });
     assert.equal((await s.call('GET', `/api/users/${u.id}`, null, u.token)).body.profile.condOn, '2026-01-01');
     for (const bad of [{ lifeGoal: 'rich' }, { setup: 'yes' }, { spouseKind: 'cn' }, { kids: 2 }, { parents: true }, { job: 'boss' }, { goalYears: '10' },
@@ -93,25 +93,25 @@ test('任务标记完成的日期：标完成记下今天和当时的期限；�
     const ver = (await s.call('GET', `/api/users/${u.id}`, null, u.token)).body.version;
     // PUT /state：新标完成的 1-1 记下期限（定下住所后14天）
     await s.call('PUT', `/api/users/${u.id}/state`, { profile: {}, done: { '1-1': true }, version: ver }, u.token);
-    assert.deepEqual(Object.assign({}, st.getDoneLog(u.id, '1-1')), { nodeId: '1-1', doneOn: '2026-11-28', dueOn: '2026-12-04' });
+    assert.deepEqual(Object.assign({}, await st.getDoneLog(u.id, '1-1')), { nodeId: '1-1', doneOn: '2026-11-28', dueOn: '2026-12-04' });
     // 版本冲突（409）：不记
     const c = await s.call('PUT', `/api/users/${u.id}/state`, { profile: {}, done: { '1-1': true, '2-1': true }, version: ver }, u.token);
-    assert.equal(c.status, 409); assert.equal(st.getDoneLog(u.id, '2-1'), null);
+    assert.equal(c.status, 409); assert.equal(await st.getDoneLog(u.id, '2-1'), null);
     // 取消完成：删掉
     const v2 = (await s.call('GET', `/api/users/${u.id}`, null, u.token)).body.version;
     await s.call('PUT', `/api/users/${u.id}/state`, { profile: {}, done: {}, version: v2 }, u.token);
-    assert.equal(st.getDoneLog(u.id, '1-1'), null);
+    assert.equal(await st.getDoneLog(u.id, '1-1'), null);
     // PUT /tasks/:id/done 带 on
     assert.equal((await s.call('PUT', `/api/users/${u.id}/tasks/1-1/done`, { done: true }, u.token)).status, 200);
-    assert.equal(st.getDoneLog(u.id, '1-1').doneOn, '2026-11-28');
+    assert.equal((await st.getDoneLog(u.id, '1-1')).doneOn, '2026-11-28');
     for (const on of ['2026-11-29', '2020-01-01', '2026-02-30', 'x']) assert.equal((await s.call('PUT', `/api/users/${u.id}/tasks/1-1/done`, { done: true, on }, u.token)).status, 422, on);
     assert.equal((await s.call('PUT', `/api/users/${u.id}/tasks/1-1/done`, { done: true, on: '2026-11-28' }, u.token)).status, 200);
     const view = (await s.call('GET', `/api/users/${u.id}/plan`, null, u.token)).body.view;
     assert.equal(view.nodes.find((n) => n.id === '1-1').doneOn, '2026-11-28');
     await s.call('PUT', `/api/users/${u.id}/tasks/1-1/done`, { done: false }, u.token);
-    assert.equal(st.getDoneLog(u.id, '1-1'), null);
+    assert.equal(await st.getDoneLog(u.id, '1-1'), null);
     // 留痕不记日期
-    assert.ok(!st.auditRows().some((a) => /2026-11-28/.test(a.detail || '')));
+    assert.ok(!(await st.auditRows()).some((a) => /2026-11-28/.test(a.detail || '')));
   } finally { s.stop(); }
 });
 
@@ -135,8 +135,8 @@ test('事件“我已经办了”：默认今天；不早于事件那天、不�
   } finally { s.stop(); }
   const s2 = await start({ termsVersion: '2099-01-01' });
   try {
-    const st = s2.app.store, u = st.createUser('2000-01-01');
-    const id = st.addEvent(u.id, { type: 'move', date: '2026-11-01' });
+    const st = s2.app.store, u = await st.createUser('2000-01-01');
+    const id = await st.addEvent(u.id, { type: 'move', date: '2026-11-01' });
     assert.equal((await s2.call('PUT', `/api/users/${u.id}/events/${id}/done`, { done: true }, u.token)).status, 409, '没同意新条款时不能写');
   } finally { s2.stop(); }
 });

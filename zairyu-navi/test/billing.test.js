@@ -56,19 +56,19 @@ test('金额只按类别从价目表取：0 条咨询和 50 条咨询的账单�
   try {
     const a = await s.onboard('a@example.jp'), b = await s.onboard('b@example.jp'), m = await s.onboard('m@example.jp', MOBILE);
     const u = await s.newUser();
-    for (let i = 0; i < 50; i++) s.app.store.addInquiry(u.id, { providerId: a.providerId, category: 'gyosei', summary: '第' + i + '条咨询的内容。' });
+    for (let i = 0; i < 50; i++) await s.app.store.addInquiry(u.id, { providerId: a.providerId, category: 'gyosei', summary: '第' + i + '条咨询的内容。' });
     // 11 月 27 日批准：免费期到 12 月 27 日；12 月 18 日时 12 月（按天折算）和 1 月（整月）的账单都已开出
-    s.runAt('2026-12-18');
-    const inv = (pid, period) => s.app.store.invoiceFor(pid, period);
-    assert.ok(inv(a.providerId, '2027-01') && inv(b.providerId, '2027-01'), '下一期的账单已经开出（离 1 月 1 日不到 14 天）');
-    assert.equal(inv(a.providerId, '2027-01').amountYen, inv(b.providerId, '2027-01').amountYen, '咨询数不影响金额');
-    assert.equal(inv(a.providerId, '2026-12').amountYen, inv(b.providerId, '2026-12').amountYen, '按天折算的第一期也一样');
-    assert.equal(inv(a.providerId, '2027-01').amountYen, 11000); assert.equal(inv(m.providerId, '2027-01').amountYen, 5500, '非士业一档');
-    assert.equal(inv(a.providerId, '2027-01').taxYen, 1000); assert.equal(inv(a.providerId, '2027-01').plan, 'regulated');
-    const refs = s.app.store.listInvoices().map((i) => i.refCode);
+    await s.runAt('2026-12-18');
+    const inv = async (pid, period) => await s.app.store.invoiceFor(pid, period);
+    assert.ok(await inv(a.providerId, '2027-01') && await inv(b.providerId, '2027-01'), '下一期的账单已经开出（离 1 月 1 日不到 14 天）');
+    assert.equal((await inv(a.providerId, '2027-01')).amountYen, (await inv(b.providerId, '2027-01')).amountYen, '咨询数不影响金额');
+    assert.equal((await inv(a.providerId, '2026-12')).amountYen, (await inv(b.providerId, '2026-12')).amountYen, '按天折算的第一期也一样');
+    assert.equal((await inv(a.providerId, '2027-01')).amountYen, 11000); assert.equal((await inv(m.providerId, '2027-01')).amountYen, 5500, '非士业一档');
+    assert.equal((await inv(a.providerId, '2027-01')).taxYen, 1000); assert.equal((await inv(a.providerId, '2027-01')).plan, 'regulated');
+    const refs = (await s.app.store.listInvoices()).map((i) => i.refCode);
     for (const r of refs) assert.match(r, /^ZN(2611|2612|2701)-[2-9A-HJ-KMNP-Z]{6}$/);
     assert.equal(new Set(refs).size, refs.length, '参考编号不重复');
-    const I = '/api/admin/invoices/' + inv(a.providerId, '2027-01').id + '/paid';
+    const I = '/api/admin/invoices/' + (await inv(a.providerId, '2027-01')).id + '/paid';
     assert.equal((await s.adm('POST', I, { paidOn: '2026-12-18', amount: 1 })).status, 422);
     assert.equal((await s.adm('POST', I, { paidOn: '2026-12-19' })).status, 422, '入账日不能晚于今天');
     assert.equal((await s.adm('POST', I, { paidOn: '2026-12-18', note: '口座 1234567 入账' })).status, 422, '备注过敏感号码过滤');
@@ -83,15 +83,15 @@ test('30 天免费期：批准后领取令牌前不展示；领取后马上展�
     assert.equal(ap.status, 200); assert.deepEqual(ap.body, { providerId: ap.body.providerId, freeUntil: '2026-12-27' }, '返回里没有令牌，也没有账单；免费到批准日 + 30 天');
     const pid = ap.body.providerId;
     // 批准时：一条金额 0 的免费期记录（批准日到批准日 + 30 天），没有要付钱的账单，也没有账单邮件
-    const free = s.app.store.listInvoices({ providerId: pid });
+    const free = await s.app.store.listInvoices({ providerId: pid });
     assert.equal(free.length, 1);
     assert.deepEqual([free[0].period, free[0].periodStart, free[0].periodEnd, free[0].amountYen, free[0].method, free[0].status], ['2026-11', '2026-11-27', '2026-12-27', 0, 'first_month_free', 'paid']);
-    const okMail = s.lastMail('p@example.jp');
+    const okMail = await s.lastMail('p@example.jp');
     assert.match(okMail.subject, /已批准/); assert.match(okMail.body, /批准后 30 天免费/); assert.match(okMail.body, /到 2026年12月27日 为止不收展示费/);
     assert.match(okMail.body, /第一张账单是 2026年12月28日 至 2026年12月31日 的展示费，不是整月，按天折算/);
     assert.match(okMail.body, /按现在的价目表是 1,419 日元，月额 11,000 日元/); assert.match(okMail.body, /2026年12月14日 前后开出/); assert.match(okMail.body, /付款期限是 2026年12月27日（免费期的最后一天）/);
     assert.doesNotMatch(okMail.body, /参考编号|振込|梅田支店|批准当月/, '批准邮件里没有账单，也不再说批准当月免费');
-    assert.equal(s.mails('p@example.jp').filter((m) => m.kind === 'billing').length, 0);
+    assert.equal((await s.mails('p@example.jp')).filter((m) => m.kind === 'billing').length, 0);
     // 领取令牌之前看不到咨询：不展示、不能发咨询
     assert.ok(!(await s.listed()).some((x) => x.id === pid), '领取令牌之前不展示');
     const u = await s.newUser();
@@ -105,14 +105,14 @@ test('30 天免费期：批准后领取令牌前不展示；领取后马上展�
     assert.equal(me.listed, true); assert.equal(me.listedUntil, '2026-12-27'); assert.equal(me.freeUntil, '2026-12-27');
     assert.deepEqual((await s.call('GET', '/api/provider/invoices', null, token)).body, [], '免费期的记录不是账单，工作台不列出');
     // 免费期里不开账单：12 月这一期从 12 月 28 日起收费，12 月 14 日（提前 14 天）才开
-    s.app.billing.runOnce();
-    s.runAt('2026-12-13');
-    assert.equal(s.app.store.invoiceFor(pid, '2026-12'), null, '离开始收费还有 15 天，不开');
-    s.runAt('2026-12-14');
-    const dec = s.app.store.invoiceFor(pid, '2026-12');
+    await s.app.billing.runOnce();
+    await s.runAt('2026-12-13');
+    assert.equal(await s.app.store.invoiceFor(pid, '2026-12'), null, '离开始收费还有 15 天，不开');
+    await s.runAt('2026-12-14');
+    const dec = await s.app.store.invoiceFor(pid, '2026-12');
     assert.ok(dec); assert.deepEqual([dec.periodStart, dec.periodEnd, dec.amountYen, dec.taxYen, dec.dueDate, dec.status], ['2026-12-28', '2026-12-31', 1419, 129, '2026-12-27', 'issued'], '11000 × 4 ÷ 31 = 1419.35，舍去');
-    assert.equal(s.mails('p@example.jp').filter((m) => m.kind === 'billing').length, 1, '第一期的账单邮件');
-    assert.match(s.mails('p@example.jp').find((m) => m.kind === 'billing').body, /期间：2026年12月28日 至 2026年12月31日/);
+    assert.equal((await s.mails('p@example.jp')).filter((m) => m.kind === 'billing').length, 1, '第一期的账单邮件');
+    assert.match((await s.mails('p@example.jp')).find((m) => m.kind === 'billing').body, /期间：2026年12月28日 至 2026年12月31日/);
     const mine = (await s.call('GET', '/api/provider/invoices', null, token)).body;
     assert.equal(mine.length, 1); assert.equal(mine[0].period, '2026-12'); assert.equal(mine[0].prorated, true); assert.match(mine[0].payText, /梅田支店/); assert.match(mine[0].payText, new RegExp(mine[0].refCode));
     assert.ok(!('paidNote' in mine[0]) && !('paidBy' in mine[0]));
@@ -124,8 +124,8 @@ test('30 天免费期：批准后领取令牌前不展示；领取后马上展�
     me = (await s.call('GET', '/api/provider/me', null, token)).body;
     assert.equal(me.listedUntil, '2027-01-07', '付了第一期：12 月结束 + 宽限 7 天');
     // 之后按自然月的整月：1 月的账单 12 月 18 日开，期限 12 月 31 日
-    s.runAt('2026-12-18');
-    const jan = s.app.store.invoiceFor(pid, '2027-01');
+    await s.runAt('2026-12-18');
+    const jan = await s.app.store.invoiceFor(pid, '2027-01');
     assert.deepEqual([jan.periodStart, jan.periodEnd, jan.amountYen, jan.dueDate], ['2027-01-01', '2027-01-31', 11000, '2026-12-31']);
     assert.equal((await s.call('GET', '/api/provider/invoices', null, token)).body.find((i) => i.period === '2027-01').prorated, false);
     const q = await s.onboard('q@example.jp');
@@ -161,25 +161,25 @@ for (const [day, freeUntil, period, startDay, amount, issueOn, why] of FIRST) {
     try {
       const p = await s.onboard('f@example.jp');
       assert.equal(p.freeUntil, freeUntil);
-      const ok = s.mails('f@example.jp').find((m) => /已批准/.test(m.subject));
+      const ok = (await s.mails('f@example.jp')).find((m) => /已批准/.test(m.subject));
       const cn = (ymd) => +ymd.slice(0, 4) + '年' + (+ymd.slice(5, 7)) + '月' + (+ymd.slice(8, 10)) + '日';
       assert.ok(ok.body.includes('到 ' + cn(freeUntil) + ' 为止不收展示费'), ok.body);
       assert.ok(ok.body.includes('第一张账单是 ' + cn(startDay) + ' 至 '), '邮件里写第一期的期间');
       assert.ok(ok.body.includes(cn(issueOn) + ' 前后开出'));
       assert.ok(ok.body.includes(startDay.endsWith('-01') ? '的整月展示费' : '按天折算'));
       // 开出之前每一轮都不开要付钱的账单（包括整个在免费期里的月份）
-      s.runAt(addD(issueOn, -1));
-      assert.deepEqual(s.app.store.listInvoices({ providerId: p.providerId }).map((i) => i.method), ['first_month_free'], '开出之前没有要付钱的账单');
-      s.runAt(issueOn);
-      const inv = s.app.store.invoiceFor(p.providerId, period);
+      await s.runAt(addD(issueOn, -1));
+      assert.deepEqual((await s.app.store.listInvoices({ providerId: p.providerId })).map((i) => i.method), ['first_month_free'], '开出之前没有要付钱的账单');
+      await s.runAt(issueOn);
+      const inv = await s.app.store.invoiceFor(p.providerId, period);
       assert.ok(inv, '提前 14 天开出');
       assert.deepEqual([inv.periodStart, inv.amountYen, inv.taxYen, inv.dueDate], [startDay, amount, Math.floor(amount * 10 / 110), freeUntil], '从免费期结束的第二天起收费，期限是免费期最后一天');
       assert.equal(addD(freeUntil, 1), inv.periodStart, '收费和免费期不重叠、不留空');
       // 免费期整个盖住的月份不开账单
-      for (const i of s.app.store.listInvoices({ providerId: p.providerId })) if (i.method !== 'first_month_free') assert.ok(i.periodStart > freeUntil, '免费期里的日子不收费');
+      for (const i of await s.app.store.listInvoices({ providerId: p.providerId })) if (i.method !== 'first_month_free') assert.ok(i.periodStart > freeUntil, '免费期里的日子不收费');
       // 付了第一期：批准日到第一期结束，每一天都在名单上
       assert.equal((await s.pay(inv)).status, 200);
-      for (let d = day; d <= inv.periodEnd; d = addD(d, 1)) assert.equal(s.app.store.providerListing(p.providerId, d).listed, true, d + ' 应在名单上');
+      for (let d = day; d <= inv.periodEnd; d = addD(d, 1)) assert.equal((await s.app.store.providerListing(p.providerId, d)).listed, true, d + ' 应在名单上');
     } finally { await s.stop(); }
   });
 }
@@ -189,15 +189,15 @@ test('月末最后一天批准：免费期到下个月 30 日，第一期只收 
   try {
     const p = await s.onboard('e@example.jp', MOBILE);
     assert.equal(p.freeUntil, '2026-12-30');
-    s.runAt('2026-12-17');
-    const dec = s.app.store.invoiceFor(p.providerId, '2026-12');
+    await s.runAt('2026-12-17');
+    const dec = await s.app.store.invoiceFor(p.providerId, '2026-12');
     assert.deepEqual([dec.periodStart, dec.amountYen, dec.dueDate], ['2026-12-31', 177, '2026-12-30'], '5500 × 1 ÷ 31 = 177.4，舍去');
-    s.runAt('2026-12-18');
-    assert.equal(s.app.store.invoiceFor(p.providerId, '2027-01').dueDate, '2026-12-31', '1 月照常提前 14 天开');
+    await s.runAt('2026-12-18');
+    assert.equal((await s.app.store.invoiceFor(p.providerId, '2027-01')).dueDate, '2026-12-31', '1 月照常提前 14 天开');
     s.set(noon('2027-01-07')); assert.ok((await s.listed('mobile')).some((x) => x.id === p.providerId), '1 月的期限 12 月 31 日 + 7 天仍展示');
-    s.set(noon('2027-01-08')); s.app.billing.runOnce(); await s.app.deliver();
+    s.set(noon('2027-01-08')); await s.app.billing.runOnce(); await s.app.deliver();
     assert.ok(!(await s.listed('mobile')).some((x) => x.id === p.providerId), '过了宽限期不展示');
-    assert.equal(s.mails('e@example.jp').filter((m) => /暂时不在名单上展示/.test(m.subject)).length, 1, '展示过（免费期）的告知一次');
+    assert.equal((await s.mails('e@example.jp')).filter((m) => /暂时不在名单上展示/.test(m.subject)).length, 1, '展示过（免费期）的告知一次');
   } finally { await s.stop(); }
 });
 
@@ -206,24 +206,24 @@ test('没领取令牌的服务商不开账单、不发付款提醒、不发“�
   try {
     const a = await s.apply('nc@example.jp', MOBILE); assert.equal(a.status, 201);
     const ap = await s.approve(a.body.ref, null); assert.equal(ap.status, 200);
-    const pid = ap.body.providerId, billingMails = () => s.mails('nc@example.jp').filter((m) => m.kind === 'billing');
-    for (const ymd of ['2026-11-27', '2026-11-30', '2026-12-05', '2026-12-20', '2027-01-10']) { s.set(noon(ymd)); s.app.billing.runOnce(); await s.app.deliver(); }
-    assert.deepEqual(s.app.store.listInvoices({ providerId: pid }).map((i) => i.method), ['first_month_free'], '只有免费期的记录，没有要付钱的账单');
-    assert.equal(billingMails().length, 0, '没有账单、提醒，也没有“暂时不在名单上展示”（从来没展示过）');
+    const pid = ap.body.providerId, billingMails = async () => (await s.mails('nc@example.jp')).filter((m) => m.kind === 'billing');
+    for (const ymd of ['2026-11-27', '2026-11-30', '2026-12-05', '2026-12-20', '2027-01-10']) { s.set(noon(ymd)); await s.app.billing.runOnce(); await s.app.deliver(); }
+    assert.deepEqual((await s.app.store.listInvoices({ providerId: pid })).map((i) => i.method), ['first_month_free'], '只有免费期的记录，没有要付钱的账单');
+    assert.equal((await billingMails()).length, 0, '没有账单、提醒，也没有“暂时不在名单上展示”（从来没展示过）');
     // 1 月 10 日才领取：免费期（到 12 月 27 日）早已结束，1 月的账单从领取那天收到月底（5500 × 22 ÷ 31 = 3903），期限从开出起 14 天；12 月不补
     const c = await s.claim('nc@example.jp'); assert.equal(c.status, 200);
-    assert.equal(s.app.billing.claimDayOf(pid), '2027-01-10');
-    s.app.billing.runOnce();
-    const jan = s.app.store.invoiceFor(pid, '2027-01');
+    assert.equal(await s.app.billing.claimDayOf(pid), '2027-01-10');
+    await s.app.billing.runOnce();
+    const jan = await s.app.store.invoiceFor(pid, '2027-01');
     assert.deepEqual([jan.periodStart, jan.periodEnd, jan.amountYen, jan.dueDate], ['2027-01-10', '2027-01-31', 3903, '2027-01-24'], '领取之前的 1 月 1 日至 9 日不收');
-    assert.equal(s.app.store.invoiceFor(pid, '2026-12'), null, '没领取的月份不补开');
+    assert.equal(await s.app.store.invoiceFor(pid, '2026-12'), null, '没领取的月份不补开');
     assert.ok((await s.listed('mobile')).some((x) => x.id === pid), '收了费的每一天都在名单上：领取当天就展示，期限 + 宽限之前照常展示');
-    assert.equal(s.app.store.providerListing(pid, '2027-01-09').listed, false, '领取之前那天不展示');
+    assert.equal((await s.app.store.providerListing(pid, '2027-01-09')).listed, false, '领取之前那天不展示');
     // 再领取一次（换令牌）不改开始收费的那天
-    s.set(noon('2027-01-12')); assert.equal((await s.claim('nc@example.jp')).status, 200); assert.equal(s.app.billing.claimDayOf(pid), '2027-01-10');
+    s.set(noon('2027-01-12')); assert.equal((await s.claim('nc@example.jp')).status, 200); assert.equal(await s.app.billing.claimDayOf(pid), '2027-01-10');
     // 不付：照常有账单和提醒；2 月的账单（1 月 25 日开出，离 1 月 31 日不到 7 天，期限是开出后 14 天的 2 月 8 日）+ 宽限 7 天过了就下架，展示过所以告知一次
-    for (const ymd of ['2027-01-17', '2027-01-25', '2027-02-01', '2027-02-08', '2027-02-15', '2027-02-16']) { s.set(noon(ymd)); s.app.billing.runOnce(); await s.app.deliver(); }
-    const subj = billingMails().map((m) => m.subject);
+    for (const ymd of ['2027-01-17', '2027-01-25', '2027-02-01', '2027-02-08', '2027-02-15', '2027-02-16']) { s.set(noon(ymd)); await s.app.billing.runOnce(); await s.app.deliver(); }
+    const subj = (await billingMails()).map((m) => m.subject);
     assert.ok(subj.some((x) => /展示费账单/.test(x)) && subj.some((x) => /付款提醒/.test(x)));
     assert.ok(!(await s.listed('mobile')).some((x) => x.id === pid));
     assert.equal(subj.filter((x) => /暂时不在名单上展示/.test(x)).length, 1, '领取后展示过，下架时告知一次');
@@ -241,15 +241,15 @@ test('免费期过后才领取：领取在 D+31 的同一个月和下一个月�
     try {
       const a = await s.apply('lc@example.jp', MOBILE); const ap = await s.approve(a.body.ref, null); assert.equal(ap.status, 200);
       const pid = ap.body.providerId;
-      s.set(noon(claim)); s.app.billing.runOnce();
-      assert.equal(s.app.store.listInvoices({ providerId: pid }).filter((i) => i.method !== 'first_month_free').length, 0, '领取之前不开账单');
+      s.set(noon(claim)); await s.app.billing.runOnce();
+      assert.equal((await s.app.store.listInvoices({ providerId: pid })).filter((i) => i.method !== 'first_month_free').length, 0, '领取之前不开账单');
       assert.equal((await s.claim('lc@example.jp')).status, 200);
-      s.app.billing.runOnce();
-      const inv = s.app.store.invoiceFor(pid, period);
+      await s.app.billing.runOnce();
+      const inv = await s.app.store.invoiceFor(pid, period);
       assert.deepEqual([inv.periodStart, inv.amountYen, inv.dueDate], want, claim);
-      assert.equal(s.app.store.providerListing(pid, addDays(claim, -1)).listed, false, claim + ' 前一天不展示');
+      assert.equal((await s.app.store.providerListing(pid, addDays(claim, -1))).listed, false, claim + ' 前一天不展示');
       assert.ok((await s.listed('mobile')).some((x) => x.id === pid), claim + ' 领取当天展示');
-      assert.equal(s.app.store.providerListing(pid, addDays(want[2], 7)).listed, true, '期限 + 宽限的最后一天仍展示');
+      assert.equal((await s.app.store.providerListing(pid, addDays(want[2], 7))).listed, true, '期限 + 宽限的最后一天仍展示');
     } finally { await s.stop(); }
   }
 });
@@ -258,31 +258,31 @@ test('付款提醒、提前开下一期、过了宽限期自动不展示：前 7
   try {
     // 11 月 2 日批准：免费期到 12 月 2 日，第一期 12 月 3 日至 31 日（5500 × 29 ÷ 31 = 5145）
     const p = await s.onboard('r@example.jp', MOBILE);
-    const run = async (ymd) => { s.set(noon(ymd)); s.app.billing.runOnce(); s.app.billing.runOnce(); await s.app.deliver(); };
-    const kinds = () => s.mails('r@example.jp').filter((m) => m.kind === 'billing').map((m) => m.subject + '|' + m.status);
+    const run = async (ymd) => { s.set(noon(ymd)); await s.app.billing.runOnce(); await s.app.billing.runOnce(); await s.app.deliver(); };
+    const kinds = async () => (await s.mails('r@example.jp')).filter((m) => m.kind === 'billing').map((m) => m.subject + '|' + m.status);
     await run('2026-11-18');
-    assert.equal(s.app.store.invoiceFor(p.providerId, '2026-12'), null, '提前 15 天还不开');
+    assert.equal(await s.app.store.invoiceFor(p.providerId, '2026-12'), null, '提前 15 天还不开');
     await run('2026-11-19');
-    const dec = s.app.store.invoiceFor(p.providerId, '2026-12');
+    const dec = await s.app.store.invoiceFor(p.providerId, '2026-12');
     assert.ok(dec, '提前 14 天开第一期'); assert.equal(dec.dueDate, '2026-12-02', '期限是开始收费的前一天（免费期最后一天）'); assert.equal(dec.amountYen, 5145);
-    assert.match(s.lastMail('r@example.jp').body, /登记号：T1234567890123/); assert.match(s.lastMail('r@example.jp').body, /消费税（10%）：467 日元/);
-    await run('2026-11-24'); assert.equal(kinds().length, 1, '还剩 8 天不提醒');
-    await run('2026-11-25'); assert.equal(kinds().length, 2); assert.match(kinds()[1], /付款提醒/);
-    assert.match(s.lastMail('r@example.jp').body, /还有 7 天/);
-    await run('2026-11-30'); assert.equal(kinds().length, 2);
-    await run('2026-12-01'); assert.equal(kinds().length, 3); assert.match(s.lastMail('r@example.jp').body, /明天是付款期限/);
-    await run('2026-12-02'); assert.equal(kinds().length, 3, '当天不再发');
-    await run('2026-12-03'); assert.equal(kinds().length, 4); assert.match(s.lastMail('r@example.jp').body, /已经过了付款期限/);
+    assert.match((await s.lastMail('r@example.jp')).body, /登记号：T1234567890123/); assert.match((await s.lastMail('r@example.jp')).body, /消费税（10%）：467 日元/);
+    await run('2026-11-24'); assert.equal((await kinds()).length, 1, '还剩 8 天不提醒');
+    await run('2026-11-25'); assert.equal((await kinds()).length, 2); assert.match((await kinds())[1], /付款提醒/);
+    assert.match((await s.lastMail('r@example.jp')).body, /还有 7 天/);
+    await run('2026-11-30'); assert.equal((await kinds()).length, 2);
+    await run('2026-12-01'); assert.equal((await kinds()).length, 3); assert.match((await s.lastMail('r@example.jp')).body, /明天是付款期限/);
+    await run('2026-12-02'); assert.equal((await kinds()).length, 3, '当天不再发');
+    await run('2026-12-03'); assert.equal((await kinds()).length, 4); assert.match((await s.lastMail('r@example.jp')).body, /已经过了付款期限/);
     // 宽限期内仍然展示，过了就不展示，并告知一次
     await run('2026-12-09');
     assert.ok((await s.listed('mobile')).some((x) => x.id === p.providerId), '12 月 9 日（期限 + 7 天）仍展示');
     await run('2026-12-10');
     assert.ok(!(await s.listed('mobile')).some((x) => x.id === p.providerId), '过了宽限期自动不展示');
-    assert.match(s.lastMail('r@example.jp').subject, /暂时不在名单上展示/);
+    assert.match((await s.lastMail('r@example.jp')).subject, /暂时不在名单上展示/);
     await run('2026-12-11'); await run('2026-12-20');
-    assert.equal(s.mails('r@example.jp').filter((m) => /暂时不在名单上/.test(m.subject)).length, 1, '只告知一次');
-    assert.equal(s.app.store.invoiceFor(p.providerId, '2027-01'), null, '过了宽限期还没付的，先不开下一期');
-    assert.ok(s.app.store.auditRows().some((r) => r.action === 'provider.hidden'));
+    assert.equal((await s.mails('r@example.jp')).filter((m) => /暂时不在名单上/.test(m.subject)).length, 1, '只告知一次');
+    assert.equal(await s.app.store.invoiceFor(p.providerId, '2027-01'), null, '过了宽限期还没付的，先不开下一期');
+    assert.ok((await s.app.store.auditRows()).some((r) => r.action === 'provider.hidden'));
     // 工作台照常能用
     assert.equal((await s.call('GET', '/api/provider/inquiries', null, p.token)).status, 200);
     // 补付后重新展示（12 月这一期）
@@ -290,7 +290,7 @@ test('付款提醒、提前开下一期、过了宽限期自动不展示：前 7
     assert.ok((await s.listed('mobile')).some((x) => x.id === p.providerId));
     // 付了之后再跑：开下一期
     await run('2026-12-21');
-    assert.ok(s.app.store.invoiceFor(p.providerId, '2027-01'));
+    assert.ok(await s.app.store.invoiceFor(p.providerId, '2027-01'));
   } finally { await s.stop(); }
 });
 
@@ -298,16 +298,16 @@ test('已付款的账单不再提醒；提醒邮件在发出前账单付了就�
   const s = await start({}, noon('2026-11-02'));
   try {
     const p = await s.onboard('x@example.jp', MOBILE);
-    s.set(noon('2026-11-25')); s.app.billing.runOnce();
-    const dec = s.app.store.invoiceFor(p.providerId, '2026-12');
-    const q = s.mails('x@example.jp').filter((m) => m.kind === 'billing' && m.status === 'queued');
+    s.set(noon('2026-11-25')); await s.app.billing.runOnce();
+    const dec = await s.app.store.invoiceFor(p.providerId, '2026-12');
+    const q = (await s.mails('x@example.jp')).filter((m) => m.kind === 'billing' && m.status === 'queued');
     assert.equal(q.length, 2, '开票邮件和前 7 天的提醒');
     await s.adm('POST', '/api/admin/invoices/' + dec.id + '/paid', { paidOn: '2026-11-25' });
     await s.app.deliver();
     const ids = q.map((m) => m.id);
-    assert.deepEqual(s.app.store.listOutbox().filter((m) => ids.includes(m.id)).map((m) => m.status), ['dropped', 'dropped'], '付了之后排队中的账单邮件不发');
-    s.set(noon('2026-12-01')); s.app.billing.runOnce();
-    assert.equal(s.mails('x@example.jp').filter((m) => m.kind === 'billing' && m.status === 'queued').length, 0);
+    assert.deepEqual((await s.app.store.listOutbox()).filter((m) => ids.includes(m.id)).map((m) => m.status), ['dropped', 'dropped'], '付了之后排队中的账单邮件不发');
+    s.set(noon('2026-12-01')); await s.app.billing.runOnce();
+    assert.equal((await s.mails('x@example.jp')).filter((m) => m.kind === 'billing' && m.status === 'queued').length, 0);
   } finally { await s.stop(); }
 });
 
@@ -315,19 +315,19 @@ test('日本时间的日界：UTC 15:00 前后批准的批准日不同（免费�
   const s = await start({}, '2026-11-30T14:59:00Z');
   try {
     const a = await s.onboard('a@example.jp', MOBILE);
-    assert.equal(s.app.store.getInvoice(a.freeId).periodStart, '2026-11-30', '日本时间 11 月 30 日 23:59'); assert.equal(a.freeUntil, '2026-12-30');
+    assert.equal((await s.app.store.getInvoice(a.freeId)).periodStart, '2026-11-30', '日本时间 11 月 30 日 23:59'); assert.equal(a.freeUntil, '2026-12-30');
     s.set('2026-11-30T15:00:00Z');
     const b = await s.onboard('b@example.jp', MOBILE);
-    assert.equal(s.app.store.getInvoice(b.freeId).period, '2026-12'); assert.equal(s.app.store.getInvoice(b.freeId).periodStart, '2026-12-01', '日本时间 12 月 1 日 0:00');
+    assert.equal((await s.app.store.getInvoice(b.freeId)).period, '2026-12'); assert.equal((await s.app.store.getInvoice(b.freeId)).periodStart, '2026-12-01', '日本时间 12 月 1 日 0:00');
     assert.equal(b.freeUntil, '2026-12-31', '12 月 1 日批准：免费期正好到 12 月 31 日');
     // a 的第一期（12 月 31 日一天）日本时间 12 月 17 日开；b 的第一期是 1 月整月，日本时间 12 月 18 日开
-    s.set('2026-12-17T14:59:00Z'); s.app.billing.runOnce();
-    assert.equal(s.app.store.invoiceFor(a.providerId, '2026-12').periodStart, '2026-12-31');
-    assert.equal(s.app.store.invoiceFor(b.providerId, '2027-01'), null, '日本时间还是 12 月 17 日');
-    s.set('2026-12-17T15:00:00Z'); s.app.billing.runOnce();
-    const bj = s.app.store.invoiceFor(b.providerId, '2027-01');
+    s.set('2026-12-17T14:59:00Z'); await s.app.billing.runOnce();
+    assert.equal((await s.app.store.invoiceFor(a.providerId, '2026-12')).periodStart, '2026-12-31');
+    assert.equal(await s.app.store.invoiceFor(b.providerId, '2027-01'), null, '日本时间还是 12 月 17 日');
+    s.set('2026-12-17T15:00:00Z'); await s.app.billing.runOnce();
+    const bj = await s.app.store.invoiceFor(b.providerId, '2027-01');
     assert.deepEqual([bj.periodStart, bj.amountYen, bj.dueDate], ['2027-01-01', 5500, '2026-12-31'], '日本时间 12 月 18 日 0:00 开出，整月');
-    assert.deepEqual(s.app.store.listInvoices({ providerId: b.providerId }).map((i) => i.method).sort(), ['first_month_free', 'manual_bank'], 'b 的 12 月整个在免费期里，只有免费期的记录和 1 月的账单');
+    assert.deepEqual((await s.app.store.listInvoices({ providerId: b.providerId })).map((i) => i.method).sort(), ['first_month_free', 'manual_bank'], 'b 的 12 月整个在免费期里，只有免费期的记录和 1 月的账单');
     // 都不付：a 展示到 1 月 7 日（1 月账单的期限 12 月 31 日 + 7 天）的最后一刻
     s.set('2027-01-07T14:59:00Z'); assert.ok((await s.listed('mobile')).some((x) => x.id === a.providerId));
     s.set('2027-01-07T15:00:00Z'); assert.ok(!(await s.listed('mobile')).some((x) => x.id === a.providerId));
@@ -338,20 +338,20 @@ test('作废：作废的账单不能再标记已付款；作废后重新开这�
   const s = await start();
   try {
     const p = await s.onboard('v@example.jp', MOBILE);
-    s.runAt('2026-12-14');
-    const first = s.app.store.invoiceFor(p.providerId, '2026-12');
+    await s.runAt('2026-12-14');
+    const first = await s.app.store.invoiceFor(p.providerId, '2026-12');
     const I = '/api/admin/invoices/' + first.id;
     assert.equal((await s.adm('POST', I + '/void', { reason: 'x' })).status, 422);
     const v = await s.adm('POST', I + '/void', { reason: '服务商要求撤回' });
     assert.equal(v.status, 200); assert.equal(v.body.status, 'void');
     assert.equal((await s.adm('POST', I + '/paid', { paidOn: '2026-11-27' })).status, 409);
     assert.equal((await s.adm('POST', I + '/void', { reason: '再作废一次' })).status, 409);
-    s.runAt('2026-12-14');
-    const again = s.app.store.invoiceFor(p.providerId, '2026-12');
+    await s.runAt('2026-12-14');
+    const again = await s.app.store.invoiceFor(p.providerId, '2026-12');
     assert.ok(again && again.id !== first.id && again.status === 'issued', '作废后重新开这一期');
     assert.deepEqual((await s.adm('GET', '/api/admin/invoices?status=void')).body.map((i) => i.id), [first.id]);
-    assert.ok(JSON.parse(s.app.store.auditRows().find((r) => r.action === 'invoice.void').detail).by === 'alice');
-    assert.ok(!JSON.stringify(s.app.store.auditRows()).includes('服务商要求撤回'), '理由不进留痕');
+    assert.ok(JSON.parse((await s.app.store.auditRows()).find((r) => r.action === 'invoice.void').detail).by === 'alice');
+    assert.ok(!JSON.stringify(await s.app.store.auditRows()).includes('服务商要求撤回'), '理由不进留痕');
   } finally { await s.stop(); }
 });
 
@@ -360,14 +360,14 @@ test('收款方式可以替换：假的在线支付方式给付款链接；回�
   const s = await start({ billingMethods: { fake }, billingMethod: 'fake' });
   try {
     const p = await s.onboard('f@example.jp', MOBILE);
-    assert.doesNotMatch(s.mails('f@example.jp').find((m) => /已批准/.test(m.subject)).body, /付款方式/, '免费期里没有账单，批准邮件里没有付款方式');
-    s.runAt('2026-12-14'); await s.app.deliver();
-    const inv = s.app.store.invoiceFor(p.providerId, '2026-12');
+    assert.doesNotMatch((await s.mails('f@example.jp')).find((m) => /已批准/.test(m.subject)).body, /付款方式/, '免费期里没有账单，批准邮件里没有付款方式');
+    await s.runAt('2026-12-14'); await s.app.deliver();
+    const inv = await s.app.store.invoiceFor(p.providerId, '2026-12');
     assert.equal(inv.method, 'fake');
     assert.match(s.app.billing.payText(inv), /https:\/\/pay\.example\.test\/c\/ZN/);
-    assert.match(s.mails('f@example.jp').find((m) => m.kind === 'billing').body, /付款方式：测试支付/);
+    assert.match((await s.mails('f@example.jp')).find((m) => m.kind === 'billing').body, /付款方式：测试支付/);
     assert.equal((await s.call('POST', '/api/billing/webhook/fake', { invoiceId: inv.id, paid: true })).status, 404);
-    assert.equal(s.app.store.getInvoice(inv.id).status, 'issued');
+    assert.equal((await s.app.store.getInvoice(inv.id)).status, 'issued');
   } finally { await s.stop(); }
   assert.throws(() => createBilling({ store: createStore(), method: 'nope' }), /没有这种收款方式/);
 });
@@ -386,28 +386,28 @@ test('老服务商（这套机制之前就有的）：资料过了检查的补�
     old.close();
     let t = Date.parse(noon('2026-11-27'));
     const store = createStore(f, { clock: () => t });
-    assert.equal(store.providerListing('legacy-ok').listed, false, '迁移之前');
+    assert.equal((await store.providerListing('legacy-ok')).listed, false, '迁移之前');
     const b = createBilling({ store, clock: () => t, config: billingConfig({}) });
-    const r = b.runOnce();
+    const r = await b.runOnce();
     assert.equal(r.migrated, 3);
-    const inv = store.invoiceFor('legacy-ok', '2026-11');
+    const inv = await store.invoiceFor('legacy-ok', '2026-11');
     assert.equal(inv.method, 'migration'); assert.equal(inv.amountYen, 0); assert.equal(inv.status, 'paid');
-    assert.equal(store.providerListing('legacy-ok').listed, true);
-    assert.equal(store.getProvider('legacy-ok').feeModel, 'affiliate_disclosed', '非士业的收费方式按类别改正（名单上标含推广）');
-    assert.equal(store.invoiceFor('legacy-ok', '2026-12').amountYen, 5500, '下一期照常收费');
+    assert.equal((await store.providerListing('legacy-ok')).listed, true);
+    assert.equal((await store.getProvider('legacy-ok')).feeModel, 'affiliate_disclosed', '非士业的收费方式按类别改正（名单上标含推广）');
+    assert.equal((await store.invoiceFor('legacy-ok', '2026-12')).amountYen, 5500, '下一期照常收费');
     for (const id of ['legacy-g', 'legacy-c']) {
-      assert.equal(store.providerMeta(id).source, 'legacy-hold', id);
-      assert.equal(store.providerListing(id).listed, false, id + ' 不展示');
-      assert.equal(store.listInvoices({ providerId: id }).length, 0, id + ' 不开账单');
+      assert.equal((await store.providerMeta(id)).source, 'legacy-hold', id);
+      assert.equal((await store.providerListing(id)).listed, false, id + ' 不展示');
+      assert.equal((await store.listInvoices({ providerId: id })).length, 0, id + ' 不开账单');
     }
-    assert.deepEqual(store.listProviders().map((p) => p.id), ['legacy-ok']);
-    const rows = store.auditRows().filter((x) => x.action === 'provider.migrate').map((x) => JSON.parse(x.detail));
+    assert.deepEqual((await store.listProviders()).map((p) => p.id), ['legacy-ok']);
+    const rows = (await store.auditRows()).filter((x) => x.action === 'provider.migrate').map((x) => JSON.parse(x.detail));
     assert.deepEqual(rows.find((x) => x.id === 'legacy-g').held, ['license']);
     assert.deepEqual(rows.find((x) => x.id === 'legacy-c').held, ['claims']);
     assert.ok(!JSON.stringify(rows).includes('合格保证'), '留痕里只有问题的代号');
-    assert.equal(b.runOnce().migrated, 0, '只迁移一次');
-    assert.equal(store.listInvoices({ providerId: 'legacy-g' }).length, 0, '下一轮也不给没过检查的开账单');
-    store.close();
+    assert.equal((await b.runOnce()).migrated, 0, '只迁移一次');
+    assert.equal((await store.listInvoices({ providerId: 'legacy-g' })).length, 0, '下一轮也不给没过检查的开账单');
+    await store.close();
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -433,10 +433,10 @@ test('BILLING_ISSUE_DAYS 不超过 7 天时，批准邮件和 firstPaid 写的�
       const p = await s.onboard('d' + days + '@example.jp', MOBILE);
       const f = s.app.billing.firstPaid('mobile', p.freeUntil);
       assert.equal(f.dueDate, due, 'BILLING_ISSUE_DAYS=' + days);
-      const approved = s.mails('d' + days + '@example.jp').find((m) => /入驻申请已批准/.test(m.subject));
+      const approved = (await s.mails('d' + days + '@example.jp')).find((m) => /入驻申请已批准/.test(m.subject));
       assert.ok(approved.body.includes('付款期限是 ' + cn(due) + (due === p.freeUntil ? '（免费期的最后一天）' : '，')), approved.body);
-      s.runAt(f.issueOn);
-      const inv = s.app.store.invoiceFor(p.providerId, '2026-12');
+      await s.runAt(f.issueOn);
+      const inv = await s.app.store.invoiceFor(p.providerId, '2026-12');
       assert.ok(inv, '在 issueOn 开出'); assert.equal(inv.dueDate, due, '账单上的期限和邮件一致');
     } finally { await s.stop(); }
   }
@@ -446,14 +446,14 @@ test('工作台的免费期说明：第一期从 1 日起时写整月，否则�
   // 用假的 store 只测 freeInfo 的判断
   const fake = (free, meta) => ({ configureListing() {}, listInvoices: () => (free ? [Object.assign({ method: 'first_month_free', status: 'paid' }, free)] : []), providerMeta: () => meta || null });
   const info = (free, meta) => createBilling({ store: fake(free, meta) }).freeInfo('p');
-  assert.deepEqual(info({ periodStart: '2026-11-27', periodEnd: '2026-12-27' }), { from: '2026-11-27', until: '2026-12-27', days30: true, firstBillStart: '2026-12-28', firstProrated: true });
-  assert.deepEqual(info({ periodStart: '2026-12-01', periodEnd: '2026-12-31' }), { from: '2026-12-01', until: '2026-12-31', days30: true, firstBillStart: '2027-01-01', firstProrated: false }, '12 月 1 日批准：第一期是 1 月整月');
-  assert.equal(info({ periodStart: '2027-03-31', periodEnd: '2027-04-30' }).firstProrated, false, '3 月 31 日批准：5 月整月');
-  assert.equal(info({ periodStart: '2027-01-29', periodEnd: '2027-02-28' }).firstBillStart, '2027-03-01');
-  const old = info({ periodStart: '2026-11-15', periodEnd: '2026-11-30' });
+  assert.deepEqual(await info({ periodStart: '2026-11-27', periodEnd: '2026-12-27' }), { from: '2026-11-27', until: '2026-12-27', days30: true, firstBillStart: '2026-12-28', firstProrated: true });
+  assert.deepEqual(await info({ periodStart: '2026-12-01', periodEnd: '2026-12-31' }), { from: '2026-12-01', until: '2026-12-31', days30: true, firstBillStart: '2027-01-01', firstProrated: false }, '12 月 1 日批准：第一期是 1 月整月');
+  assert.equal((await info({ periodStart: '2027-03-31', periodEnd: '2027-04-30' })).firstProrated, false, '3 月 31 日批准：5 月整月');
+  assert.equal((await info({ periodStart: '2027-01-29', periodEnd: '2027-02-28' })).firstBillStart, '2027-03-01');
+  const old = await info({ periodStart: '2026-11-15', periodEnd: '2026-11-30' });
   assert.deepEqual([old.days30, old.firstBillStart, old.firstProrated], [false, '2026-12-01', false], '旧数据：免费到批准当月月底');
-  assert.deepEqual(info({ periodStart: '2026-11-27', periodEnd: '2026-12-27' }, { source: 'apply', claimedAt: '2027-01-10T03:00:00Z' }).firstBillStart, '2027-01-10', '免费期过后才领取：从领取那天起');
-  assert.equal(info(null), null, '老服务商没有免费期');
+  assert.deepEqual((await info({ periodStart: '2026-11-27', periodEnd: '2026-12-27' }, { source: 'apply', claimedAt: '2027-01-10T03:00:00Z' })).firstBillStart, '2027-01-10', '免费期过后才领取：从领取那天起');
+  assert.equal(await info(null), null, '老服务商没有免费期');
   // 接口带上 free 和 issueDays；页面不写死 14 天，也不写死“按天折算”
   const s = await start({ billing: billingConfig({ BILLING_ISSUE_DAYS: '10' }) }, noon('2026-12-01'));
   try {
@@ -478,7 +478,7 @@ test('登记适格请求书之前不收费：真实发信又没有登记号时�
     assert.equal(a.status, 201);
     const r = await s.approve(a.body.ref, null);
     assert.equal(r.status, 409); assert.match(r.body.error, /BILLING_INVOICE_REG_NO/);
-    assert.equal(s.appByRef(a.body.ref).status, 'pending', '被拦下的申请还在审核中，登记后可以再批准');
+    assert.equal((await s.appByRef(a.body.ref)).status, 'pending', '被拦下的申请还在审核中，登记后可以再批准');
   } finally { await s.stop(); }
   // 已经在名单上的服务商（例如登记号被误删后重启）：不开新的账单
   const s2 = await start({}, noon('2026-11-02'));
@@ -486,7 +486,7 @@ test('登记适格请求书之前不收费：真实发信又没有登记号时�
     const p = await s2.onboard('listed@example.jp', MOBILE);
     let t = Date.parse(noon('2026-11-25'));
     const b = createBilling({ store: s2.app.store, clock: () => t, config: billingConfig(base, real) });
-    assert.equal(b.runOnce().issued, 0);
-    assert.equal(s2.app.store.invoiceFor(p.providerId, '2026-12'), null);
+    assert.equal((await b.runOnce()).issued, 0);
+    assert.equal(await s2.app.store.invoiceFor(p.providerId, '2026-12'), null);
   } finally { await s2.stop(); }
 });

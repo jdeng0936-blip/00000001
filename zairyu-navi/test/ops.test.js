@@ -20,7 +20,7 @@ async function start(opts) {
   const app = createApp(Object.assign({ now: '2026-11-28T03:00:00Z' }, opts));
   await new Promise((ok) => app.server.listen(0, '127.0.0.1', ok));
   const base = 'http://127.0.0.1:' + app.server.address().port;
-  return { app, base, port: app.server.address().port, stop: () => { app.server.close(); app.server.closeAllConnections(); try { app.store.close(); } catch (e) { /* 已经关了 */ } } };
+  return { app, base, port: app.server.address().port, stop: async () => { app.server.close(); app.server.closeAllConnections(); try { await app.store.close(); } catch (e) { /* 已经关了 */ } } };
 }
 // 原始的 TCP 连接：可以只发一半的请求
 const connect = (port) => new Promise((ok, fail) => { const s = net.connect(port, '127.0.0.1', () => ok(s)); s.on('error', fail); });
@@ -178,7 +178,7 @@ test('存活检查和就绪检查分开：/api/health 不碰数据库；/api/rea
   try {
     let r = await fetch(s.base + '/api/ready');
     assert.equal(r.status, 200); assert.deepEqual(await r.json(), { ok: true, failed: [] });
-    assert.equal(store.auditCount(), 0, '就绪检查什么都不留下');
+    assert.equal(await store.auditCount(), 0, '就绪检查什么都不留下');
     // 另一个连接一直占着写锁：库写不进去 → 503 writable；存活检查照样 200
     const other = new DatabaseSync(file);
     other.exec('BEGIN EXCLUSIVE');
@@ -192,22 +192,22 @@ test('存活检查和就绪检查分开：/api/health 不碰数据库；/api/rea
     r = await fetch(s.base + '/api/ready');
     assert.equal(r.status, 503); assert.deepEqual((await r.json()).failed, ['migrations']);
     // 重新打开（createStore 会补上）后又就绪
-    const again = createStore(file); assert.deepEqual(again.readiness(), { ok: true, failed: [] }); again.close();
+    const again = createStore(file); assert.deepEqual(await again.readiness(), { ok: true, failed: [] }); await again.close();
   } finally { s.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('就绪检查：没有 users.version 列（旧库没补列）算没迁移完', () => {
+test('就绪检查：没有 users.version 列（旧库没补列）算没迁移完', async () => {
   const st = createStore(':memory:');
-  assert.deepEqual(st.readiness(), { ok: true, failed: [] });
+  assert.deepEqual(await st.readiness(), { ok: true, failed: [] });
   assert.ok(st.schemaNames().includes('users') && st.schemaNames().includes('invoice_period'));
-  st.close();
+  await st.close();
   const dir = tmp(), file = path.join(dir, 'old.db');
   try {
     createStore(file).close();
     const raw = new DatabaseSync(file); raw.exec('ALTER TABLE users DROP COLUMN version'); raw.close();
     // 直接用只读连接看：没有 version 列
     const ro = new DatabaseSync(file, { readOnly: true }); assert.ok(!ro.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'version')); ro.close();
-    const st2 = createStore(file); assert.deepEqual(st2.readiness().failed, [], '打开时补上了列'); st2.close();
+    const st2 = createStore(file); assert.deepEqual((await st2.readiness()).failed, [], '打开时补上了列'); await st2.close();
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -235,7 +235,7 @@ test('停机收尾：不再接新连接，就绪检查变 503；手上的请求�
     assert.match(rb, /^HTTP\/1\.1 503/); assert.match(rb, /shutting-down/);
     const r = await done;
     assert.equal(r.forced, 0, '没有被强制断开的请求');
-    assert.throws(() => s.app.store.getUser('x'), '库已经关了');
+    await assert.rejects(async () => await s.app.store.getUser('x'), '库已经关了');
     assert.equal(s.app.shutdown(), done, '再调一次返回同一个 Promise');
   } finally { s.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
@@ -391,15 +391,15 @@ test('备份：在线备份成带时间的文件（600 权限），核对通过�
     assert.deepEqual(r3.removed, ['zairyu-20261128-030000Z.db']);
     assert.ok(!fs.readdirSync(bdir).some((f) => f.endsWith('.partial')), '不留临时文件');
     // 核对和恢复演练
-    const v = verify(cfg);
+    const v = await verify(cfg);
     assert.equal(v.ok, true, v.problems.join()); assert.equal(v.restore, true); assert.equal(path.basename(v.file), 'zairyu-20261129-030000Z.db');
     assert.deepEqual(fs.readdirSync(bdir).length, 2, '恢复演练的副本不留在备份目录');
     // 坏掉的备份核对不过
     const bad = path.join(bdir, 'zairyu-20261130-030000Z.db');
     const buf = fs.readFileSync(r3.file); buf.fill(0x41, 4096, 8192); fs.writeFileSync(bad, buf);
-    const vb = verify(cfg); assert.equal(vb.ok, false); assert.ok(vb.problems.length);
+    const vb = await verify(cfg); assert.equal(vb.ok, false); assert.ok(vb.problems.length);
     // 恢复出来的库能被现在的代码打开、数据还在
-    const restored = createStore(r3.file); assert.ok(restored.getUser(keep.id)); assert.ok(!restored.getUser(gone.id)); restored.close();
+    const restored = createStore(r3.file); assert.ok(await restored.getUser(keep.id)); assert.ok(!await restored.getUser(gone.id)); await restored.close();
     s.stop();
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
@@ -407,7 +407,8 @@ test('备份：在线备份成带时间的文件（600 权限），核对通过�
 test('备份的设置：BACKUP_KEEP 有范围；备份目录不能就是库所在的目录；库不存在时报错', () => {
   assert.equal(backupConfig({ DB_FILE: '/x/y/z.db' }).dir, path.resolve('/x/y/backups'));
   assert.equal(backupConfig({ DB_FILE: '/x/y/z.db' }).keep, 7);
-  for (const v of ['0', '366', 'a']) assert.throws(() => backupConfig({ DB_FILE: '/x/z.db', BACKUP_KEEP: v }), /BACKUP_KEEP/);
+  for (const v of ['0', '15', '366', 'a']) assert.throws(() => backupConfig({ DB_FILE: '/x/z.db', BACKUP_KEEP: v }), /BACKUP_KEEP/);
+  assert.equal(backupConfig({ DB_FILE: '/x/z.db', BACKUP_KEEP: '14' }).keep, 14, '最多 14 份（每天一份时 14 天）');
   assert.throws(() => backupConfig({ DB_FILE: '/x/z.db', BACKUP_DIR: '/x' }), /BACKUP_DIR/);
   assert.throws(() => backup(backupConfig({ DB_FILE: '/nonexistent-dir-zz/z.db', BACKUP_DIR: '/tmp/zz-none' })), /不存在/);
 });

@@ -528,16 +528,16 @@ test('引擎只在一处按账号建（src/state.js 的 engineState）：src/ �
   assert.match(fs.readFileSync(path.join(__dirname, '..', 'eval', 'sub.js'), 'utf8'), /engineFor\(store, user, NOW\)/);
 });
 
-test('engineState：带上事件、标记完成的日期（done_log）和以后的缴费记录', () => {
+test('engineState：带上事件、标记完成的日期（done_log）和以后的缴费记录', async () => {
   const { createStore } = require('../src/store');
   const { engineState } = require('../src/state');
-  const st = createStore(), u = st.createUser('t');
-  st.addEvent(u.id, { type: 'move', date: '2026-11-01' }); st.logDone(u.id, '1-1', '2026-12-04', '2026-11-25');
-  const s = engineState(st, st.getUser(u.id), '2026-11-27');
+  const st = createStore(), u = await st.createUser('t');
+  await st.addEvent(u.id, { type: 'move', date: '2026-11-01' }); await st.logDone(u.id, '1-1', '2026-12-04', '2026-11-25');
+  const s = await engineState(st, await st.getUser(u.id), '2026-11-27');
   assert.equal(s.events.length, 1); assert.equal(s.events[0].doneOn, null);
   assert.deepEqual(s.doneLog.map((x) => Object.assign({}, x)), [{ nodeId: '1-1', doneOn: '2026-11-25', dueOn: '2026-12-04' }]);
   assert.deepEqual(s.ledger, []); assert.equal(s.now, '2026-11-27');
-  st.close();
+  await st.close();
 });
 
 // ---------- PART 3：新节点（5-4、5-5、第 6 关“生活事件”）的状态规则和数据 ----------

@@ -27,25 +27,25 @@ async function start(opts, at) {
     return { status: r.status, body: b, headers: r.headers };
   };
   const adm = (method, path, body, who) => call(method, path, body, who || ALICE);
-  const mails = (to) => app.store.listOutbox({ to });
-  const lastMail = (to) => mails(to).pop();
+  const mails = async (to) => await app.store.listOutbox({ to });
+  const lastMail = async (to) => (await mails(to)).pop();
   const codeIn = (mail) => (/验证码：(\d{6})/.exec(mail.body) || [])[1];
   // 收验证码（申请用）
   const applyCode = async (email) => {
     const r = await call('POST', '/api/provider-apply/code', { email });
     assert.equal(r.status, 202, JSON.stringify(r.body));
-    return { challengeId: r.body.challengeId, code: codeIn(lastMail(email)) };
+    return { challengeId: r.body.challengeId, code: codeIn(await lastMail(email)) };
   };
   const apply = async (email, over) => call('POST', '/api/provider-apply', Object.assign(await applyCode(email), gyosei(over)));
-  const appByRef = (ref) => app.store.applicationByRef(ref);
+  const appByRef = async (ref) => await app.store.applicationByRef(ref);
   // 核对日期默认用“今天”（日本时间）
   // 管理员看到的版本（批准、拒绝、要求修改都要带上）
-  const rk = (id) => app.store.getApplication(id).reviewKey;
-  const approve = async (ref, check) => adm('POST', '/api/admin/applications/' + appByRef(ref).id + '/approve', { licenseCheck: check === undefined || check === CHECK ? Object.assign({}, CHECK, { checkedOn: jstToday(t) }) : check, reviewKey: appByRef(ref).reviewKey });
+  const rk = async (id) => (await app.store.getApplication(id)).reviewKey;
+  const approve = async (ref, check) => adm('POST', '/api/admin/applications/' + (await appByRef(ref)).id + '/approve', { licenseCheck: check === undefined || check === CHECK ? Object.assign({}, CHECK, { checkedOn: jstToday(t) }) : check, reviewKey: (await appByRef(ref)).reviewKey });
   const claim = async (email) => {
     const r = await call('POST', '/api/provider-claim/code', { email });
     assert.equal(r.status, 202);
-    const m = lastMail(email);
+    const m = await lastMail(email);
     return call('POST', '/api/provider-claim', { challengeId: r.body.challengeId, code: m && m.kind === 'code' ? codeIn(m) : '000000' });
   };
   // 申请、批准、领取令牌（批准当月免费，领取后就上名单）。返回 { ref, providerId, freeId（首月免费记录的 id）, freeUntil, token }
@@ -54,11 +54,11 @@ async function start(opts, at) {
     const ap = await approve(a.body.ref, (over && over.category && !['gyosei', 'zeirishi', 'sharoshi', 'shiho', 'estate'].includes(over.category)) ? null : CHECK);
     assert.equal(ap.status, 200, JSON.stringify(ap.body));
     const c = await claim(email); assert.equal(c.status, 200, JSON.stringify(c.body));
-    const free = app.store.invoiceFor(ap.body.providerId, jstToday(t).slice(0, 7));
+    const free = await app.store.invoiceFor(ap.body.providerId, jstToday(t).slice(0, 7));
     return { ref: a.body.ref, providerId: ap.body.providerId, freeId: free && free.id, freeUntil: ap.body.freeUntil, token: c.body.token };
   };
   // 把时间拨到 ymd（日本时间中午）跑一轮展示费，返回这家某一期的账单（默认下个月）
-  const runAt = (ymd) => { t = Date.parse(ymd + 'T03:00:00Z'); return app.billing.runOnce(); };
+  const runAt = async (ymd) => { t = Date.parse(ymd + 'T03:00:00Z'); return await app.billing.runOnce(); };
   const pay = async (inv, ymd) => adm('POST', '/api/admin/invoices/' + inv.id + '/paid', { paidOn: ymd || jstToday(t) });
   const newUser = async () => (await call('POST', '/api/users', { accept: app.termsVersion })).body;
   // 不给摘要时每次的摘要都不一样（同样的内容发给同一家会被拒，见 server.js 的咨询限流）
@@ -68,7 +68,7 @@ async function start(opts, at) {
   return {
     app, base, call, adm, mails, lastMail, codeIn, applyCode, apply, appByRef, rk, approve, claim, onboard, runAt, pay, newUser, inquire, listed,
     now: () => t, advance: (ms) => { t += ms; }, set: (iso) => { t = Date.parse(iso); },
-    stop: async () => { await app.deliver(); app.server.close(); app.server.closeAllConnections(); app.store.close(); }
+    stop: async () => { await app.deliver(); app.server.close(); app.server.closeAllConnections(); await app.store.close(); }
   };
 }
 

@@ -35,9 +35,9 @@ function createScheduler(opts) {
   const nowMs = (at) => (at != null ? new Date(at).getTime() : opts.now != null ? new Date(opts.now).getTime() : clock());
 
   // 这个账号眼下 0 到 7 天内到期的提醒。办完的任务、删掉的事件、改过的日期，引擎算出来就已经没有了。
-  function dueItems(u, ms) {
+  async function dueItems(u, ms) {
     const today = jstDayMs(ms), out = [], seen = new Set();
-    const eng = engineFor(store, u, ms);
+    const eng = await engineFor(store, u, ms);
     for (const r of eng.reminders()) {
       if (!TAGS.has(r.tag) || NOT_A_DEADLINE.test(r.txt)) continue;
       const daysLeft = Math.round((Date.parse(r.date + 'T00:00:00Z') - today) / DAY);
@@ -53,34 +53,21 @@ function createScheduler(opts) {
   const render = (items, target) => TEXTS.reminder(items, appUrl(), appUrl() + '/api/unsubscribe?t=' + encodeURIComponent(target.unsubToken));
 
   // 另一个进程正占着库、等了也没等到（SQLite 报 locked 或 busy）：这个账号再试两次，还不行才算出错
-  const busyRetry = (fn) => { for (let i = 0; ; i++) { try { return fn(); } catch (e) { if (i >= 2 || !/locked|busy/i.test(String(e && e.message))) throw e; } } };
+  const busyRetry = async (fn) => { for (let i = 0; ; i++) { try { return await fn(); } catch (e) { if (i >= 2 || !/locked|busy/i.test(String(e && e.message))) throw e; } } };
 
   // 跑一轮。at：把“现在”定在某个时刻（测试、补跑用），不传就用时钟。
   // 返回 { users 看了几个账号, mails 排了几封, items 这几封里一共几条, errors 几个账号处理出错 }
-  function runOnce(at) {
+  async function runOnce(at) {
     const ms = nowMs(at), res = { users: 0, mails: 0, items: 0, errors: 0 };
-    for (const userId of store.remindableUsers()) {
+    for (const userId of await store.remindableUsers()) {
       res.users++;
       try {
-        const u = store.getUser(userId);
+        const u = await store.getUser(userId);
         if (!u) continue;
-        const items = dueItems(u, ms);
+        const items = await dueItems(u, ms);
         if (!items.length) continue;
-        const n = busyRetry(() => store.tx(() => {
-          const target = store.remindTarget(userId); // 在事务里再确认一次：刚刚退订的不发
-          if (!target) return 0;
-          const fresh = [];
-          for (const it of items) {
-            if (store.claimReminder(userId, it.rkey, it.due, it.stage, 'queued')) fresh.push(it);
-            // 更早的档没发过的记成“错过”，以后也不补发
-            for (const s of STAGES) if (s > it.stage) store.claimReminder(userId, it.rkey, it.due, s, 'skipped');
-          }
-          if (!fresh.length) return 0;
-          const mail = render(fresh, target);
-          const id = store.enqueueMail({ userId, kind: 'reminder', to: target.email, subject: mail.subject, body: mail.text, headers: mail.headers });
-          store.attachReminders(userId, fresh, id);
-          return fresh.length;
-        }));
+        // 在事务里再确认一次还开着提醒（刚刚退订的不发）、占档（更早的档记成“错过”，以后也不补发）、排进发件箱：store.queueReminderMail
+        const n = await busyRetry(() => store.queueReminderMail(userId, items, STAGES, (fresh, target) => { const m = render(fresh, target); return { subject: m.subject, body: m.text, headers: m.headers }; }));
         if (n) { res.mails++; res.items += n; }
       } catch (e) {
         // 一个账号出错不影响别的账号；日志里不写账号编号、邮箱和提醒内容
@@ -92,14 +79,14 @@ function createScheduler(opts) {
 
   // 发之前再看一眼（deliverOutbox 的 prepare）。排队期间（包括失败后等重试的那段时间）用户可能已经办完、改了日期、删了事件、退订、换了邮箱：
   // 还没过期、还在提醒里的那几条按当下的天数重写正文；一条都不剩，或者不该再发，就返回 null（不发）。
-  function prepare(row, at) {
+  async function prepare(row, at) {
     if (row.kind !== 'reminder') return undefined;
-    const target = row.userId ? store.remindTarget(row.userId) : null;
-    const u = target && target.email === row.to ? store.getUser(row.userId) : null;
+    const target = row.userId ? await store.remindTarget(row.userId) : null;
+    const u = target && target.email === row.to ? await store.getUser(row.userId) : null;
     if (!u) return null;
     // 只留“还是当初那一档”的：拖到下一档的日子才轮到重试的，由下一档自己的那封邮件来说
-    const want = new Map(store.remindersOfMail(row.id).map((r) => [r.rkey + r.due, r.stage]));
-    const items = dueItems(u, nowMs(at)).filter((it) => want.get(it.rkey + it.due) === it.stage);
+    const want = new Map((await store.remindersOfMail(row.id)).map((r) => [r.rkey + r.due, r.stage]));
+    const items = (await dueItems(u, nowMs(at))).filter((it) => want.get(it.rkey + it.due) === it.stage);
     return items.length ? render(items, target) : null;
   }
 
@@ -143,9 +130,11 @@ if (require.main === module) {
   let store;
   try { store = createStore(process.env.DB_FILE || path.join(__dirname, '..', 'zairyu.db')); } catch (e) { console.error('提醒邮件：数据库打不开：' + String(e && e.message ? e.message : e).slice(0, 200)); process.exit(1); }
   const sch = createScheduler({ store, appUrl: cfg.appUrl });
-  const r = sch.runOnce();
-  deliverOutbox(store, sender, { prepare: (row) => sch.prepare(row) }).then((d) => {
+  (async () => {
+    const r = await sch.runOnce();
+    let d;
+    try { d = await deliverOutbox(store, sender, { prepare: (row) => sch.prepare(row) }); } catch (e) { console.error('提醒邮件：发送时出错：' + String(e && e.message ? e.message : e).slice(0, 200)); process.exit(1); }
     console.log('提醒邮件：看了 ' + r.users + ' 个账号，新排了 ' + r.mails + ' 封（' + r.items + ' 条提醒）；发件箱这一轮发出 ' + d.sent + ' 封，失败 ' + d.failed + ' 封，不用发的 ' + d.dropped + ' 封' + (r.errors ? '；有 ' + r.errors + ' 个账号处理出错' : ''));
-    store.close(); process.exit(r.errors ? 1 : 0);
-  }, (e) => { console.error('提醒邮件：发送时出错：' + String(e && e.message ? e.message : e).slice(0, 200)); process.exit(1); });
+    await store.close(); process.exit(r.errors ? 1 : 0);
+  })();
 }

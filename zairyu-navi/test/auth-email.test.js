@@ -21,34 +21,34 @@ async function start(opts) {
   };
   const newUser = async () => (await call('POST', '/api/users', { accept: app.termsVersion })).body;
   // 发到某个邮箱的最后一封邮件，和里面的验证码
-  const lastMail = (to) => app.store.listOutbox({ to }).pop();
+  const lastMail = async (to) => (await app.store.listOutbox({ to })).pop();
   const codeIn = (mail) => (/验证码：(\d{6})/.exec(mail.body) || [])[1];
   // 更换、解除之前验证原来的邮箱，返回确认 proof。token 是发起操作的那台设备的令牌（默认是账号自己的）。
   const proveOld = async (u, action, token) => {
-    const old = app.store.getEmail(u.id).email;
+    const old = (await app.store.getEmail(u.id)).email;
     const r = await call('POST', `/api/users/${u.id}/email/old`, { action }, token || u.token);
     assert.equal(r.status, 202, JSON.stringify(r.body));
-    const v = await call('POST', `/api/users/${u.id}/email/old/verify`, { action, challengeId: r.body.challengeId, code: codeIn(lastMail(old)) }, token || u.token);
+    const v = await call('POST', `/api/users/${u.id}/email/old/verify`, { action, challengeId: r.body.challengeId, code: codeIn(await lastMail(old)) }, token || u.token);
     assert.equal(v.status, 200, JSON.stringify(v.body));
     return v.body.proof;
   };
   // 解除邮箱（绑着的话先验证原来的邮箱）
-  const unbind = async (u, token) => call('DELETE', `/api/users/${u.id}/email`, app.store.getEmail(u.id) ? { proof: await proveOld(u, 'remove', token) } : null, token || u.token);
+  const unbind = async (u, token) => call('DELETE', `/api/users/${u.id}/email`, await app.store.getEmail(u.id) ? { proof: await proveOld(u, 'remove', token) } : null, token || u.token);
   // 绑定；账号上已经绑着邮箱时先验证原来的邮箱（换绑）
   const bind = async (u, email) => {
-    const proof = app.store.getEmail(u.id) ? await proveOld(u, 'change') : undefined;
+    const proof = await app.store.getEmail(u.id) ? await proveOld(u, 'change') : undefined;
     const r = await call('POST', `/api/users/${u.id}/email`, { email, consent: true, proof }, u.token);
     assert.equal(r.status, 202, JSON.stringify(r.body));
-    const v = await call('POST', `/api/users/${u.id}/email/verify`, { challengeId: r.body.challengeId, code: codeIn(lastMail(email)), proof }, u.token);
+    const v = await call('POST', `/api/users/${u.id}/email/verify`, { challengeId: r.body.challengeId, code: codeIn(await lastMail(email)), proof }, u.token);
     assert.equal(v.status, 200, JSON.stringify(v.body));
     return v.body;
   };
   const recover = async (email) => {
     const r = await call('POST', '/api/auth/recover', { email });
     assert.equal(r.status, 202);
-    return call('POST', '/api/auth/recover/verify', { challengeId: r.body.challengeId, code: codeIn(lastMail(email)) });
+    return call('POST', '/api/auth/recover/verify', { challengeId: r.body.challengeId, code: codeIn(await lastMail(email)) });
   };
-  return { app, base, call, newUser, lastMail, codeIn, bind, proveOld, unbind, recover, advance: (ms) => { t += ms; }, stop: async () => { await app.deliver(); app.server.close(); app.server.closeAllConnections(); app.store.close(); } };
+  return { app, base, call, newUser, lastMail, codeIn, bind, proveOld, unbind, recover, advance: (ms) => { t += ms; }, stop: async () => { await app.deliver(); app.server.close(); app.server.closeAllConnections(); await app.store.close(); } };
 }
 const MIN = 60 * 1000;
 
@@ -60,7 +60,7 @@ test('绑定邮箱：要先同意；验证码发到邮箱，输对了才绑定�
     assert.equal((await s.call('GET', E)).status, 401, '不带令牌不能看');
     const noConsent = await s.call('POST', E, { email: 'li@example.com' }, u.token);
     assert.equal(noConsent.status, 422); assert.match(noConsent.body.error, /同意/);
-    assert.equal(s.app.store.listOutbox().length, 0, '没同意就不发邮件');
+    assert.equal((await s.app.store.listOutbox()).length, 0, '没同意就不发邮件');
     // 写法：大小写和首尾空白不影响；写法不对的拒绝
     for (const bad of ['', 'abc', 'a@b', 'a b@example.com', 'a@@example.com', 'a@example..com', '<a>@example.com', 'a@example.com\nbcc: x@y.z', 'x'.repeat(250) + '@example.com', 123, null]) {
       assert.equal((await s.call('POST', E, { email: bad, consent: true }, u.token)).status, 422, JSON.stringify(bad));
@@ -68,15 +68,15 @@ test('绑定邮箱：要先同意；验证码发到邮箱，输对了才绑定�
     const r = await s.call('POST', E, { email: '  Li.Hua+jp@Example.COM ', consent: true }, u.token);
     assert.equal(r.status, 202);
     assert.deepEqual(Object.keys(r.body).sort(), ['challengeId', 'expiresInSec']); assert.equal(r.body.expiresInSec, 600);
-    assert.ok(!JSON.stringify(r.body).match(/\d{6}/) || !JSON.stringify(r.body).includes(s.codeIn(s.lastMail('li.hua+jp@example.com'))), '验证码不在响应里');
-    const mail = s.lastMail('li.hua+jp@example.com');
+    assert.ok(!JSON.stringify(r.body).match(/\d{6}/) || !JSON.stringify(r.body).includes(s.codeIn(await s.lastMail('li.hua+jp@example.com'))), '验证码不在响应里');
+    const mail = await s.lastMail('li.hua+jp@example.com');
     assert.equal(mail.kind, 'code'); assert.match(mail.subject, /验证码/); assert.doesNotMatch(mail.subject, /\d{6}/, '验证码不放在标题里');
     assert.equal(mail.status, 'sent', '默认的发件方式不联网，直接记为已发');
     assert.equal((await s.call('GET', E, null, u.token)).body.email, null, '没输验证码之前不算绑定');
     const v = await s.call('POST', E + '/verify', { challengeId: r.body.challengeId, code: s.codeIn(mail) }, u.token);
     assert.equal(v.status, 200); assert.deepEqual(v.body, { email: 'l***@example.com', verified: true, remindOptIn: false });
     assert.deepEqual((await s.call('GET', E, null, u.token)).body, { email: 'l***@example.com', verified: true, remindOptIn: false });
-    assert.equal(s.app.store.getEmail(u.id).email, 'li.hua+jp@example.com', '库里存的是转成小写、去掉空白的地址');
+    assert.equal((await s.app.store.getEmail(u.id)).email, 'li.hua+jp@example.com', '库里存的是转成小写、去掉空白的地址');
     assert.ok(!JSON.stringify((await s.call('GET', `/api/users/${u.id}`, null, u.token)).body).includes('example.com'), '读取账号时不带出邮箱');
   } finally { await s.stop(); }
 });
@@ -86,7 +86,7 @@ test('验证码：库里只有哈希；错 5 次作废，之后输对也不行�
   try {
     const u = await s.newUser(), E = `/api/users/${u.id}/email`;
     const r = await s.call('POST', E, { email: 'a@example.com', consent: true }, u.token);
-    const code = s.codeIn(s.lastMail('a@example.com'));
+    const code = s.codeIn(await s.lastMail('a@example.com'));
     assert.match(code, /^\d{6}$/);
     const wrong = code === '000000' ? '111111' : '000000';
     const outs = [];
@@ -98,7 +98,7 @@ test('验证码：库里只有哈希；错 5 次作废，之后输对也不行�
     outs.push(await s.call('POST', E + '/verify', { challengeId: 12, code: 123456 }, u.token));
     for (const o of outs) { assert.equal(o.status, 422); assert.equal(o.body.error, outs[0].body.error, '说明都一样，不透露是哪种失败'); }
     assert.match(outs[0].body.error, /验证码不对或已过期/);
-    assert.equal(s.app.store.getEmail(u.id), null);
+    assert.equal(await s.app.store.getEmail(u.id), null);
   } finally { await s.stop(); }
 });
 
@@ -108,34 +108,34 @@ test('验证码：10 分钟后过期；只能用一次；重新发送后旧的�
     const u = await s.newUser(), other = await s.newUser(), E = `/api/users/${u.id}/email`;
     // 过期
     let r = await s.call('POST', E, { email: 'a@example.com', consent: true }, u.token);
-    let code = s.codeIn(s.lastMail('a@example.com'));
+    let code = s.codeIn(await s.lastMail('a@example.com'));
     s.advance(10 * MIN + 1000);
     assert.equal((await s.call('POST', E + '/verify', { challengeId: r.body.challengeId, code }, u.token)).status, 422, '过了 10 分钟');
     // 差一点到 10 分钟还能用
-    r = await s.call('POST', E, { email: 'a@example.com', consent: true }, u.token); code = s.codeIn(s.lastMail('a@example.com'));
+    r = await s.call('POST', E, { email: 'a@example.com', consent: true }, u.token); code = s.codeIn(await s.lastMail('a@example.com'));
     s.advance(10 * MIN - 1000);
     // 别的账号拿到 challengeId 和验证码也绑不了
     assert.equal((await s.call('POST', `/api/users/${other.id}/email/verify`, { challengeId: r.body.challengeId, code }, other.token)).status, 422);
-    assert.equal(s.app.store.getEmail(other.id), null);
+    assert.equal(await s.app.store.getEmail(other.id), null);
     assert.equal((await s.call('POST', E + '/verify', { challengeId: r.body.challengeId, code }, u.token)).status, 200);
     // 用过一次就不能再用（现在绑着邮箱了，再绑要先验证原来的邮箱；没有确认是 403，有确认也还是 422）
     assert.equal((await s.call('POST', E + '/verify', { challengeId: r.body.challengeId, code }, u.token)).status, 403);
     const proof = await s.proveOld(u, 'change');
     assert.equal((await s.call('POST', E + '/verify', { challengeId: r.body.challengeId, code, proof }, u.token)).status, 422);
     // 重新发送后旧的作废（换绑：同一个确认可以用来重发新邮箱的验证码）
-    const r1 = await s.call('POST', E, { email: 'b@example.com', consent: true, proof }, u.token); const c1 = s.codeIn(s.lastMail('b@example.com'));
-    const r2 = await s.call('POST', E, { email: 'b@example.com', consent: true, proof }, u.token); const c2 = s.codeIn(s.lastMail('b@example.com'));
+    const r1 = await s.call('POST', E, { email: 'b@example.com', consent: true, proof }, u.token); const c1 = s.codeIn(await s.lastMail('b@example.com'));
+    const r2 = await s.call('POST', E, { email: 'b@example.com', consent: true, proof }, u.token); const c2 = s.codeIn(await s.lastMail('b@example.com'));
     assert.notEqual(r1.body.challengeId, r2.body.challengeId);
     assert.equal((await s.call('POST', E + '/verify', { challengeId: r1.body.challengeId, code: c1, proof }, u.token)).status, 422, '旧验证码已作废');
     assert.equal((await s.call('POST', E + '/verify', { challengeId: r2.body.challengeId, code: c2, proof }, u.token)).status, 200);
-    assert.equal(s.app.store.getEmail(u.id).email, 'b@example.com', '换绑：新邮箱替换旧邮箱');
-    assert.equal(s.app.store.userByEmail('a@example.com'), null);
+    assert.equal((await s.app.store.getEmail(u.id)).email, 'b@example.com', '换绑：新邮箱替换旧邮箱');
+    assert.equal(await s.app.store.userByEmail('a@example.com'), null);
     // 找回用的验证码不能拿来绑定、不能拿来验证原邮箱，反过来也不行
     const p2 = await s.proveOld(u, 'change');
-    const rr = await s.call('POST', '/api/auth/recover', { email: 'b@example.com' }); const rc = s.codeIn(s.lastMail('b@example.com'));
+    const rr = await s.call('POST', '/api/auth/recover', { email: 'b@example.com' }); const rc = s.codeIn(await s.lastMail('b@example.com'));
     assert.equal((await s.call('POST', E + '/verify', { challengeId: rr.body.challengeId, code: rc, proof: p2 }, u.token)).status, 422);
     assert.equal((await s.call('POST', E + '/old/verify', { action: 'change', challengeId: rr.body.challengeId, code: rc }, u.token)).status, 422);
-    const ro = await s.call('POST', E + '/old', { action: 'remove' }, u.token); const oc = s.codeIn(s.lastMail('b@example.com'));
+    const ro = await s.call('POST', E + '/old', { action: 'remove' }, u.token); const oc = s.codeIn(await s.lastMail('b@example.com'));
     assert.equal((await s.call('POST', '/api/auth/recover/verify', { challengeId: ro.body.challengeId, code: oc })).status, 422, '验证原邮箱的验证码不能用来找回');
     assert.equal((await s.call('POST', E + '/verify', { challengeId: ro.body.challengeId, code: oc, proof: p2 }, u.token)).status, 422, '也不能用来绑定');
     assert.equal((await s.call('POST', E + '/old/verify', { action: 'change', challengeId: ro.body.challengeId, code: oc }, u.token)).status, 422, '“解除”的验证码不能换来“更换”的确认');
@@ -149,7 +149,7 @@ test('找回账号：新设备拿到新令牌，旧设备不掉线；发一封�
     const u = await s.newUser();
     await s.call('PATCH', `/api/users/${u.id}/profile`, { status: 'work', exp: '2027-11-20' }, u.token);
     await s.bind(u, 'li@example.com');
-    const before = s.app.store.listOutbox({ to: 'li@example.com' }).length;
+    const before = (await s.app.store.listOutbox({ to: 'li@example.com' })).length;
     const r = await s.recover('li@example.com');
     assert.equal(r.status, 200); assert.deepEqual(Object.keys(r.body).sort(), ['id', 'token']);
     assert.equal(r.body.id, u.id); assert.notEqual(r.body.token, u.token); assert.ok(r.body.token.length >= 40);
@@ -158,18 +158,18 @@ test('找回账号：新设备拿到新令牌，旧设备不掉线；发一封�
     assert.equal((await s.call('GET', `/api/users/${u.id}`, null, u.token)).status, 200, '原来的设备不掉线');
     // 通知邮件：验证码邮件之后多了一封 notice，里面没有令牌和验证码
     await s.app.deliver();
-    const mails = s.app.store.listOutbox({ to: 'li@example.com' });
+    const mails = await s.app.store.listOutbox({ to: 'li@example.com' });
     assert.equal(mails.length, before + 2);
     const notice = mails.pop();
     assert.equal(notice.kind, 'notice'); assert.match(notice.subject, /新设备/); assert.match(notice.body, /让其他设备退出登录/);
     assert.match(notice.body, /2026-11-27 12:00（日本时间）/, '时间按日本时间写');
     assert.ok(!notice.body.includes(r.body.token)); assert.doesNotMatch(notice.body, /验证码：/);
     // 令牌在库里只有哈希
-    const dump = JSON.stringify(s.app.store.listSessions(u.id, r.body.token));
+    const dump = JSON.stringify(await s.app.store.listSessions(u.id, r.body.token));
     assert.ok(!dump.includes(r.body.token));
     // 同一个验证码不能再换一个令牌
     const again = await s.call('POST', '/api/auth/recover', { email: 'li@example.com' });
-    const code = s.codeIn(s.lastMail('li@example.com'));
+    const code = s.codeIn(await s.lastMail('li@example.com'));
     assert.equal((await s.call('POST', '/api/auth/recover/verify', { challengeId: again.body.challengeId, code })).status, 200);
     assert.equal((await s.call('POST', '/api/auth/recover/verify', { challengeId: again.body.challengeId, code })).status, 422);
   } finally { await s.stop(); }
@@ -179,7 +179,7 @@ test('找回账号：邮箱有没有绑定过，响应的状态、内容的形�
   const s = await start();
   try {
     const u = await s.newUser(); await s.bind(u, 'known@example.com');
-    const n0 = s.app.store.listOutbox().length;
+    const n0 = (await s.app.store.listOutbox()).length;
     const a = await s.call('POST', '/api/auth/recover', { email: 'known@example.com' });
     const b = await s.call('POST', '/api/auth/recover', { email: 'nobody@example.com' });
     assert.equal(a.status, 202); assert.equal(b.status, 202);
@@ -190,10 +190,10 @@ test('找回账号：邮箱有没有绑定过，响应的状态、内容的形�
     assert.deepEqual(hk(a.headers), hk(b.headers));
     assert.equal(a.headers.get('content-length'), b.headers.get('content-length'));
     await s.app.deliver();
-    assert.equal(s.app.store.listOutbox().length, n0 + 1, '只给绑定过的邮箱发了一封');
-    assert.equal(s.app.store.listOutbox({ to: 'nobody@example.com' }).length, 0, '没绑定过的邮箱不发邮件');
+    assert.equal((await s.app.store.listOutbox()).length, n0 + 1, '只给绑定过的邮箱发了一封');
+    assert.equal((await s.app.store.listOutbox({ to: 'nobody@example.com' })).length, 0, '没绑定过的邮箱不发邮件');
     // 没绑定过的：任何验证码都是同一个 422（和绑定过但输错一样）
-    const wrongKnown = await s.call('POST', '/api/auth/recover/verify', { challengeId: a.body.challengeId, code: s.codeIn(s.lastMail('known@example.com')) === '000000' ? '111111' : '000000' });
+    const wrongKnown = await s.call('POST', '/api/auth/recover/verify', { challengeId: a.body.challengeId, code: s.codeIn(await s.lastMail('known@example.com')) === '000000' ? '111111' : '000000' });
     for (let i = 0; i < 3; i++) {
       const r = await s.call('POST', '/api/auth/recover/verify', { challengeId: b.body.challengeId, code: String(100000 + i) });
       assert.equal(r.status, 422); assert.deepEqual(r.body, wrongKnown.body);
@@ -203,7 +203,7 @@ test('找回账号：邮箱有没有绑定过，响应的状态、内容的形�
     assert.equal((await s.call('POST', '/api/auth/recover', null)).status, 422);
     // 找回不接受账号 id：带了也没用，只按邮箱找
     const c = await s.call('POST', '/api/auth/recover', { email: 'nobody2@example.com', id: u.id });
-    assert.equal(c.status, 202); assert.equal(s.app.store.listOutbox({ to: 'nobody2@example.com' }).length, 0);
+    assert.equal(c.status, 202); assert.equal((await s.app.store.listOutbox({ to: 'nobody2@example.com' })).length, 0);
   } finally { await s.stop(); }
 });
 
@@ -215,27 +215,27 @@ test('绑定别人已经绑定的邮箱：响应一样，发过去的是说明�
     const free = await s.call('POST', `/api/users/${thief.id}/email`, { email: 'free@example.com', consent: true }, thief.token);
     const r = await s.call('POST', `/api/users/${thief.id}/email`, { email: 'li@example.com', consent: true }, thief.token);
     assert.equal(r.status, 202); assert.deepEqual(Object.keys(r.body), Object.keys(free.body)); assert.equal(JSON.stringify(r.body).length, JSON.stringify(free.body).length);
-    const mail = s.lastMail('li@example.com');
+    const mail = await s.lastMail('li@example.com');
     assert.equal(mail.kind, 'notice'); assert.match(mail.subject, /已经绑定过/); assert.equal(s.codeIn(mail), undefined, '这封邮件里没有验证码');
     // 这个 challenge 没有能用的验证码：试满 5 次都不行
     for (let i = 0; i < 6; i++) assert.equal((await s.call('POST', `/api/users/${thief.id}/email/verify`, { challengeId: r.body.challengeId, code: String(200000 + i) }, thief.token)).status, 422);
-    assert.equal(s.app.store.getEmail(thief.id), null);
-    assert.equal(s.app.store.userByEmail('li@example.com'), owner.id, '原来的账号不变');
+    assert.equal(await s.app.store.getEmail(thief.id), null);
+    assert.equal(await s.app.store.userByEmail('li@example.com'), owner.id, '原来的账号不变');
     assert.equal((await s.recover('li@example.com')).body.id, owner.id);
     // 自己重新验证自己的邮箱是可以的
     assert.equal((await s.bind(owner, 'li@example.com')).email, 'l***@example.com');
     // 两个账号同时拿到同一个空邮箱的验证码：先验证的绑上，后验证的得到同样的 422
     const u1 = await s.newUser(), u2 = await s.newUser();
-    const q1 = await s.call('POST', `/api/users/${u1.id}/email`, { email: 'race@example.com', consent: true }, u1.token); const c1 = s.codeIn(s.lastMail('race@example.com'));
-    const q2 = await s.call('POST', `/api/users/${u2.id}/email`, { email: 'race@example.com', consent: true }, u2.token); const c2 = s.codeIn(s.lastMail('race@example.com'));
+    const q1 = await s.call('POST', `/api/users/${u1.id}/email`, { email: 'race@example.com', consent: true }, u1.token); const c1 = s.codeIn(await s.lastMail('race@example.com'));
+    const q2 = await s.call('POST', `/api/users/${u2.id}/email`, { email: 'race@example.com', consent: true }, u2.token); const c2 = s.codeIn(await s.lastMail('race@example.com'));
     assert.match(c2, /^\d{6}$/, '邮箱还没人绑定时，两个账号都能拿到验证码');
     assert.equal((await s.call('POST', `/api/users/${u2.id}/email/verify`, { challengeId: q2.body.challengeId, code: c2 }, u2.token)).status, 200);
     const late = await s.call('POST', `/api/users/${u1.id}/email/verify`, { challengeId: q1.body.challengeId, code: c1 }, u1.token);
     assert.equal(late.status, 422); assert.match(late.body.error, /验证码不对或已过期/);
-    assert.equal(s.app.store.getEmail(u1.id), null); assert.equal(s.app.store.userByEmail('race@example.com'), u2.id);
+    assert.equal(await s.app.store.getEmail(u1.id), null); assert.equal(await s.app.store.userByEmail('race@example.com'), u2.id);
     // 存储层自己也守着“一个邮箱一个账号”：验证码对了、邮箱却刚被别人绑走时，不改任何东西
-    assert.equal(s.app.store.bindEmail(u1.id, 'race@example.com', V), false);
-    assert.equal(s.app.store.userByEmail('race@example.com'), u2.id); assert.equal(s.app.store.getEmail(u1.id), null);
+    assert.equal(await s.app.store.bindEmail(u1.id, 'race@example.com', V), false);
+    assert.equal(await s.app.store.userByEmail('race@example.com'), u2.id); assert.equal(await s.app.store.getEmail(u1.id), null);
   } finally { await s.stop(); }
 });
 
@@ -254,11 +254,11 @@ test('限流：发验证码按（来源地址，邮箱）1 分钟 1 次、1 小�
     const u = await s.newUser(); await s.bind(u, 'known@example.com');
     assert.equal((await s.call('POST', '/api/auth/recover', { email: 'known@example.com' }, null, from('10.0.0.3'))).status, 202);
     await s.app.deliver();
-    const n = s.app.store.listOutbox().length;
+    const n = (await s.app.store.listOutbox()).length;
     const k2 = await s.call('POST', '/api/auth/recover', { email: 'known@example.com' }, null, from('10.0.0.3'));
     assert.equal(k2.status, 429); assert.deepEqual(k2.body, second.body);
     await s.app.deliver();
-    assert.equal(s.app.store.listOutbox().length, n, '被限流的请求不发邮件');
+    assert.equal((await s.app.store.listOutbox()).length, n, '被限流的请求不发邮件');
     // 1 小时 5 次：每次隔 61 秒，第 6 次被拒
     for (let i = 0; i < 4; i++) { s.advance(61 * 1000); assert.equal((await s.call('POST', '/api/auth/recover', { email: 'nobody@example.com' }, null, from('10.0.0.1'))).status, 202, '第 ' + (i + 2) + ' 次'); }
     s.advance(61 * 1000);
@@ -326,7 +326,7 @@ test('限流的次数存在数据库里：换一个进程（重新建应用）�
   assert.equal((await post(a)).status, 202);
   a.server.close(); a.server.closeAllConnections();
   const b = await mk();
-  try { assert.equal((await post(b)).status, 429); } finally { b.server.close(); b.server.closeAllConnections(); store.close(); }
+  try { assert.equal((await post(b)).status, 429); } finally { b.server.close(); b.server.closeAllConnections(); await store.close(); }
 });
 
 test('登录的设备：能看到几台、哪台是自己；让其他设备退出后只剩自己，从哪台设备发起都行', async () => {
@@ -384,22 +384,22 @@ test('解除绑定：邮箱、没用完的验证码、发给它的邮件都删�
     await s.bind(u, 'li@example.com');
     const d2 = (await s.recover('li@example.com')).body.token;
     const pending = await s.call('POST', '/api/auth/recover', { email: 'li@example.com' });
-    const code = s.codeIn(s.lastMail('li@example.com'));
+    const code = s.codeIn(await s.lastMail('li@example.com'));
     assert.equal((await s.unbind(u)).status, 204);
     assert.deepEqual((await s.call('GET', E, null, u.token)).body, { email: null, verified: false, remindOptIn: false });
     await s.app.deliver();
-    const fp = s.app.store.emailFootprint(u.id, 'li@example.com');
-    assert.equal(fp.emails, 0); assert.equal(fp.challenges, 0); assert.equal(s.app.store.emailFootprint('no-such-user', 'li@example.com').rate, 0, '按这个邮箱记的限流次数也删掉');
+    const fp = await s.app.store.emailFootprint(u.id, 'li@example.com');
+    assert.equal(fp.emails, 0); assert.equal(fp.challenges, 0); assert.equal((await s.app.store.emailFootprint('no-such-user', 'li@example.com')).rate, 0, '按这个邮箱记的限流次数也删掉');
     // 最后一封告知发到了原来的邮箱；发出之后发件箱里哪一行都不带这个地址
     const bye = got.filter((m) => /已经解除/.test(m.subject));
     assert.equal(bye.length, 1); assert.equal(bye[0].to, 'li@example.com'); assert.match(bye[0].text, /让其他设备退出登录/); assert.doesNotMatch(bye[0].text, /https?:\/\//);
-    assert.ok(!JSON.stringify(s.app.store.listOutbox()).includes('li@example.com'), '发件箱里不留地址');
-    const last = s.app.store.listOutbox().filter((m) => m.kind === 'last');
+    assert.ok(!JSON.stringify(await s.app.store.listOutbox()).includes('li@example.com'), '发件箱里不留地址');
+    const last = (await s.app.store.listOutbox()).filter((m) => m.kind === 'last');
     assert.deepEqual(last.map((m) => [m.status, m.to, m.body]), [['sent', '', '']]);
     assert.equal((await s.call('POST', '/api/auth/recover/verify', { challengeId: pending.body.challengeId, code })).status, 422, '解除之前发的验证码作废');
     const r = await s.call('POST', '/api/auth/recover', { email: 'li@example.com' });
     await s.app.deliver();
-    assert.equal(r.status, 202); assert.equal(s.app.store.listOutbox({ to: 'li@example.com' }).length, 0, '解除后不再给它发邮件'); assert.equal(got.filter((m) => m.to === 'li@example.com').pop(), bye[0], '告知是发给它的最后一封');
+    assert.equal(r.status, 202); assert.equal((await s.app.store.listOutbox({ to: 'li@example.com' })).length, 0, '解除后不再给它发邮件'); assert.equal(got.filter((m) => m.to === 'li@example.com').pop(), bye[0], '告知是发给它的最后一封');
     assert.equal((await s.call('GET', `/api/users/${u.id}`, null, u.token)).status, 200);
     assert.equal((await s.call('GET', `/api/users/${u.id}`, null, d2)).status, 200, '已经登录的设备不受影响');
     assert.equal((await s.call('DELETE', E, null, u.token)).status, 204, '没有邮箱时再解除也不报错');
@@ -420,27 +420,27 @@ test('删除账号：邮箱、验证码、别的设备的登录、发件箱、�
     await s.call('POST', '/api/auth/recover', { email: 'li@example.com' }); // 留一个没用的验证码
     await s.call('POST', `/api/users/${keep.id}/email`, { email: 'li@example.com', consent: true }, keep.token); // 别人试着绑这个邮箱，产生一封发给它的说明
     await s.bind(keep, 'keep@example.com');
-    const before = s.app.store.emailFootprint(u.id, 'li@example.com');
+    const before = await s.app.store.emailFootprint(u.id, 'li@example.com');
     for (const k of ['sessions', 'emails', 'challenges', 'outbox', 'rate']) assert.ok(before[k] > 0, '删除之前 ' + k + ' 里有记录');
     // 刚找回的设备 24 小时内不能删除账号（拿到一次验证码的人不能马上删光数据）；什么都不删
     const early = await s.call('DELETE', `/api/users/${u.id}`, null, d2);
     assert.equal(early.status, 403);
     assert.match(early.body.error, /24 小时内不能删除账号/);
-    assert.deepEqual(s.app.store.emailFootprint(u.id, 'li@example.com'), before);
+    assert.deepEqual(await s.app.store.emailFootprint(u.id, 'li@example.com'), before);
     s.advance(25 * 60 * 60 * 1000);
     assert.equal((await s.call('DELETE', `/api/users/${u.id}`, null, d2)).status, 204, '过了 24 小时，用找回的设备也能删除账号');
-    assert.deepEqual(s.app.store.emailFootprint(u.id, 'li@example.com'), { sessions: 0, emails: 0, challenges: 0, outbox: 0, reminders: 0, rate: 0 });
+    assert.deepEqual(await s.app.store.emailFootprint(u.id, 'li@example.com'), { sessions: 0, emails: 0, challenges: 0, outbox: 0, reminders: 0, rate: 0 });
     assert.equal((await s.call('GET', `/api/users/${u.id}`, null, u.token)).status, 401);
     assert.equal((await s.call('GET', `/api/users/${u.id}`, null, d2)).status, 401);
     // 整个库里不再出现这个邮箱（发件箱、留痕）
-    assert.ok(!JSON.stringify(s.app.store.listOutbox()).includes('li@example.com'));
-    assert.ok(!JSON.stringify(s.app.store.auditRows()).includes('li@example.com'));
+    assert.ok(!JSON.stringify(await s.app.store.listOutbox()).includes('li@example.com'));
+    assert.ok(!JSON.stringify(await s.app.store.auditRows()).includes('li@example.com'));
     // 别人的数据不受影响
-    assert.equal(s.app.store.getEmail(keep.id).email, 'keep@example.com');
-    assert.ok(s.app.store.listOutbox({ to: 'keep@example.com' }).length > 0);
+    assert.equal((await s.app.store.getEmail(keep.id)).email, 'keep@example.com');
+    assert.ok((await s.app.store.listOutbox({ to: 'keep@example.com' })).length > 0);
     // 找回不了；同一个邮箱可以绑到新账号上（限流记录也清了，不用等）
     const r = await s.call('POST', '/api/auth/recover', { email: 'li@example.com' });
-    assert.equal(r.status, 202); assert.equal(s.app.store.listOutbox({ to: 'li@example.com' }).length, 0);
+    assert.equal(r.status, 202); assert.equal((await s.app.store.listOutbox({ to: 'li@example.com' })).length, 0);
     const fresh = await s.newUser();
     assert.equal((await s.bind(fresh, 'li@example.com')).email, 'l***@example.com');
     s.advance(61 * 1000);
@@ -453,27 +453,27 @@ test('留痕：绑定、找回、退出、解除、删除都有记录，但不�
   try {
     const u = await s.newUser(), codes = [];
     const r = await s.call('POST', `/api/users/${u.id}/email`, { email: 'li.hua@example.com', consent: true }, u.token);
-    codes.push(s.codeIn(s.lastMail('li.hua@example.com')));
+    codes.push(s.codeIn(await s.lastMail('li.hua@example.com')));
     await s.call('POST', `/api/users/${u.id}/email/verify`, { challengeId: r.body.challengeId, code: codes[0] === '000000' ? '111111' : '000000' }, u.token);
     await s.call('POST', `/api/users/${u.id}/email/verify`, { challengeId: r.body.challengeId, code: codes[0] }, u.token);
     const q = await s.call('POST', '/api/auth/recover', { email: 'li.hua@example.com' });
-    codes.push(s.codeIn(s.lastMail('li.hua@example.com')));
+    codes.push(s.codeIn(await s.lastMail('li.hua@example.com')));
     const d2 = (await s.call('POST', '/api/auth/recover/verify', { challengeId: q.body.challengeId, code: codes[1] })).body.token;
     await s.call('POST', '/api/auth/recover', { email: 'stranger@example.com' });
     s.advance(25 * 60 * MIN); // 刚找回的设备 24 小时内不能让其他设备退出、解除邮箱、删除账号
     assert.equal((await s.call('DELETE', `/api/users/${u.id}/sessions`, null, d2)).status, 204);
-    const check = () => {
-      const rows = s.app.store.auditRows(), dump = JSON.stringify(rows);
+    const check = async () => {
+      const rows = await s.app.store.auditRows(), dump = JSON.stringify(rows);
       for (const bad of ['li.hua', 'example.com', 'stranger', d2, u.token, q.body.challengeId, r.body.challengeId].concat(codes)) assert.ok(!dump.includes(bad), '留痕里不应当有 ' + bad);
       return rows.map((x) => x.action);
     };
-    const acts = check();
+    const acts = await check();
     for (const a of ['email.bind', 'session.recover', 'session.revoke']) assert.ok(acts.includes(a), a);
-    const proof = await s.proveOld(u, 'remove', d2); codes.push(proof, s.codeIn(s.lastMail('li.hua@example.com')));
+    const proof = await s.proveOld(u, 'remove', d2); codes.push(proof, s.codeIn(await s.lastMail('li.hua@example.com')));
     assert.equal((await s.call('DELETE', `/api/users/${u.id}/email`, { proof }, d2)).status, 204);
-    assert.ok(check().includes('email.remove')); assert.ok(check().includes('email.confirm'), '验证原来的邮箱有记录（只记动作）');
+    assert.ok((await check()).includes('email.remove')); assert.ok((await check()).includes('email.confirm'), '验证原来的邮箱有记录（只记动作）');
     await s.call('DELETE', `/api/users/${u.id}`, null, d2);
-    const rows = s.app.store.auditRows(); check();
+    const rows = await s.app.store.auditRows(); await check();
     assert.ok(!JSON.stringify(rows).includes(u.id), '删除账号后留痕里没有账号 id');
     assert.ok(rows.filter((x) => /^(email|session)\./.test(x.action)).every((x) => x.userId === null && x.detail === null));
   } finally { await s.stop(); }
@@ -487,7 +487,7 @@ test('验证码表里只有哈希；限流表里没有来源地址和邮箱的�
   try {
     const u = await s.newUser();
     await s.call('POST', `/api/users/${u.id}/email`, { email: 'li@example.com', consent: true }, u.token, { 'x-forwarded-for': '198.51.100.77' });
-    const code = s.codeIn(s.lastMail('li@example.com'));
+    const code = s.codeIn(await s.lastMail('li@example.com'));
     const db = new DatabaseSync(file);
     const ch = db.prepare('SELECT * FROM email_challenges').all();
     assert.equal(ch.length, 1); assert.match(ch[0].code_hash, /^[0-9a-f]{64}$/);
@@ -528,7 +528,7 @@ test('发件箱接口：没配 ADMIN_TOKEN 是 503，令牌不对是 401；本�
     const rows = (await s.call('GET', '/api/admin/outbox', null, 'adm')).body;
     assert.equal(rows.length, 1); assert.ok(!('body' in rows[0])); assert.equal(rows[0].status, 'sent');
     assert.ok(!JSON.stringify(rows).includes('li@example.com')); assert.ok(!JSON.stringify(rows).includes(code));
-    assert.ok(!JSON.stringify(s.app.store.listOutbox()).includes(code), '发完后库里不留验证码');
+    assert.ok(!JSON.stringify(await s.app.store.listOutbox()).includes(code), '发完后库里不留验证码');
     assert.equal((await s.call('POST', `/api/users/${u.id}/email/verify`, { challengeId: r.body.challengeId, code }, u.token)).status, 200);
     // 通知邮件（不是验证码）在真实发信时：地址打码显示
     const rc = await s.call('POST', '/api/auth/recover', { email: 'li@example.com' }); await s.app.deliver();
@@ -547,37 +547,37 @@ test('发送失败：接口照常返回；按 1 分钟、5 分钟…重试；恢
     const r = await s.call('POST', `/api/users/${u.id}/email`, { email: 'li@example.com', consent: true }, u.token);
     assert.equal(r.status, 202, '发不出去不影响接口的响应');
     await s.app.deliver();
-    let row = s.lastMail('li@example.com');
+    let row = await s.lastMail('li@example.com');
     assert.equal(row.status, 'queued'); assert.equal(row.tries, 1); assert.match(row.lastError, /500/);
-    await s.app.deliver(); assert.equal(s.lastMail('li@example.com').tries, 1, '没到重试时间不重发');
+    await s.app.deliver(); assert.equal((await s.lastMail('li@example.com')).tries, 1, '没到重试时间不重发');
     s.advance(61 * 1000); fail = false; await s.app.deliver();
-    row = s.lastMail('li@example.com'); assert.equal(row.status, 'sent'); assert.equal(got.length, 1);
+    row = await s.lastMail('li@example.com'); assert.equal(row.status, 'sent'); assert.equal(got.length, 1);
     await s.app.deliver(); assert.equal(got.length, 1, '发过的不再发');
     // 验证码邮件一直失败：1 分钟、5 分钟后各重试一次；验证码 10 分钟就过期了，之后不再发（发出去也用不了），记为 dropped，地址和正文清掉
     fail = true; s.advance(61 * 1000);
     await s.call('POST', `/api/users/${u.id}/email`, { email: 'li@example.com', consent: true }, u.token);
     await s.app.deliver();
-    const codeRow = s.lastMail('li@example.com').id, find = (id) => s.app.store.listOutbox().find((m) => m.id === id);
+    const codeRow = (await s.lastMail('li@example.com')).id, find = async (id) => (await s.app.store.listOutbox()).find((m) => m.id === id);
     for (const waitMin of [1, 5]) { s.advance(waitMin * MIN + 1000); await s.app.deliver(); }
-    assert.deepEqual([find(codeRow).status, find(codeRow).tries], ['queued', 3]);
+    assert.deepEqual([(await find(codeRow)).status, (await find(codeRow)).tries], ['queued', 3]);
     s.advance(30 * MIN + 1000); fail = false; await s.app.deliver();
-    assert.deepEqual([find(codeRow).status, find(codeRow).to, find(codeRow).body, find(codeRow).lastError], ['dropped', '', '', '验证码已过期']);
+    assert.deepEqual([(await find(codeRow)).status, (await find(codeRow)).to, (await find(codeRow)).body, (await find(codeRow)).lastError], ['dropped', '', '', '验证码已过期']);
     assert.equal(got.length, 1, '过期的验证码没有发出去');
     // 清理也不会把还在排队的验证码邮件清成空信再发：过期就整封不发
     fail = true;
     await s.call('POST', `/api/users/${u.id}/email`, { email: 'li@example.com', consent: true }, u.token);
     await s.app.deliver();
-    const row2 = s.lastMail('li@example.com').id;
-    s.advance(61 * MIN); s.app.purge(); fail = false; await s.app.deliver();
-    assert.equal(find(row2).status, 'dropped'); assert.equal(got.length, 1); assert.ok(got.every((m) => m.text), '没有发出过空白的邮件');
+    const row2 = (await s.lastMail('li@example.com')).id;
+    s.advance(61 * MIN); await s.app.purge(); fail = false; await s.app.deliver();
+    assert.equal((await find(row2)).status, 'dropped'); assert.equal(got.length, 1); assert.ok(got.every((m) => m.text), '没有发出过空白的邮件');
     // 通知邮件一直失败：第 1 次加 5 次重试之后是 failed
     const v = await s.newUser(); await s.bind(v, 'wang@example.com');
     const q = await s.call('POST', '/api/auth/recover', { email: 'wang@example.com' });
     await s.app.deliver();
     fail = true;
-    assert.equal((await s.call('POST', '/api/auth/recover/verify', { challengeId: q.body.challengeId, code: s.codeIn(s.lastMail('wang@example.com')) })).status, 200);
+    assert.equal((await s.call('POST', '/api/auth/recover/verify', { challengeId: q.body.challengeId, code: s.codeIn(await s.lastMail('wang@example.com')) })).status, 200);
     for (const waitMin of [0, 1, 5, 30, 120, 720, 720]) { s.advance(waitMin * MIN + 1000); await s.app.deliver(); }
-    row = s.lastMail('wang@example.com'); assert.equal(row.kind, 'notice'); assert.equal(row.status, 'failed'); assert.equal(row.tries, 6);
+    row = await s.lastMail('wang@example.com'); assert.equal(row.kind, 'notice'); assert.equal(row.status, 'failed'); assert.equal(row.tries, 6);
   } finally { await s.stop(); }
 });
 
@@ -586,16 +586,16 @@ test('清理：验证码过期 24 小时后删除；验证码邮件的正文 1 �
   try {
     const u = await s.newUser();
     await s.call('POST', `/api/users/${u.id}/email`, { email: 'li@example.com', consent: true }, u.token);
-    assert.equal(s.app.store.emailFootprint(u.id, 'li@example.com').challenges, 1);
-    s.advance(61 * MIN); s.app.purge();
-    assert.equal(s.lastMail('li@example.com').body, '', '验证码邮件的正文已清空');
-    assert.equal(s.app.store.emailFootprint(u.id, 'li@example.com').challenges, 1, '还没到 24 小时');
-    s.advance(24 * 60 * MIN); s.app.purge();
-    const fp = s.app.store.emailFootprint(u.id, 'li@example.com');
+    assert.equal((await s.app.store.emailFootprint(u.id, 'li@example.com')).challenges, 1);
+    s.advance(61 * MIN); await s.app.purge();
+    assert.equal((await s.lastMail('li@example.com')).body, '', '验证码邮件的正文已清空');
+    assert.equal((await s.app.store.emailFootprint(u.id, 'li@example.com')).challenges, 1, '还没到 24 小时');
+    s.advance(24 * 60 * MIN); await s.app.purge();
+    const fp = await s.app.store.emailFootprint(u.id, 'li@example.com');
     assert.equal(fp.challenges, 0); assert.equal(fp.rate, 0);
-    assert.equal(s.lastMail('li@example.com').to, 'li@example.com', '发件记录 30 天内还留着地址');
-    s.advance(30 * 24 * 60 * MIN); s.app.purge();
-    assert.equal(s.app.store.listOutbox().pop().to, '', '30 天后清掉地址');
+    assert.equal((await s.lastMail('li@example.com')).to, 'li@example.com', '发件记录 30 天内还留着地址');
+    s.advance(30 * 24 * 60 * MIN); await s.app.purge();
+    assert.equal((await s.app.store.listOutbox()).pop().to, '', '30 天后清掉地址');
   } finally { await s.stop(); }
 });
 
@@ -630,7 +630,7 @@ test('条款改版：老用户重新同意之前只能读取和删除自己的�
       const r = await s.call(m, `/api/users/${u.id}${p}`, b, u.token);
       assert.equal(r.status, 409, m + ' ' + p); assert.match(r.body.error, /已更新/);
     }
-    assert.equal(s.app.store.getUser(u.id).profile.status, 'work', '被拦下的修改没有写进去');
+    assert.equal((await s.app.store.getUser(u.id)).profile.status, 'work', '被拦下的修改没有写进去');
     // 版本不对不算同意；别人不能替他同意
     assert.equal((await s.call('POST', `/api/users/${u.id}/consent`, { accept: '2026-11-26' }, u.token)).status, 422);
     assert.equal((await s.call('POST', `/api/users/${u.id}/consent`, {}, u.token)).status, 422);
@@ -639,29 +639,29 @@ test('条款改版：老用户重新同意之前只能读取和删除自己的�
     assert.equal(ok.status, 200); assert.equal(ok.body.consentVersion, V); assert.ok(!('token' in ok.body));
     assert.equal((await s.call('PATCH', `/api/users/${u.id}/profile`, { status: 'hsp' }, u.token)).status, 200);
     assert.equal((await s.call('GET', `/api/users/${u.id}/plan`, null, u.token)).status, 200);
-    const log = store.auditRows().filter((a) => a.action === 'consent.renew');
+    const log = (await store.auditRows()).filter((a) => a.action === 'consent.renew');
     assert.equal(log.length, 1); assert.equal(log[0].userId, u.id); assert.deepEqual(JSON.parse(log[0].detail), { consentVersion: V });
     assert.equal((await s.call('POST', `/api/users/${u.id}/consent`, { accept: V }, u.token)).status, 200, '已经是当前版本时再同意一次不报错');
-    assert.equal(store.auditRows().filter((a) => a.action === 'consent.renew').length, 1, '也不重复记录');
+    assert.equal((await store.auditRows()).filter((a) => a.action === 'consent.renew').length, 1, '也不重复记录');
     // 不同意的人可以直接删除账号
-    const old2 = store.createUser('2026-11-26');
+    const old2 = await store.createUser('2026-11-26');
     assert.equal((await s.call('PATCH', `/api/users/${old2.id}/profile`, { status: 'work' }, old2.token)).status, 409);
     assert.equal((await s.call('DELETE', `/api/users/${old2.id}`, null, old2.token)).status, 204);
-    assert.equal(store.getUser(old2.id), undefined);
+    assert.equal(await store.getUser(old2.id), undefined);
     // 不同意的人也能“收回”：查看绑定的邮箱、关掉邮件提醒、解除邮箱。不然条款一改，邮件照发而他关不掉
-    const old4 = store.createUser('2026-11-26'); store.bindEmail(old4.id, 'old4@example.com', '2026-11-26'); store.setRemindOptIn(old4.id, true);
+    const old4 = await store.createUser('2026-11-26'); await store.bindEmail(old4.id, 'old4@example.com', '2026-11-26'); await store.setRemindOptIn(old4.id, true);
     const E4 = `/api/users/${old4.id}/email`;
     assert.deepEqual((await s.call('GET', E4, null, old4.token)).body, { email: 'o***@example.com', verified: true, remindOptIn: true });
     assert.equal((await s.call('PUT', E4 + '/reminders', { on: true }, old4.token)).status, 409, '打开不行');
     const off = await s.call('PUT', E4 + '/reminders', { on: false }, old4.token);
-    assert.equal(off.status, 200); assert.deepEqual(off.body, { remindOptIn: false }); assert.equal(store.remindTarget(old4.id), null);
+    assert.equal(off.status, 200); assert.deepEqual(off.body, { remindOptIn: false }); assert.equal(await store.remindTarget(old4.id), null);
     // 解除也要先验证原来的邮箱：验证“解除”的两步不拦，验证“更换”的拦下
     assert.equal((await s.call('DELETE', E4, null, old4.token)).status, 403, '没验证原来的邮箱不能解除');
     assert.equal((await s.call('POST', E4 + '/old', { action: 'change' }, old4.token)).status, 409, '验证原邮箱以便更换：要先同意');
-    assert.equal((await s.unbind(old4)).status, 204); assert.equal(store.getEmail(old4.id), null);
+    assert.equal((await s.unbind(old4)).status, 204); assert.equal(await store.getEmail(old4.id), null);
     assert.equal((await s.call('GET', `/api/users/${old4.id}/plan`, null, old4.token)).status, 409, '其余照旧要先同意');
     // 用邮箱找回的老用户也一样要先重新同意
-    const old3 = store.createUser('2026-11-26'); store.bindEmail(old3.id, 'old3@example.com', '2026-11-26');
+    const old3 = await store.createUser('2026-11-26'); await store.bindEmail(old3.id, 'old3@example.com', '2026-11-26');
     const rec = await s.recover('old3@example.com');
     assert.equal(rec.status, 200);
     assert.equal((await s.call('GET', `/api/users/${old3.id}/plan`, null, rec.body.token)).status, 409);
@@ -674,7 +674,7 @@ test('旧的数据库文件（没有新表）打开后可以直接用，原来�
   const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
   const { DatabaseSync } = require('node:sqlite');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zairyu-old-')), file = path.join(dir, 'old.db');
-  const st = createStore(file); const u = st.createUser(V); st.close();
+  const st = createStore(file); const u = await st.createUser(V); await st.close();
   const db = new DatabaseSync(file);
   for (const t of ['sessions', 'user_emails', 'email_challenges', 'rate_events', 'outbox']) db.exec('DROP TABLE ' + t);
   db.close();

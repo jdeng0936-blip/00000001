@@ -10,7 +10,7 @@
 //   只输出表的行数，不输出任何内容。
 //
 // 环境变量：DB_FILE（和 npm start 一样，默认项目根目录的 zairyu.db）、BACKUP_DIR（默认 DB_FILE 所在目录下的 backups）、
-//   BACKUP_KEEP（留几份，1 至 365，默认 7）。写错了报一行原因、以退出码 1 结束（给 cron 用）。
+//   BACKUP_KEEP（留几份，1 至 14，默认 7；每天一份时最多留 14 天，隐私政策第 8 条“备份最长保留 14 天”）。写错了报一行原因、以退出码 1 结束（给 cron 用）。
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -22,7 +22,7 @@ function backupConfig(env) {
   const dbFile = path.resolve(env.DB_FILE || path.join(__dirname, '..', 'zairyu.db'));
   const dir = path.resolve(env.BACKUP_DIR || path.join(path.dirname(dbFile), 'backups'));
   let keep = 7;
-  if (env.BACKUP_KEEP != null && env.BACKUP_KEEP !== '') { keep = Number(env.BACKUP_KEEP); if (!Number.isInteger(keep) || keep < 1 || keep > 365) throw new Error('BACKUP_KEEP 须是 1 到 365 的整数'); }
+  if (env.BACKUP_KEEP != null && env.BACKUP_KEEP !== '') { keep = Number(env.BACKUP_KEEP); if (!Number.isInteger(keep) || keep < 1 || keep > 14) throw new Error('BACKUP_KEEP 须是 1 到 14 的整数（隐私政策写的是备份最长保留 14 天）'); }
   if (dir === path.dirname(dbFile) || dbFile.startsWith(dir + path.sep)) throw new Error('BACKUP_DIR 不能是库文件所在的目录（备份和库要分开放，轮换时才不会碰到库）');
   return { dbFile, dir, keep };
 }
@@ -75,8 +75,8 @@ function backup(cfg, now) {
   return { file, removed, counts: chk.counts };
 }
 
-// 核对一份备份并做恢复演练。file 不给就是最新的一份
-function verify(cfg, file) {
+// 核对一份备份并做恢复演练。file 不给就是最新的一份。返回 Promise（恢复演练用 store 的就绪检查，store 的接口是异步的）
+async function verify(cfg, file) {
   if (!file) { const all = listBackups(cfg.dir); if (!all.length) throw new Error('在 ' + cfg.dir + ' 里没有找到备份'); file = path.join(cfg.dir, all[all.length - 1]); }
   const chk = checkFile(file);
   if (!chk.ok) return Object.assign({ file, restore: false }, chk);
@@ -86,7 +86,7 @@ function verify(cfg, file) {
     const copy = path.join(tmpDir, 'restore.db');
     fs.copyFileSync(file, copy);
     const st = createStore(copy);
-    try { const r = st.readiness(); restore = r.ok; if (!r.ok) chk.problems.push('恢复演练：就绪检查没过（' + r.failed.join('、') + '）'); } finally { st.close(); }
+    try { const r = await st.readiness(); restore = r.ok; if (!r.ok) chk.problems.push('恢复演练：就绪检查没过（' + r.failed.join('、') + '）'); } finally { await st.close(); }
   } catch (e) { chk.problems.push('恢复演练：打不开（' + String(e.message).slice(0, 120) + '）'); } finally { fs.rmSync(tmpDir, { recursive: true, force: true }); }
   return { file, ok: chk.problems.length === 0, restore, problems: chk.problems, counts: chk.counts };
 }
@@ -96,15 +96,15 @@ module.exports = { backupConfig, backup, verify, checkFile, listBackups };
 if (require.main === module) {
   process.umask(0o077); // 备份里有邮箱等个人信息：目录和文件只给运行它的用户
   const args = process.argv.slice(2);
-  try {
+  (async () => { try {
     const cfg = backupConfig(process.env);
     if (args[0] === '--verify') {
-      const r = verify(cfg, args[1]);
+      const r = await verify(cfg, args[1]);
       console.log(JSON.stringify({ t: new Date().toISOString(), msg: 'backup.verify', file: path.basename(r.file), ok: r.ok, restore: r.restore, counts: r.counts, problems: r.problems }));
       process.exit(r.ok ? 0 : 1);
     }
     if (args.length) throw new Error('用法：node tools/backup.js [--verify [备份文件]]');
     const r = backup(cfg);
     console.log(JSON.stringify({ t: new Date().toISOString(), msg: 'backup', file: path.basename(r.file), keep: cfg.keep, removed: r.removed, counts: r.counts }));
-  } catch (e) { console.error('备份：' + String(e && e.message ? e.message : e).slice(0, 300)); process.exit(1); }
+  } catch (e) { console.error('备份：' + String(e && e.message ? e.message : e).slice(0, 300)); process.exit(1); } })();
 }

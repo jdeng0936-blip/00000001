@@ -58,12 +58,12 @@ test('http：向配置的地址发一个 POST，带 Bearer 密钥和 JSON；对�
     await assert.rejects(s.send(MAIL), /邮件接口返回 503/);
     // 发件箱里的邮件经它发：成功记 sent，失败留着重试；错误说明里没有密钥
     const store = createStore(); status = 200;
-    store.enqueueMail({ kind: 'notice', to: 'li@example.com', subject: 's', body: 'b' });
+    await store.enqueueMail({ kind: 'notice', to: 'li@example.com', subject: 's', body: 'b' });
     assert.deepEqual(await deliverOutbox(store, s), { sent: 1, failed: 0, dropped: 0 });
-    status = 500; store.enqueueMail({ kind: 'notice', to: 'li@example.com', subject: 's2', body: 'b2' });
+    status = 500; await store.enqueueMail({ kind: 'notice', to: 'li@example.com', subject: 's2', body: 'b2' });
     assert.deepEqual(await deliverOutbox(store, s), { sent: 0, failed: 1, dropped: 0 });
-    const rows = store.listOutbox(); assert.deepEqual(rows.map((r) => r.status), ['sent', 'queued']); assert.ok(!JSON.stringify(rows).includes('key-123'));
-    store.close();
+    const rows = await store.listOutbox(); assert.deepEqual(rows.map((r) => r.status), ['sent', 'queued']); assert.ok(!JSON.stringify(rows).includes('key-123'));
+    await store.close();
   } finally { srv.close(); srv.closeAllConnections(); }
   const dead = createSender({ MAIL_SENDER: 'http', MAIL_FROM: 'a@b.co', MAIL_HTTP_URL: url, MAIL_HTTP_KEY: 'k' });
   await assert.rejects(dead.send(MAIL), '服务器关掉之后连不上，算失败');
@@ -161,11 +161,11 @@ test('smtp：TLS 直连，命令顺序正确，账号密码用 AUTH PLAIN（对�
     authLine = 'AUTH PLAIN LOGIN';
     // 对方的拒绝说明里带着收件地址：存进发件箱的错误说明里没有地址
     rejectAt = 'RCPT'; rejectText = '<li@example.com> user unknown (li@example.com)';
-    const st = createStore(); st.enqueueMail({ kind: 'notice', to: 'li@example.com', subject: 's', body: 'b' });
+    const st = createStore(); await st.enqueueMail({ kind: 'notice', to: 'li@example.com', subject: 's', body: 'b' });
     assert.deepEqual(await deliverOutbox(st, s), { sent: 0, failed: 1, dropped: 0 });
-    const errText = st.listOutbox()[0].lastError;
+    const errText = (await st.listOutbox())[0].lastError;
     assert.match(errText, /SMTP 第 \d 步被拒绝：550/); assert.ok(!errText.includes('li@example.com') && !errText.includes('@'), errText);
-    st.close(); rejectAt = null; rejectText = 'no';
+    await st.close(); rejectAt = null; rejectText = 'no';
     // 不信任这张证书（没有给 ca）：连接失败，不发任何命令
     const n = sessions.length;
     const strict = createSender(env, { helo: 'test.local' });

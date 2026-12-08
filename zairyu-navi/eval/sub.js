@@ -16,15 +16,15 @@ const set = JSON.parse(fs.readFileSync(path.join(__dirname, 'questions.json'), '
 const NOW = set.version;
 const PROFILE = { status: 'work', entry: '2026-11-18', addr: '2026-11-20', exp: '2027-11-20', ins: true };
 
-function open(dir, qid) {
+async function open(dir, qid) {
   if (!/^[A-Za-z0-9_-]+$/.test(qid)) throw new Error('题号不对：' + qid);
   const store = createStore(path.join(dir, qid + '.db'));
   const idFile = path.join(dir, qid + '.id');
-  let user = fs.existsSync(idFile) ? store.getUser(fs.readFileSync(idFile, 'utf8').trim()) : null;
+  let user = fs.existsSync(idFile) ? await store.getUser(fs.readFileSync(idFile, 'utf8').trim()) : null;
   if (!user) {
-    user = store.createUser();
+    user = await store.createUser();
     Object.assign(user.profile, PROFILE);
-    store.saveUser(user, 'eval.setup');
+    await store.saveUser(user, 'eval.setup');
     fs.writeFileSync(idFile, user.id);
   }
   return { store, user };
@@ -34,27 +34,31 @@ const [cmd, dir, ...rest] = process.argv.slice(2);
 if (!cmd || !dir) { console.error('用法见文件开头的说明'); process.exit(2); }
 fs.mkdirSync(dir, { recursive: true });
 if (cmd === 'setup') {
-  const store = createStore(); const user = store.createUser(); Object.assign(user.profile, PROFILE);
-  const eng = engineFor(store, user, NOW);
-  fs.writeFileSync(path.join(dir, 'system.txt'), systemPrompt(eng, NOW, { forms: FORMS }));
-  fs.writeFileSync(path.join(dir, 'tools.json'), JSON.stringify(toolDefsFor(FORMS), null, 1));
-  console.log('已写出 ' + path.join(dir, 'system.txt') + ' 和 tools.json；今天按 ' + NOW + ' 算' + (FORMS ? '；文书准备打开' : ''));
+  (async () => {
+    const store = createStore(); const user = await store.createUser(); Object.assign(user.profile, PROFILE);
+    const eng = await engineFor(store, user, NOW);
+    fs.writeFileSync(path.join(dir, 'system.txt'), systemPrompt(eng, NOW, { forms: FORMS }));
+    fs.writeFileSync(path.join(dir, 'tools.json'), JSON.stringify(toolDefsFor(FORMS), null, 1));
+    console.log('已写出 ' + path.join(dir, 'system.txt') + ' 和 tools.json；今天按 ' + NOW + ' 算' + (FORMS ? '；文书准备打开' : ''));
+  })();
 } else if (cmd === 'tool') {
   const [qid, name, json] = rest;
   let input; try { input = JSON.parse(json || '{}'); } catch { console.log(JSON.stringify({ error: '参数不是合法的 JSON' })); process.exit(0); }
-  const ctx = open(dir, qid);
-  // 和真实对话（assistant.chat）一样：这道题里调用过 suggest_providers 或 create_inquiry 之后，改数据的工具只准备改动、等用户确认
-  const taintFile = path.join(dir, qid + '.tainted'), c = { user: ctx.user, store: ctx.store, now: NOW, forms: FORMS };
-  try {
-    if (fs.existsSync(taintFile) && WRITE_TOOLS.has(name)) {
-      const pr = prepareWrite(name, input, c);
-      console.log(JSON.stringify({ pending: true, change: pr.text, note: '这项修改还没有生效：已经显示在用户的页面上，等用户自己点确认。请告诉用户在页面上确认，不要说已经记下或已经改好。' }, null, 1));
-    } else {
-      const out = execTool(name, input, c);
-      if (THIRD_PARTY_TOOLS.has(name)) fs.writeFileSync(taintFile, '1');
-      console.log(JSON.stringify(out, null, 1));
+  (async () => {
+    const ctx = await open(dir, qid);
+    // 和真实对话（assistant.chat）一样：这道题里调用过 suggest_providers 或 create_inquiry 之后，改数据的工具只准备改动、等用户确认
+    const taintFile = path.join(dir, qid + '.tainted'), c = { user: ctx.user, store: ctx.store, now: NOW, forms: FORMS };
+    try {
+      if (fs.existsSync(taintFile) && WRITE_TOOLS.has(name)) {
+        const pr = await prepareWrite(name, input, c);
+        console.log(JSON.stringify({ pending: true, change: pr.text, note: '这项修改还没有生效：已经显示在用户的页面上，等用户自己点确认。请告诉用户在页面上确认，不要说已经记下或已经改好。' }, null, 1));
+      } else {
+        const out = await execTool(name, input, c);
+        if (THIRD_PARTY_TOOLS.has(name)) fs.writeFileSync(taintFile, '1');
+        console.log(JSON.stringify(out, null, 1));
+      }
     }
-  }
-  catch (e) { console.log(JSON.stringify({ error: e.message })); }
-  ctx.store.close();
+    catch (e) { console.log(JSON.stringify({ error: e.message })); }
+    await ctx.store.close();
+  })();
 } else { console.error('不认识的命令：' + cmd); process.exit(2); }

@@ -237,31 +237,31 @@ const scrub = (e) => String(e && e.message ? e.message : e).replace(/[^\s<>"(),;
 // 把发件箱里到时间的邮件交给 sender。发不出去的按退避重试（次数和间隔在 store.markFailed）。
 // 一封一封地占下再发（store.claimNext）：占的时间只要比发一封最慢的情况长就够，一轮发多久都不会让另一个进程把同一封再发一遍。
 // 用 outbox、console 这两种本地方式时邮件原样留着；真实发信时验证码邮件发完就清掉正文和收件地址。
-// opts.prepare(row)：发之前再看一眼（提醒邮件用）。返回 null 表示不该发了，这封记为 dropped；返回 { subject, text, headers } 则按它发。
+// opts.prepare(row)：发之前再看一眼（提醒邮件用；可以返回 Promise）。返回 null 表示不该发了，这封记为 dropped；返回 { subject, text, headers } 则按它发。
 async function deliverOutbox(store, sender, opts) {
   const prepare = opts && opts.prepare;
   const lease = Math.max(10 * 60 * 1000, 4 * (sender.timeoutMs || 0));
   const seen = new Set();
   let sent = 0, failed = 0, dropped = 0;
   for (;;) {
-    const row = store.claimNext(lease);
+    const row = await store.claimNext(lease);
     if (!row || seen.has(row.id)) break; // 同一封在一轮里不发第二次
     seen.add(row.id);
     try {
       // 占位行不是邮件（见 store.enqueuePad）：不发，做完同样的读写就删掉
-      if (row.kind === 'pad') { await null; store.finishPad(row.id); continue; }
+      if (row.kind === 'pad') { await null; await store.finishPad(row.id); continue; }
       let m = { to: row.to, subject: row.subject, text: row.body, headers: row.headers || undefined };
       if (prepare) {
-        const p = prepare(row);
-        if (p === null) { store.dropMail(row.id, '发之前已不需要'); dropped++; continue; }
+        const p = await prepare(row); // 可以是异步的（billing、notifier、scheduler 的 prepare 都要读库）
+        if (p === null) { await store.dropMail(row.id, '发之前已不需要'); dropped++; continue; }
         if (p) {
           m = { to: row.to, subject: p.subject, text: p.text, headers: p.headers || undefined };
-          if (p.subject !== row.subject || p.text !== row.body) store.updateMail(row.id, { subject: p.subject, body: p.text, headers: p.headers });
+          if (p.subject !== row.subject || p.text !== row.body) await store.updateMail(row.id, { subject: p.subject, body: p.text, headers: p.headers });
         }
       }
       await sender.send(m);
-      store.markSent(row.id, !sender.dev); sent++;
-    } catch (e) { store.markFailed(row.id, scrub(e)); failed++; }
+      await store.markSent(row.id, !sender.dev); sent++;
+    } catch (e) { await store.markFailed(row.id, scrub(e)); failed++; }
   }
   return { sent, failed, dropped };
 }

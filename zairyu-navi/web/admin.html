@@ -16,7 +16,7 @@
   <p><button type="button" id="adm-go">进入</button> <span id="adm-msg" role="status"></span></p>
 </div>
 <div id="app" hidden>
-  <p><button type="button" id="tab-apps" aria-pressed="true">入驻申请</button> <button type="button" class="ghost" id="tab-providers" aria-pressed="false">服务商</button> <button type="button" class="ghost" id="tab-invoices" aria-pressed="false">账单</button> <button type="button" class="ghost" id="tab-gaps" aria-pressed="false">资料缺口</button>
+  <p><button type="button" id="tab-apps" aria-pressed="true">入驻申请</button> <button type="button" class="ghost" id="tab-providers" aria-pressed="false">服务商</button> <button type="button" class="ghost" id="tab-invoices" aria-pressed="false">账单</button> <button type="button" class="ghost" id="tab-gaps" aria-pressed="false">资料缺口</button> <button type="button" class="ghost" id="tab-ai" aria-pressed="false">AI 花费</button>
     <button type="button" class="ghost" id="run-now">现在跑一轮</button> <span id="run-msg" role="status"></span></p>
   <section id="sec-apps">
     <label for="app-status" class="mw220">状态</label>
@@ -34,6 +34,12 @@
     <div class="grid"><div><label for="gap-from">从</label><input id="gap-from" type="date"></div><div><label for="gap-to">到</label><input id="gap-to" type="date"></div></div>
     <p><button type="button" id="gap-go">查看</button> <span id="gap-msg" role="status"></span></p>
     <div id="gaps"></div>
+  </section>
+  <section id="sec-ai" hidden>
+    <p class="muted">助手每天（日本时间）按模型合计的请求数、token 数（含提示缓存的写入和读取）和估算花费（按 src/aicost.js 的价目表算，以 Anthropic 控制台的账单为准）。没有账号，也没有对话内容；保存 400 天。</p>
+    <div class="grid"><div><label for="ai-from">从</label><input id="ai-from" type="date"></div><div><label for="ai-to">到</label><input id="ai-to" type="date"></div></div>
+    <p><button type="button" id="ai-go">查看</button> <span id="ai-msg" role="status"></span></p>
+    <div id="ai"></div>
   </section>
 </div>
 </main>

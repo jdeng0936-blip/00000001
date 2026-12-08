@@ -15,18 +15,23 @@ const reviewerToken = 'e2e-reviewer-token-0123456789';
 // allowDirectProvider：前面几步用管理员直接入驻的服务商（只有测试里开）；forms、allowDirectConfirm：打开文书准备，直接入驻的行政书士也能确认（只有测试里开）；notify：新咨询通知不延迟，跑一轮就排
 // E2E_DB：数据库文件的位置。只有一处用到：把刚找回的登录改成 25 小时前的，模拟过了冷静期（服务器的时钟不动，提醒的“今天”才对得上）
 const app = createApp({ dbFile: path.join(dir, 'e2e.db'), adminToken, adminTokens: { e2e: reviewerToken }, allowDirectProvider: true, forms: true, allowDirectConfirm: true, notify: { delayMin: 0, intervalMin: 1 }, appUrl: () => 'http://127.0.0.1:' + app.server.address().port });
-const finish = (code) => {
+const finish = async (code) => {
   app.server.close(); app.server.closeAllConnections();
-  try { app.store.close(); } catch (e) { /* 已经关了 */ }
+  try { await app.store.close(); } catch (e) { /* 已经关了 */ }
   fs.rmSync(dir, { recursive: true, force: true });
   process.exit(code);
 };
 // 资料缺口（kb_gaps）：e2e 的服务器没有接模型，先经 store 记一条“今天、A 类、提到 4-9”，管理后台那一步读它（真的对话路径在 test/server-kbgap.test.js）
-app.store.bumpKbGap(new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10), 'A', '4-9');
-app.server.listen(0, '127.0.0.1', () => {
+// store 的方法返回 Promise：两笔都记好以后再起服务器
+const seed = async () => {
+  await app.store.bumpKbGap(new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10), 'A', '4-9');
+  // 助手的用量（ai_usage）：同样先经 store 记一笔（今天、claude-sonnet-5-5、1 句、0.0123 美元），管理后台“AI 花费”那一步读它（真的对话路径在 test/phase0.test.js）
+  await app.store.recordAiUsage(null, new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10), 'claude-sonnet-5-5', { requests: 2, input_tokens: 3000, output_tokens: 200, cache_creation_input_tokens: 0, cache_read_input_tokens: 20000 }, 12300);
+};
+seed().then(() => app.server.listen(0, '127.0.0.1', () => {
   const base = 'http://127.0.0.1:' + app.server.address().port;
   console.log('端到端：服务器在 ' + base + '，数据库在 ' + dir);
   const child = spawn(process.execPath, [path.join(__dirname, 'browser.js')], { stdio: 'inherit', env: Object.assign({}, process.env, { BASE: base, ADMIN_TOKEN: adminToken, E2E_REVIEWER_TOKEN: reviewerToken, E2E_DB: path.join(dir, 'e2e.db') }) });
   child.on('error', (e) => { console.error('端到端没有跑起来：', e.message); finish(1); });
   child.on('exit', (code) => finish(code == null ? 1 : code));
-});
+}), (e) => { console.error('端到端没有跑起来：', e.message); finish(1); });

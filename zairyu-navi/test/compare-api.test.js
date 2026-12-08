@@ -15,7 +15,7 @@ async function start(opts) {
     return { status: r.status, body: text && /json/.test(r.headers.get('content-type') || '') ? JSON.parse(text) : text };
   };
   const newUser = async () => (await call('POST', '/api/users', { accept: V })).body;
-  return { app, call, newUser, stop: () => { app.server.close(); app.store.close(); } };
+  return { app, call, newUser, stop: async () => { app.server.close(); await app.store.close(); } };
 }
 
 test('GET /api/compare/meta：维度、重点（和 validate 的名单一致）、依据的标签和图例，不用登录', async () => {
@@ -80,7 +80,7 @@ test('GET /api/users/:id/compare/:kind：按这个人选的重点排列；?by= �
   } finally { s.stop(); }
   const s2 = await start({ termsVersion: '2099-01-01' });
   try {
-    const u = s2.app.store.createUser('2000-01-01');
+    const u = await s2.app.store.createUser('2000-01-01');
     assert.equal((await s2.call('GET', `/api/users/${u.id}/compare/goals`, null, u.token)).status, 409, '没同意新条款时不能看');
   } finally { s2.stop(); }
 });

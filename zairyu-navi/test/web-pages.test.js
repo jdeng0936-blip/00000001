@@ -71,3 +71,21 @@ test('多方案比较的页面（web/compare.js）：只画服务器给的结果
   assert.match(js, /l\.href="\/compare\.css"/, '比较的样式也是点了才加载'); assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8'), /compare\.(css|js)/); assert.match(js, /"\/compare\/"\+kind/);
   assert.match(idx, /id="f-prio"/, '“我的情况”里能选你最看重什么');
 });
+
+test('日语考试的页面（web/exams.js）：点开才加载；只画服务器给的资料和自测，不拼 HTML；没有推荐、排名、通过率的说法；不记受验番号；资料日期标待核实；服务商链接写明含推广', () => {
+  const { assertNoRank } = require('./no-judgment');
+  const ex = fs.readFileSync(path.join(__dirname, '..', 'web', 'exams.js'), 'utf8');
+  const idx = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8'), js = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.js'), 'utf8');
+  assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|style=|setAttribute\(\s*["']style/.test(ex), 'exams.js 不拼 HTML、不写内联样式');
+  assert.doesNotMatch(idx, /exams\.js/, '不在首页的 script 里'); assert.match(js, /s\.src="\/exams\.js"/);
+  assert.match(idx, /<div class="view" id="v-exams">/); assert.doesNotMatch(idx, /<nav[^>]*>[\s\S]*href="#exams"[\s\S]*<\/nav>/, '不占导航');
+  for (const s of ex.match(/"[^"\n]*[一-鿿][^"\n]*"/g) || []) assertNoRank(s, 'web/exams.js');
+  assert.doesNotMatch(ex, /hspPoints|levelToProfile|\/\^\\d\{7/, '不含规则（积分、换算、号码检查都在服务器）');
+  assert.match(ex, /备注（不要写受验番号、准考证号）/);
+  assert.match(ex, /待核实＝我们还没对照官网核对，请以官网为准/);
+  assert.match(ex, /我核对过官网，记为我填的/); assert.match(ex, /请先打开官网/);
+  assert.match(ex, /自测/); assert.match(ex, /不保证考试结果/);
+  assert.match(ex, /找“日语学习”类服务商（含推广）/); assert.match(ex, /#providers\?cat=jplang/);
+  assert.ok(ex.indexOf('免费的学习资源') < ex.indexOf('找“日语学习”类服务商'), '服务商链接在免费资源下面');
+  assert.match(ex, /用这个结果更新“我的情况”里的日语水平/); assert.match(ex, /allowDowngrade:true/, '比原来低的先问再改');
+});

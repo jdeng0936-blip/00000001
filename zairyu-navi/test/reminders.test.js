@@ -42,22 +42,22 @@ async function start(opts) {
     },
     // 更换、解除之前验证原来的邮箱，返回确认 proof
     proveOld: async (u, action) => {
-      const old = app.store.getEmail(u.id).email;
+      const old = (await app.store.getEmail(u.id)).email;
       const r = await call('POST', `/api/users/${u.id}/email/old`, { action }, u.token);
       assert.equal(r.status, 202, JSON.stringify(r.body));
       await app.deliver();
-      const v = await call('POST', `/api/users/${u.id}/email/old/verify`, { action, challengeId: r.body.challengeId, code: s.codeTo(old) }, u.token);
+      const v = await call('POST', `/api/users/${u.id}/email/old/verify`, { action, challengeId: r.body.challengeId, code: await s.codeTo(old) }, u.token);
       assert.equal(v.status, 200, JSON.stringify(v.body));
       return v.body.proof;
     },
-    codeTo: (email) => /验证码：(\d{6})/.exec(app.store.listOutbox({ to: email }).filter((m) => m.kind === 'code').pop().body)[1],
-    unbind: async (u) => call('DELETE', `/api/users/${u.id}/email`, app.store.getEmail(u.id) ? { proof: await s.proveOld(u, 'remove') } : null, u.token),
+    codeTo: async (email) => /验证码：(\d{6})/.exec((await app.store.listOutbox({ to: email })).filter((m) => m.kind === 'code').pop().body)[1],
+    unbind: async (u) => call('DELETE', `/api/users/${u.id}/email`, await app.store.getEmail(u.id) ? { proof: await s.proveOld(u, 'remove') } : null, u.token),
     bind: async (u, email) => {
-      const proof = app.store.getEmail(u.id) ? await s.proveOld(u, 'change') : undefined;
+      const proof = await app.store.getEmail(u.id) ? await s.proveOld(u, 'change') : undefined;
       const r = await call('POST', `/api/users/${u.id}/email`, { email, consent: true, proof }, u.token);
       assert.equal(r.status, 202, JSON.stringify(r.body));
       await app.deliver();
-      const code = s.codeTo(email);
+      const code = await s.codeTo(email);
       const v = await call('POST', `/api/users/${u.id}/email/verify`, { challengeId: r.body.challengeId, code, proof }, u.token);
       assert.equal(v.status, 200, JSON.stringify(v.body));
       return v.body;
@@ -65,10 +65,10 @@ async function start(opts) {
     optIn: async (u, on) => call('PUT', `/api/users/${u.id}/email/reminders`, { on: on !== false }, u.token),
     // 绑定邮箱并打开提醒的账号
     ready: async (email, profile) => { const u = await s.newUser(profile); await s.bind(u, email); assert.equal((await s.optIn(u)).status, 200); return u; },
-    mails: (to) => app.store.listOutbox(to ? { to } : {}).filter((m) => m.kind === 'reminder'),
+    mails: async (to) => (await app.store.listOutbox(to ? { to } : {})).filter((m) => m.kind === 'reminder'),
     // 跑一轮并发掉
-    run: async () => { const r = app.remind(); await app.deliver(); return r; },
-    stop: async () => { await app.deliver(); app.server.close(); app.server.closeAllConnections(); app.store.close(); }
+    run: async () => { const r = await app.remind(); await app.deliver(); return r; },
+    stop: async () => { await app.deliver(); app.server.close(); app.server.closeAllConnections(); await app.store.close(); }
   };
   return s;
 }
@@ -84,7 +84,7 @@ test('默认不发：没绑定邮箱、绑定了但没打开提醒，都不发�
     assert.deepEqual((await s.call('GET', `/api/users/${b.id}/email`, null, b.token)).body, { email: 'b***@example.com', verified: true, remindOptIn: false });
     assert.deepEqual(await s.run(), { users: 0, mails: 0, items: 0, errors: 0 });
     for (let i = 0; i < 9; i++) { s.advance(DAY); await s.run(); }
-    assert.equal(s.mails().length, 0);
+    assert.equal((await s.mails()).length, 0);
     // 开关要明确的 true 或 false，要登录
     assert.equal((await s.call('PUT', `/api/users/${b.id}/email/reminders`, { on: 'yes' }, b.token)).status, 422);
     assert.equal((await s.call('PUT', `/api/users/${b.id}/email/reminders`, { on: true })).status, 401);
@@ -92,9 +92,9 @@ test('默认不发：没绑定邮箱、绑定了但没打开提醒，都不发�
     assert.deepEqual((await s.optIn(b)).body, { remindOptIn: true });
     assert.deepEqual((await s.optIn(b, false)).body, { remindOptIn: false });
     // 留痕只记开关，不记邮箱
-    const audit = s.app.store.auditRows().filter((r) => r.action === 'email.remind');
+    const audit = (await s.app.store.auditRows()).filter((r) => r.action === 'email.remind');
     assert.deepEqual(audit.map((r) => r.detail), ['{"on":true}', '{"on":false}']);
-    assert.ok(!JSON.stringify(s.app.store.auditRows()).includes('example.com'));
+    assert.ok(!JSON.stringify(await s.app.store.auditRows()).includes('example.com'));
   } finally { await s.stop(); }
 });
 
@@ -103,7 +103,7 @@ test('绑定时可以顺便打开提醒（remindOptIn: true）；换绑邮箱后
   try {
     const u = await s.newUser(), E = `/api/users/${u.id}/email`;
     const r = await s.call('POST', E, { email: 'a@example.com', consent: true }, u.token); await s.app.deliver();
-    const code = /验证码：(\d{6})/.exec(s.app.store.listOutbox({ to: 'a@example.com' }).pop().body)[1];
+    const code = /验证码：(\d{6})/.exec((await s.app.store.listOutbox({ to: 'a@example.com' })).pop().body)[1];
     assert.deepEqual((await s.call('POST', E + '/verify', { challengeId: r.body.challengeId, code, remindOptIn: true }, u.token)).body, { email: 'a***@example.com', verified: true, remindOptIn: true });
     s.advance(2 * MIN);
     assert.equal((await s.bind(u, 'new@example.com')).remindOptIn, false, '新邮箱没有同意过收提醒');
@@ -121,7 +121,7 @@ test('法定期限在 7 天前、1 天前、当天各发一封，每封只发一
       for (let k = 0; k < 3; k++) { const r = await s.run(); if (r.mails) sent.push([day, r.items]); }
     }
     assert.deepEqual(sent, [[27, 1], [33, 1], [34, 1]], '只在 11 月 27 日（前 7 天）、12 月 3 日（前 1 天）、12 月 4 日（当天）各发一封');
-    const m = s.mails('li@example.com');
+    const m = await s.mails('li@example.com');
     assert.deepEqual(m.map((x) => x.status), ['sent', 'sent', 'sent']);
     assert.deepEqual(m.map((x) => x.subject), ['【在留导航】有 1 件事快到期限', '【在留导航】有 1 件事明天到期', '【在留导航】有 1 件事今天到期']);
     assert.match(m[0].body, /1\. 2026年12月4日（还有 7 天）\n {3}住民登记：定下住所后14天内到区役所办理/);
@@ -138,7 +138,7 @@ test('法定期限在 7 天前、1 天前、当天各发一封，每封只发一
       assert.doesNotMatch(x.body, /2028|就劳|技术|年末调整|确定申告/, '不到期的提醒和概况不写进邮件');
     }
     // 账本：三档各一行，都发出去了
-    assert.deepEqual(s.app.store.listReminderSends(u.id).map((r) => [r.due, r.stage, r.status]), [['2026-12-04', 7, 'sent'], ['2026-12-04', 1, 'sent'], ['2026-12-04', 0, 'sent']]);
+    assert.deepEqual((await s.app.store.listReminderSends(u.id)).map((r) => [r.due, r.stage, r.status]), [['2026-12-04', 7, 'sent'], ['2026-12-04', 1, 'sent'], ['2026-12-04', 0, 'sent']]);
     // 这些头能拼成一封合规的邮件
     assert.match(buildMessage({ to: 'li@example.com', subject: m[0].subject, text: m[0].body, headers: m[0].headers }, 'no-reply@example.jp'), /\r\nList-Unsubscribe: <https:\/\/navi\.example\.jp\/api\/unsubscribe\?t=[\w-]+>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n/);
   } finally { await s.stop(); }
@@ -151,7 +151,7 @@ test('事件期限的邮件带法条和官方页面的链接；同一轮到期�
     // 11 月 20 日换工作：14 天期限也是 12 月 4 日
     assert.equal((await s.call('POST', `/api/users/${u.id}/events`, { type: 'job_change', date: '2026-11-20' }, u.token)).status, 201);
     assert.deepEqual(await s.run(), { users: 1, mails: 1, items: 2, errors: 0 });
-    const m = s.mails('li@example.com');
+    const m = await s.mails('li@example.com');
     assert.equal(m.length, 1, '两件事一封邮件');
     assert.equal(m[0].subject, '【在留导航】有 2 件事快到期限');
     assert.match(m[0].body, /1\. 2026年12月4日（还有 7 天）\n {3}住民登记/);
@@ -168,8 +168,8 @@ test('事件期限的邮件带法条和官方页面的链接；同一轮到期�
       const shown = (await s.call('GET', `/api/users/${h.id}/reminders`, null, h.token)).body.find((r) => r.tag === '事件').text;
       assert.notEqual(shown, (await s.call('GET', `/api/users/${u.id}/reminders`, null, u.token)).body.find((r) => r.tag === '事件').text);
       await s.run();
-      assert.equal(block(s.mails(st + '@example.com')[0].body), block(m[0].body), st);
-      assert.doesNotMatch(s.mails(st + '@example.com')[0].body, /高度专门职|1号ハ|学校、机构：/);
+      assert.equal(block((await s.mails(st + '@example.com'))[0].body), block(m[0].body), st);
+      assert.doesNotMatch((await s.mails(st + '@example.com'))[0].body, /高度专门职|1号ハ|学校、机构：/);
     }
   } finally { await s.stop(); }
 });
@@ -184,8 +184,8 @@ test('每天变日期的“提醒”（现在是年末调整的时期、路线�
     assert.ok(texts.some((r) => /^现在是年末调整的时期/.test(r.text) && r.date === '2026-11-27'), '接口里有这条“今天”的提醒');
     assert.ok(texts.some((r) => r.tag === '习惯'));
     for (let i = 0; i < 6; i++) { assert.equal((await s.run()).mails, 0); s.advance(DAY); }
-    assert.equal(s.mails().length, 0);
-    assert.deepEqual(s.app.store.listReminderSends(u.id), []);
+    assert.equal((await s.mails()).length, 0);
+    assert.deepEqual(await s.app.store.listReminderSends(u.id), []);
   } finally { await s.stop(); }
 });
 
@@ -197,25 +197,25 @@ test('同时跑、重复跑、重启、两个进程用同一个数据库：同�
     // 另一个“进程”：对着同一个文件另开一个连接和定时任务
     const store2 = createStore(file, { clock: s.clock });
     const other = createScheduler({ store: store2, clock: s.clock, appUrl: APP });
-    const got = [s.app.remind(), other.runOnce(), s.app.remind(), other.runOnce()];
+    const got = [await s.app.remind(), await other.runOnce(), await s.app.remind(), await other.runOnce()];
     assert.deepEqual(got.map((r) => r.mails), [1, 0, 0, 0]);
     // 两边同时发件：谁先认领谁发
     const seen = [];
     const rec = { name: 'rec', dev: true, send: async (m) => { seen.push(m.subject); } };
     await Promise.all([deliverOutbox(store2, rec), deliverOutbox(store2, rec), s.app.deliver()]);
-    assert.equal(s.mails('li@example.com').length, 1);
-    assert.equal(s.mails('li@example.com')[0].status, 'sent');
+    assert.equal((await s.mails('li@example.com')).length, 1);
+    assert.equal((await s.mails('li@example.com'))[0].status, 'sent');
     assert.ok(seen.length <= 1, '同一封不会被两边各发一次');
-    store2.close();
+    await store2.close();
     // 重启：账本在库里，再跑不重发
     await s.stop();
     s = await start({ dbFile: file });
     assert.deepEqual(await s.run(), { users: 1, mails: 0, items: 0, errors: 0 });
-    assert.equal(s.mails('li@example.com').length, 1);
+    assert.equal((await s.mails('li@example.com')).length, 1);
     // 主键拦住重复：直接再占同一档，占不到
-    const row = s.app.store.listReminderSends(u.id)[0];
-    assert.equal(s.app.store.claimReminder(u.id, row.rkey, row.due, row.stage, 'queued'), false);
-    assert.equal(s.app.store.listReminderSends(u.id).filter((r) => r.stage === 7).length, 1);
+    const row = (await s.app.store.listReminderSends(u.id))[0];
+    assert.equal(await s.app.store.claimReminder(u.id, row.rkey, row.due, row.stage, 'queued'), false);
+    assert.equal((await s.app.store.listReminderSends(u.id)).filter((r) => r.stage === 7).length, 1);
     await s.stop();
   } finally { fs.rmSync(path.dirname(file), { recursive: true, force: true }); }
 });
@@ -225,13 +225,13 @@ test('停机几天后恢复、或快到期才打开提醒：只补一封，错�
   try {
     const u = await s.ready('li@example.com');
     assert.equal((await s.run()).mails, 1);
-    assert.match(s.mails()[0].body, /（还有 3 天）/);
+    assert.match((await s.mails())[0].body, /（还有 3 天）/);
     assert.equal((await s.run()).mails, 0);
     s.advance(3 * DAY); // 直接到 12 月 4 日当天（12 月 3 日那一轮没跑）
     assert.equal((await s.run()).mails, 1);
-    assert.match(s.mails()[1].body, /（今天到期）/);
-    assert.equal(s.mails().length, 2, '不补发“前 1 天”那封');
-    assert.deepEqual(s.app.store.listReminderSends(u.id).map((r) => [r.stage, r.status]), [[7, 'sent'], [1, 'skipped'], [0, 'sent']]);
+    assert.match((await s.mails())[1].body, /（今天到期）/);
+    assert.equal((await s.mails()).length, 2, '不补发“前 1 天”那封');
+    assert.deepEqual((await s.app.store.listReminderSends(u.id)).map((r) => [r.stage, r.status]), [[7, 'sent'], [1, 'skipped'], [0, 'sent']]);
     s.advance(DAY); assert.equal((await s.run()).mails, 0, '过期之后不发');
   } finally { await s.stop(); }
 });
@@ -247,14 +247,14 @@ test('办完的任务、删掉的事件、改了日期的期限不再发；改�
     assert.equal((await s.call('DELETE', `/api/users/${u.id}/events/${ev.id}`, null, u.token)).status, 204);
     s.advance(6 * DAY); assert.equal((await s.run()).mails, 0, '前 1 天不发');
     s.advance(DAY); assert.equal((await s.run()).mails, 0, '当天不发');
-    assert.equal(s.mails().length, 1);
+    assert.equal((await s.mails()).length, 1);
     // 改了日期：撤销完成，把定下住所的日期改成 11 月 27 日（期限变成 12 月 11 日，这时还有 7 天）
     await s.call('PUT', `/api/users/${u.id}/tasks/1-1/done`, { done: false }, u.token);
     await s.call('PATCH', `/api/users/${u.id}/profile`, { addr: '2026-11-27' }, u.token);
     const r = await s.run();
     assert.deepEqual([r.mails, r.items], [1, 1]);
-    assert.match(s.mails()[1].body, /2026年12月11日（还有 7 天）/);
-    assert.equal(s.app.store.listReminderSends(u.id).filter((x) => x.due === '2026-12-04' && x.stage < 7).length, 0, '旧日期剩下的档没有发');
+    assert.match((await s.mails())[1].body, /2026年12月11日（还有 7 天）/);
+    assert.equal((await s.app.store.listReminderSends(u.id)).filter((x) => x.due === '2026-12-04' && x.stage < 7).length, 0, '旧日期剩下的档没有发');
   } finally { await s.stop(); }
 });
 
@@ -270,12 +270,12 @@ test('排队等重试期间办完了、退订了、换了邮箱：到时候不�
     for (const x of [a, b, c, d]) await t.call('POST', `/api/users/${x.id}/events`, { type: 'job_change', date: '2026-11-20' }, x.token);
     got.length = 0;
     assert.deepEqual(await t.run(), { users: 4, mails: 4, items: 8, errors: 0 });
-    assert.deepEqual(t.mails().map((m) => [m.status, m.tries]), [['queued', 1], ['queued', 1], ['queued', 1], ['queued', 1]]);
-    assert.ok(t.mails().every((m) => /550 <［邮箱］> 暂时不收/.test(m.lastError)), '失败有记录，记录里没有邮箱');
+    assert.deepEqual((await t.mails()).map((m) => [m.status, m.tries]), [['queued', 1], ['queued', 1], ['queued', 1], ['queued', 1]]);
+    assert.ok((await t.mails()).every((m) => /550 <［邮箱］> 暂时不收/.test(m.lastError)), '失败有记录，记录里没有邮箱');
     // 等重试的一分钟里：a 两件都办完，b 退订，c 换了邮箱，d 只办完住民登记
     await t.call('PUT', `/api/users/${a.id}/tasks/1-1/done`, { done: true }, a.token);
     for (const ev of (await t.call('GET', `/api/users/${a.id}/events`, null, a.token)).body) await t.call('DELETE', `/api/users/${a.id}/events/${ev.id}`, null, a.token);
-    const tokenB = /unsubscribe\?t=([\w-]+)/.exec(t.mails('b@example.com')[0].body)[1];
+    const tokenB = /unsubscribe\?t=([\w-]+)/.exec((await t.mails('b@example.com'))[0].body)[1];
     assert.equal((await t.call('POST', '/api/unsubscribe?t=' + tokenB)).status, 200);
     t.advance(61 * 1000);
     await t.bind(c, 'c2@example.com');
@@ -287,11 +287,11 @@ test('排队等重试期间办完了、退订了、换了邮箱：到时候不�
     assert.deepEqual(rem.map((m) => m.to), ['d@example.com'], '只有 d 收到');
     assert.equal(rem[0].subject, '【在留导航】有 1 件事快到期限');
     assert.ok(!rem[0].text.includes('住民登记') && rem[0].text.includes('所属机关有变动'), '办完的那件不在邮件里');
-    const st = (x) => t.app.store.listReminderSends(x.id).map((r) => r.status).sort();
-    assert.deepEqual(st(a), ['dropped', 'dropped'], '办完了的：记为 dropped');
-    assert.deepEqual(st(b), [], '退订的：没发出去的这一档不记账（再打开提醒时还能排上）'); assert.deepEqual(st(c), [], '换了邮箱的也一样');
-    assert.deepEqual(st(d), ['sent', 'sent']);
-    const rows = t.app.store.listOutbox().filter((m) => m.kind === 'reminder');
+    const st = async (x) => (await t.app.store.listReminderSends(x.id)).map((r) => r.status).sort();
+    assert.deepEqual(await st(a), ['dropped', 'dropped'], '办完了的：记为 dropped');
+    assert.deepEqual(await st(b), [], '退订的：没发出去的这一档不记账（再打开提醒时还能排上）'); assert.deepEqual(await st(c), [], '换了邮箱的也一样');
+    assert.deepEqual(await st(d), ['sent', 'sent']);
+    const rows = (await t.app.store.listOutbox()).filter((m) => m.kind === 'reminder');
     assert.deepEqual(rows.map((m) => m.status).sort(), ['dropped', 'dropped', 'dropped', 'sent']);
     assert.ok(rows.filter((m) => m.status === 'dropped').every((m) => m.body === '' && m.to === ''), '不发的邮件不留正文和地址');
     assert.equal(rows.find((m) => m.status === 'sent').body, rem[0].text, '发件箱里留的是实际发出去的那一版');
@@ -308,23 +308,23 @@ test('发送失败：按 1 分钟、5 分钟、30 分钟、2 小时、12 小时�
   try {
     const u = await s.ready('li@example.com');
     assert.equal((await s.run()).mails, 1);
-    const one = () => s.mails('li@example.com')[0];
-    assert.deepEqual([one().status, one().tries], ['queued', 1]);
-    await s.run(); assert.equal(one().tries, 1, '没到重试时间不重发');
+    const one = async () => (await s.mails('li@example.com'))[0];
+    assert.deepEqual([(await one()).status, (await one()).tries], ['queued', 1]);
+    await s.run(); assert.equal((await one()).tries, 1, '没到重试时间不重发');
     s.advance(MIN + 1000); fail = false; await s.run();
-    assert.deepEqual([one().status, one().tries, got.length], ['sent', 2, 1], '一分钟后重试成功，只发了一封');
-    assert.equal(s.app.store.listReminderSends(u.id).length, 1, '账本还是一行');
-    assert.equal(s.app.store.listReminderSends(u.id)[0].status, 'sent');
+    assert.deepEqual([(await one()).status, (await one()).tries, got.length], ['sent', 2, 1], '一分钟后重试成功，只发了一封');
+    assert.equal((await s.app.store.listReminderSends(u.id)).length, 1, '账本还是一行');
+    assert.equal((await s.app.store.listReminderSends(u.id))[0].status, 'sent');
     await s.run(); assert.equal(got.length, 1);
 
     // 另一个账号：一直失败
     fail = true;
     const v = await s.ready('wang@example.com');
     await s.run();
-    const two = () => s.mails('wang@example.com')[0];
-    for (const waitMin of [1, 5, 30, 120, 720]) { assert.equal(two().status, 'queued'); s.advance(waitMin * MIN + 1000); await s.app.deliver(); }
-    assert.deepEqual([two().status, two().tries, two().lastError], ['failed', 6, '连不上']);
-    assert.equal(s.app.store.listReminderSends(v.id)[0].status, 'failed', '账本里记下没发成');
+    const two = async () => (await s.mails('wang@example.com'))[0];
+    for (const waitMin of [1, 5, 30, 120, 720]) { assert.equal((await two()).status, 'queued'); s.advance(waitMin * MIN + 1000); await s.app.deliver(); }
+    assert.deepEqual([(await two()).status, (await two()).tries, (await two()).lastError], ['failed', 6, '连不上']);
+    assert.equal((await s.app.store.listReminderSends(v.id))[0].status, 'failed', '账本里记下没发成');
     fail = false; s.advance(DAY); await s.app.deliver();
     assert.equal(got.length, 1, '到上限之后不再重试');
     assert.equal((await s.run()).mails, 0, '这一档不重新排');
@@ -342,7 +342,7 @@ test('拖到下一档的日子才轮到重试：旧的那封不发，由当天�
     const r = await s.run();
     assert.equal(r.mails, 1);
     assert.deepEqual(got.map((m) => m.subject), ['【在留导航】有 1 件事明天到期'], '只收到前 1 天这一封');
-    assert.deepEqual(s.mails().map((m) => m.status), ['dropped', 'sent']);
+    assert.deepEqual((await s.mails()).map((m) => m.status), ['dropped', 'sent']);
   } finally { await s.stop(); }
 });
 
@@ -351,7 +351,7 @@ test('退订：邮件里的链接不用登录；GET 只显示确认页不改任�
   try {
     const u = await s.ready('li@example.com');
     await s.run();
-    const link = /https:\/\/navi\.example\.jp(\/api\/unsubscribe\?t=[\w-]+)/.exec(s.mails()[0].body)[1];
+    const link = /https:\/\/navi\.example\.jp(\/api\/unsubscribe\?t=[\w-]+)/.exec((await s.mails())[0].body)[1];
     const E = `/api/users/${u.id}/email`;
     // GET：确认页，带一个 POST 的表单，不改开关（邮件服务预先打开链接不会让人退订）
     const page = await s.call('GET', link);
@@ -376,9 +376,9 @@ test('退订：邮件里的链接不用登录；GET 只显示确认页不改任�
     assert.equal(unknownGet.text.length, page.text.length, '令牌存不存在，确认页都一样');
     // 之后不再发
     for (let i = 0; i < 8; i++) { s.advance(DAY); assert.equal((await s.run()).mails, 0); }
-    assert.equal(s.mails().length, 1);
+    assert.equal((await s.mails()).length, 1);
     // 留痕：记了退订，没有令牌和邮箱
-    const audit = JSON.stringify(s.app.store.auditRows());
+    const audit = JSON.stringify(await s.app.store.auditRows());
     assert.match(audit, /email\.unsubscribe/); assert.ok(!audit.includes(link.split('t=')[1]) && !audit.includes('example.com'));
     // 在设置里重新打开之后恢复；旧邮件里的链接仍然能退订
     assert.equal((await s.optIn(u)).status, 200);
@@ -398,14 +398,14 @@ test('在设置里关掉提醒、解除绑定、删除账号：排着队的提�
     assert.equal((await s.run()).mails, 3);
     assert.equal((await s.optIn(a, false)).status, 200);
     assert.equal((await s.unbind(b)).status, 204);
-    assert.equal(s.app.store.emailFootprint(c.id, 'c@example.com').reminders, 1);
+    assert.equal((await s.app.store.emailFootprint(c.id, 'c@example.com')).reminders, 1);
     assert.equal((await s.call('DELETE', `/api/users/${c.id}`, null, c.token)).status, 204);
-    assert.deepEqual(s.app.store.emailFootprint(c.id, 'c@example.com'), { sessions: 0, emails: 0, challenges: 0, outbox: 0, reminders: 0, rate: 0 });
+    assert.deepEqual(await s.app.store.emailFootprint(c.id, 'c@example.com'), { sessions: 0, emails: 0, challenges: 0, outbox: 0, reminders: 0, rate: 0 });
     hold = false; s.advance(2 * MIN); await s.app.deliver();
     for (let i = 0; i < 8; i++) { s.advance(DAY); await s.run(); }
     assert.deepEqual(got, [], '三个人都没有收到');
-    assert.deepEqual(s.app.store.listReminderSends(a.id).filter((r) => r.status === 'queued' || r.status === 'sent'), []);
-    assert.ok(!JSON.stringify(s.app.store.listOutbox()).includes('b@example.com'), '解除绑定后发件箱里没有这个地址');
+    assert.deepEqual((await s.app.store.listReminderSends(a.id)).filter((r) => r.status === 'queued' || r.status === 'sent'), []);
+    assert.ok(!JSON.stringify(await s.app.store.listOutbox()).includes('b@example.com'), '解除绑定后发件箱里没有这个地址');
   } finally { await s.stop(); }
 });
 
@@ -415,7 +415,7 @@ test('到期日按日本时间的日历日算，和服务器所在时区无关�
   try {
     await s.ready('li@example.com');
     assert.equal((await s.run()).mails, 1, '日本已经是 27 日');
-    assert.match(s.mails()[0].body, /2026年12月4日（还有 7 天）/);
+    assert.match((await s.mails())[0].body, /2026年12月4日（还有 7 天）/);
   } finally { await s.stop(); }
   // 日本时间 11 月 26 日 23:30（UTC 26 日 14:30）：还有 8 天，不发；过了日本时间零点才发
   const e = await start({ t0: Date.parse('2026-11-26T14:30:00Z') });
@@ -425,7 +425,7 @@ test('到期日按日本时间的日历日算，和服务器所在时区无关�
     e.advance(31 * MIN); assert.equal((await e.run()).mails, 1);
     // 当天那一封：日本时间 12 月 4 日 00:10 就算当天
     e.advance(Date.parse('2026-12-03T15:10:00Z') - e.clock()); await e.run();
-    assert.match(e.mails().pop().body, /2026年12月4日（今天到期）/);
+    assert.match((await e.mails()).pop().body, /2026年12月4日（今天到期）/);
   } finally { await e.stop(); }
 });
 
@@ -528,10 +528,10 @@ test('npm run remind：跑一轮就退出，只打印数量；设置不全时不
     const b = run();
     assert.equal(b.status, 0); assert.match(b.stdout, /新排了 0 封/);
     const store = createStore(file);
-    const mails = store.listOutbox({ to: 'cli@example.com' }).filter((m) => m.kind === 'reminder');
+    const mails = (await store.listOutbox({ to: 'cli@example.com' })).filter((m) => m.kind === 'reminder');
     assert.equal(mails.length, 1); assert.equal(mails[0].status, 'sent'); assert.match(mails[0].body, /（还有 3 天）/); assert.ok(mails[0].body.includes('https://navi.example.jp/api/unsubscribe?t='));
-    assert.equal(store.listReminderSends(u.id).length, 1);
-    store.close();
+    assert.equal((await store.listReminderSends(u.id)).length, 1);
+    await store.close();
     // 设置不全：不跑，退出码非 0，说清楚缺什么
     const bad = run({ MAIL_SENDER: 'smtp' });
     assert.notEqual(bad.status, 0); assert.match(bad.stderr, /SMTP_HOST/);
@@ -562,7 +562,7 @@ test('缴费记录的期限（用户照缴款单填的）：前 7 天、前 1 �
     const sent = [];
     for (let day = 27; day <= 35; day++) { const r = await s.run(); if (r.mails) sent.push([day, r.items]); s.advance(DAY); }
     assert.deepEqual(sent, [[27, 1], [33, 1], [34, 1]]);
-    const m = s.mails('pay@example.com');
+    const m = await s.mails('pay@example.com');
     for (const x of m) {
       assert.match(x.body, /缴费期限：年金（2026年11月份）/);
       assert.doesNotMatch(x.body, /逾期|过了期限还没记录|技术|就劳|国民年金（自己交）/, '不发逾期，不写在留资格');
@@ -585,7 +585,7 @@ test('日语考试的日期：你填的（和核对官网后记下的）前 7 �
     assert.ok(page.some((r) => r.tag === '考试' && r.date === '2026-12-03'));
     const sent = [];
     for (let day = 27; day <= 37; day++) { const r = await s.run(); if (r.mails) sent.push(day); s.advance(DAY); }
-    const m = s.mails('exam@example.com');
+    const m = await s.mails('exam@example.com');
     const exam = m.filter((x) => /考试：/.test(x.body));
     assert.ok(exam.length >= 3, '前 7 天、前 1 天、当天');
     for (const x of exam) {

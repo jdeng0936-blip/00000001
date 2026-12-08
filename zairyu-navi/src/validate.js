@@ -230,7 +230,7 @@ function assertNoSensitive(text, what) {
 // POST /inquiries 和助手的 create_inquiry（只准备草稿）共用。不检查 consent：同意只能由用户在接口上给出。
 // deps: { hasCategory(key), hasNode(id), getProvider(id) }
 // 返回整理好的 { category, nodeId, summary, providerIds }
-function validateInquiry(b, deps) {
+async function validateInquiry(b, deps) {
   b = b || {};
   if (typeof b.category !== 'string' || !deps.hasCategory(b.category)) throw new HttpError(422, '服务类别无效');
   if (b.nodeId != null && b.nodeId !== '' && (typeof b.nodeId !== 'string' || !deps.hasNode(b.nodeId))) throw new HttpError(422, '节点无效');
@@ -243,7 +243,7 @@ function validateInquiry(b, deps) {
   if (ids.length > 3 || new Set(ids).size !== ids.length) throw new HttpError(422, '一次最多发给三家，且不能重复');
   const providers = [];
   for (const pid of ids) {
-    const p = typeof pid === 'string' ? deps.getProvider(pid) : null;
+    const p = typeof pid === 'string' ? await deps.getProvider(pid) : null;
     if (!p || !p.active || p.category !== b.category) throw new HttpError(422, '服务商无效或类别不符');
     providers.push({ id: p.id, name: p.name });
   }

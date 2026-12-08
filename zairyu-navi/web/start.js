@@ -183,6 +183,8 @@
       cmpBtn(box,"gl-cmp-pr","并排比较这几条路","pr-paths");
     }
     if(R.holdOrSwitch){var hs=el("p","lead");hs.appendChild(el("b",null,"现在的身份和到永住的年数："));hs.appendChild(document.createTextNode(R.holdOrSwitch.text));box.appendChild(hs);cmpBtn(box,"gl-cmp-route","并排看各种在留资格到永住的资料","route")}
+    // 日语考试：比较、日程、成绩（web/exams.js）
+    if(R.exams){var xp=el("p","lead");xp.appendChild(document.createTextNode(R.exams.text+(R.exams.latest?"（你记录的："+R.exams.latest.text+"）":"")+"："));var xa=el("a",null,"去日语考试页");xa.href="#exams";xa.id="gl-exams-link";xp.appendChild(xa);box.appendChild(xp)}
     if(R.keep&&R.keep.length){
       box.appendChild(el("h3",null,"每年要守住的"));var ul=el("ul","rem");
       R.keep.forEach(function(k){var li=el("li"),d=el("div");d.appendChild(el("b",null,k.title));dataLine(d,"资料写的",k.dataText,k.dataNode,k.dataVerified);dataLine(d,"你记录的",k.mine.replace(/^你记录的：/,""));li.appendChild(d);

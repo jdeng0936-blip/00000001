@@ -168,27 +168,25 @@ function resultText(exam, r) {
 // 记一条结果（接口 POST /exam-results 和助手的 record_exam_result 共用，review 3）。
 // ctx：{ store, user, data, todayIso, finishProfilePatch, validateProfilePatch }；opts：{ apply, allowDowngrade, resultId（改已有的一条） }
 // 返回 { result, applied, profile?, version?, needConfirm?, same? }
-function applyResult(ctx, body, opts) {
+async function applyResult(ctx, body, opts) {
   const { store, user, data, todayIso } = ctx;
   opts = opts || {};
-  const had = opts.resultId ? store.getExamResult(user.id, opts.resultId) : null;
+  const had = opts.resultId ? await store.getExamResult(user.id, opts.resultId) : null;
   if (opts.resultId && !had) throw new HttpError(404, '没有这条考试记录');
   const r = validateResult(body, data, todayIso, had ? { examId: had.examId, takenOn: had.takenOn, sessionId: had.sessionId, level: had.level, score: had.score, passed: had.passed, certOn: had.certOn, note: had.note } : null);
   const ch = opts.apply ? levelToProfile(r.examId, r.level, r.passed, user.profile) : null;
   const go = ch && ch.patch && (!ch.downgrade || opts.allowDowngrade);
-  return store.tx(() => {
-    const saved = had ? store.updateExamResult(user.id, had.id, r) : store.addExamResult(user.id, r, RESULTS_MAX);
-    const out = { result: saved, applied: false };
-    if (go) {
-      const patch = ctx.finishProfilePatch(ctx.validateProfilePatch(ch.patch), user.profile, todayIso);
-      Object.assign(user.profile, patch);
-      const v = store.saveUser(user, 'profile.update', { via: 'exam', keys: Object.keys(ch.patch) });
-      store.markExamResultApplied(user.id, saved.id);
-      Object.assign(out, { applied: true, profile: user.profile, version: v, result: store.getExamResult(user.id, saved.id) });
-    } else if (ch && ch.downgrade) out.needConfirm = 'downgrade';
-    else if (ch && ch.same) out.same = true;
-    return out;
-  });
+  // 改好的概况先算出来（不碰库）；记结果和改概况在同一个事务里（store.recordExamResult）
+  const profile = go ? Object.assign({}, user.profile, ctx.finishProfilePatch(ctx.validateProfilePatch(ch.patch), user.profile, todayIso)) : null;
+  const w = await store.recordExamResult(user.id, { resultId: had ? had.id : null, r, max: RESULTS_MAX, apply: go ? { user: Object.assign({}, user, { profile }), detail: { via: 'exam', keys: Object.keys(ch.patch) } } : null });
+  if (!w.saved) throw new HttpError(404, '没有这条考试记录'); // 同时被删掉了
+  const out = { result: w.saved, applied: false };
+  if (go) {
+    Object.assign(user.profile, profile); user.version = w.version;
+    Object.assign(out, { applied: true, profile: user.profile, version: w.version });
+  } else if (ch && ch.downgrade) out.needConfirm = 'downgrade';
+  else if (ch && ch.same) out.same = true;
+  return out;
 }
 
 module.exports = { RAW, DATE_KEYS, DATE_LABEL, PASSED, PLANS_MAX, RESULTS_MAX, NOTE_MAX, loadExams, examOf, sessionOf, rowOf, tagged, targetOf, validatePlan, validatePlanPatch, resolveDates, dateNote, validateResult, levelToProfile, resultText, applyResult };

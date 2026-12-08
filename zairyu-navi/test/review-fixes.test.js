@@ -25,7 +25,7 @@ async function start() {
   };
   const u = (await call('POST', '/api/users', { accept: V })).body;
   assert.equal((await call('PATCH', `/api/users/${u.id}/profile`, { status: 'work', entry: '2020-04-01', addr: '2020-04-03', arrive: '2020-04-01', ins: false, age: true, city: 'osaka-shi', jumin: 'normal' }, u.token)).status, 200);
-  return { app, call, u, stop: () => { app.server.close(); app.store.close(); } };
+  return { app, call, u, stop: async () => { app.server.close(); await app.store.close(); } };
 }
 
 test('GET /ledger 的 from、to 有上限（10 年前到 2 年后），不让一个请求生成几万期；不规范的百分号编码是 422 不是 500', async () => {

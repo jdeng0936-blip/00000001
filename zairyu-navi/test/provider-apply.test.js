@@ -10,7 +10,7 @@ test('申请：验证码发到发件箱；验证码不对、过期都不行；�
     const E = 'office@example.jp';
     const r = await s.call('POST', '/api/provider-apply/code', { email: E });
     assert.equal(r.status, 202); assert.equal(r.body.expiresInSec, 600);
-    const m = s.lastMail(E);
+    const m = await s.lastMail(E);
     assert.equal(m.kind, 'code'); assert.match(m.body, /验证码：\d{6}/); assert.doesNotMatch(m.subject, /\d{6}/, '验证码不放在标题里');
     const code = s.codeIn(m), wrong = code === '000000' ? '111111' : '000000';
     assert.equal((await s.call('POST', '/api/provider-apply', Object.assign({ challengeId: r.body.challengeId, code: wrong }, gyosei()))).status, 422, '验证码不对');
@@ -18,10 +18,10 @@ test('申请：验证码发到发件箱；验证码不对、过期都不行；�
     assert.equal((await s.call('POST', '/api/provider-apply', Object.assign({ challengeId: r.body.challengeId, code }, gyosei()))).status, 422, '过期');
     const ok = await s.apply(E);
     assert.equal(ok.status, 201); assert.match(ok.body.ref, /^A[2-9A-HJ-KM-NP-Z]{7}$/);
-    const a = s.appByRef(ok.body.ref);
+    const a = await s.appByRef(ok.body.ref);
     assert.equal(a.status, 'pending'); assert.equal(a.licenseNo, '12345678', '全角数字和「第」「号」都整理掉'); assert.equal(a.email, E);
-    assert.match(s.lastMail(E).subject, /已收到/);
-    assert.ok(!s.lastMail(E).body.includes(a.id), '邮件里只有申请编号');
+    assert.match((await s.lastMail(E)).subject, /已收到/);
+    assert.ok(!(await s.lastMail(E)).body.includes(a.id), '邮件里只有申请编号');
     // 用过的验证码不能再用
     assert.equal((await s.call('POST', '/api/provider-apply', Object.assign({ challengeId: r.body.challengeId, code }, gyosei()))).status, 422);
   } finally { await s.stop(); }
@@ -86,9 +86,9 @@ test('收费方式由类别决定：士业带 feeModel:success 也存成 fixed_l
   const s = await start();
   try {
     const a = await s.apply('a@example.jp', { feeModel: 'success' });
-    assert.equal(a.status, 201); assert.equal(s.appByRef(a.body.ref).feeModel, 'fixed_listing');
+    assert.equal(a.status, 201); assert.equal((await s.appByRef(a.body.ref)).feeModel, 'fixed_listing');
     const b = await s.apply('b@example.jp', { category: 'mobile', licenseNo: '', licenseBody: '', feeModel: 'fixed_listing' });
-    assert.equal(b.status, 201); assert.equal(s.appByRef(b.body.ref).feeModel, 'affiliate_disclosed');
+    assert.equal(b.status, 201); assert.equal((await s.appByRef(b.body.ref)).feeModel, 'affiliate_disclosed');
   } finally { await s.stop(); }
 });
 
@@ -136,8 +136,8 @@ test('查看或修改申请：凭验证码拿到申请和确认；只有要求�
     assert.ok(!('id' in o.application));
     assert.equal((await s.call('PUT', '/api/provider-apply/' + a.body.ref, Object.assign({ proof: o.proof }, gyosei({ feeNote: '首次咨询免费' })))).status, 409, '审核中不能改');
     // 管理员要求修改
-    const id = s.appByRef(a.body.ref).id;
-    assert.equal((await s.adm('POST', '/api/admin/applications/' + id + '/request-changes', { reviewKey: s.rk(id), message: '请补充事务所的楼层和房间号。' })).status, 200);
+    const id = (await s.appByRef(a.body.ref)).id;
+    assert.equal((await s.adm('POST', '/api/admin/applications/' + id + '/request-changes', { reviewKey: await s.rk(id), message: '请补充事务所的楼层和房间号。' })).status, 200);
     o = await open();
     assert.equal(o.application.status, 'changes_requested'); assert.match(o.application.reviewMsg, /楼层/);
     assert.equal((await s.call('PUT', '/api/provider-apply/' + a.body.ref, Object.assign({ proof: 'wrong' }, gyosei()))).status, 403);
@@ -147,7 +147,7 @@ test('查看或修改申请：凭验证码拿到申请和确认；只有要求�
     // 撤回
     assert.equal((await s.call('DELETE', '/api/provider-apply/' + a.body.ref, { proof: 'nope' })).status, 403);
     assert.equal((await s.call('DELETE', '/api/provider-apply/' + a.body.ref, { proof: o.proof })).status, 204);
-    assert.equal(s.appByRef(a.body.ref).status, 'withdrawn');
+    assert.equal((await s.appByRef(a.body.ref)).status, 'withdrawn');
     assert.equal((await s.call('DELETE', '/api/provider-apply/' + a.body.ref, { proof: o.proof })).status, 409);
     // 撤回后同一邮箱可以重新申请；没有申请的邮箱查看是 404
     assert.equal((await s.apply(E)).status, 201);
@@ -157,7 +157,7 @@ test('查看或修改申请：凭验证码拿到申请和确认；只有要求�
     s.advance(31 * MIN);
     assert.equal((await s.call('DELETE', '/api/provider-apply/' + a.body.ref, { proof: o.proof })).status, 403);
     // 被拒绝、撤回的申请 90 天后整行删掉
-    s.advance(91 * 24 * 60 * MIN); s.app.purge();
-    assert.equal(s.appByRef(a.body.ref), null);
+    s.advance(91 * 24 * 60 * MIN); await s.app.purge();
+    assert.equal(await s.appByRef(a.body.ref), null);
   } finally { await s.stop(); }
 });

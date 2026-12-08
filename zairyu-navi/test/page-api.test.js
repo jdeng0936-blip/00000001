@@ -16,7 +16,7 @@ async function start(opts) {
     const text = await r.text();
     return { status: r.status, headers: r.headers, body: text && /json/.test(r.headers.get('content-type') || '') ? JSON.parse(text) : text };
   };
-  return { app, call, base, stop: () => { app.server.close(); app.store.close(); } };
+  return { app, call, base, stop: async () => { app.server.close(); await app.store.close(); } };
 }
 
 test('网页用的接口：全部节点、环节对照、事件种类、带汇率的选方案', async () => {
@@ -29,6 +29,9 @@ test('网页用的接口：全部节点、环节对照、事件种类、带汇�
     const n11 = nodes.find((n) => n.id === '1-1');
     assert.deepEqual(Object.keys(n11.rows[0]), ['key', 'value', 'verified']); assert.ok(n11.links.length >= 1);
     assert.deepEqual((await s.call('GET', '/api/nodes/1-1')).body, n11, '和单个节点的接口一样');
+    // 网页读的是 links=0（服务商对照另外读 /api/links，不重复带；首页的大小有预算）
+    const lite = (await s.call('GET', '/api/nodes?full=1&links=0')).body;
+    assert.ok(lite.every((n) => !('links' in n))); const { links: _l, ...n11rest } = n11; assert.deepEqual(lite.find((n) => n.id === '1-1'), n11rest);
     assert.equal((await s.call('GET', '/api/nodes')).body[0].summary !== undefined, true, '不带 full 时还是简表');
     const links = (await s.call('GET', '/api/links')).body;
     assert.ok(links.length > 20);
