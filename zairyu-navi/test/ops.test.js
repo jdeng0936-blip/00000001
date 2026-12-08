@@ -11,7 +11,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { createApp, routeOf, truncateIp, opsConfig } = require('../src/server');
 const { createStore } = require('../src/store');
 const { startReminderTimer } = require('../src/scheduler');
-const { backupConfig, backup, verify, listBackups } = require('../tools/backup');
+const { backupConfig, backup, prune, verify, listBackups, MAX_AGE_MS } = require('../tools/backup');
 const { WEB } = require('./web-source');
 
 const ROOT = path.join(__dirname, '..');
@@ -404,6 +404,41 @@ test('备份：在线备份成带时间的文件（600 权限），核对通过�
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('备份最长保留 14 天：不管 BACKUP_KEEP，文件名上的时间早于 14 天以前的也删掉；--prune 不做备份只删', async () => {
+  const { spawnSync } = require('node:child_process');
+  const dir = tmp(), dbFile = path.join(dir, 'live.db'), bdir = path.join(dir, 'backups');
+  try {
+    const st = createStore(dbFile); await st.createUser('v'); await st.close();
+    fs.mkdirSync(bdir, { recursive: true });
+    const old = ['zairyu-20260101-000000Z.db', 'zairyu-20260201-000000Z.db', 'zairyu-20260301-000000Z.db'];
+    for (const f of old) fs.writeFileSync(path.join(bdir, f), 'x');
+    const cfg = backupConfig({ DB_FILE: dbFile, BACKUP_DIR: bdir, BACKUP_KEEP: '14' });
+    assert.equal(MAX_AGE_MS, 14 * 864e5);
+    // cron 停了好几个月以后再做一份：份数没超过 14，但旧的 3 份都超过 14 天了
+    const t = Date.parse('2026-12-08T03:00:00Z');
+    const r = backup(cfg, t);
+    assert.deepEqual(r.removed, old);
+    assert.deepEqual(listBackups(bdir), ['zairyu-20261208-030000Z.db']);
+    // 正好 14 天的留着，多 1 秒的删掉
+    fs.writeFileSync(path.join(bdir, 'zairyu-20261124-030000Z.db'), 'x');
+    fs.writeFileSync(path.join(bdir, 'zairyu-20261124-025959Z.db'), 'x');
+    assert.deepEqual(prune(cfg, t), ['zairyu-20261124-025959Z.db']);
+    assert.deepEqual(listBackups(bdir), ['zairyu-20261124-030000Z.db', 'zairyu-20261208-030000Z.db']);
+    // 一天跑好几次：份数照旧按 BACKUP_KEEP
+    assert.deepEqual(prune(backupConfig({ DB_FILE: dbFile, BACKUP_DIR: bdir, BACKUP_KEEP: '1' }), t), ['zairyu-20261124-030000Z.db']);
+    // 命令行的 --prune：不做新的备份，按现在的时间删掉超过 14 天的
+    fs.writeFileSync(path.join(bdir, 'zairyu-20200101-000000Z.db'), 'x');
+    const before = listBackups(bdir).length;
+    const run = spawnSync(process.execPath, [path.join(__dirname, '..', 'tools', 'backup.js'), '--prune'], { env: Object.assign({}, process.env, { DB_FILE: dbFile, BACKUP_DIR: bdir, BACKUP_KEEP: '14' }), encoding: 'utf8', timeout: 20000 });
+    assert.equal(run.status, 0, run.stderr);
+    const line = JSON.parse(run.stdout.trim());
+    assert.equal(line.msg, 'backup.prune'); assert.ok(line.removed.includes('zairyu-20200101-000000Z.db'));
+    assert.ok(listBackups(bdir).length < before);
+    assert.ok(!listBackups(bdir).includes('zairyu-20200101-000000Z.db'));
+    assert.equal(spawnSync(process.execPath, [path.join(__dirname, '..', 'tools', 'backup.js'), '--prune', 'x'], { env: Object.assign({}, process.env, { DB_FILE: dbFile, BACKUP_DIR: bdir }), encoding: 'utf8' }).status, 1);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('备份的设置：BACKUP_KEEP 有范围；备份目录不能就是库所在的目录；库不存在时报错', () => {
   assert.equal(backupConfig({ DB_FILE: '/x/y/z.db' }).dir, path.resolve('/x/y/backups'));
   assert.equal(backupConfig({ DB_FILE: '/x/y/z.db' }).keep, 7);
@@ -431,6 +466,18 @@ test('部署文件：Dockerfile 用非 root 用户、带 HEALTHCHECK、不装运
   const grace = +/stop_grace_period: (\d+)s/.exec(cy)[1], shut = +/SHUTDOWN_TIMEOUT_MS: "(\d+)"/.exec(cy)[1];
   assert.ok(grace * 1000 > shut + 2000, 'stop_grace_period 要比 SHUTDOWN_TIMEOUT_MS 长');
   assert.doesNotMatch(cy, /ports:[\s\S]*?8787:8787/, '应用不直接对外');
+  // 请求日志保存 90 天（隐私政策第 2 条）：json-file 只按大小轮换，没有按时间删；两个容器都交给主机的 journald，由 deploy/journald-zairyu.conf 按时间删
+  assert.doesNotMatch(cy.replace(/^\s*#.*$/mg, ''), /json-file|max-size|max-file/, '不用只按大小轮换的 json-file');
+  assert.match(cy, /x-logging: &logging\n\s+driver: journald\n/); assert.match(cy, /cache-disabled: "true"/);
+  assert.equal((cy.match(/^    logging: \*logging$/mg) || []).length, 2, 'app 和 caddy 都用');
+  const jd = fs.readFileSync(path.join(ROOT, 'deploy', 'journald-zairyu.conf'), 'utf8');
+  assert.match(jd, /^\[Journal\]$/m); assert.match(jd, /^Storage=persistent$/m);
+  const keep = +/^MaxRetentionSec=(\d+)day$/m.exec(jd)[1], file = +/^MaxFileSec=(\d+)day$/m.exec(jd)[1];
+  assert.ok(keep + file <= 90, '按整个文件删：保留天数加一个文件的天数不超过 90');
+  const priv = fs.readFileSync(path.join(ROOT, 'web', 'privacy.html'), 'utf8');
+  assert.match(priv, /来源地址只记前几段，例如 203\.0\.113\.0，保存 90 天/);
+  const ops = fs.readFileSync(path.join(ROOT, 'docs', 'ops.md'), 'utf8');
+  assert.ok(ops.includes('sudo install -D -m 644 deploy/journald-zairyu.conf /etc/systemd/journald.conf.d/zairyu.conf'), '部署步骤里装 journald 的设置');
   const caddy = fs.readFileSync(path.join(ROOT, 'deploy', 'Caddyfile'), 'utf8');
   assert.match(caddy, /reverse_proxy app:8787/); assert.match(caddy, /header_up X-Request-Id \{http\.request\.uuid\}/);
   const ex = fs.readFileSync(path.join(ROOT, 'deploy', 'env.example'), 'utf8');

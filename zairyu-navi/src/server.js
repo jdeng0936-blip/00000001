@@ -533,12 +533,13 @@ function createApp(opts) {
     return b.version;
   };
   // 记下一次对话（含工具循环里的几次请求、出错和超时前已经花掉的）的用量和估算花费：按天和模型合计、记到这个账号当天的额度上，写一行日志。
-  // 日志和库里都没有对话内容；日志里也不写账号。记不上不影响回答
+  // 日志和库里都没有对话内容；日志里也不写账号。记不上不影响回答。
+  // 账号在这一轮里被删了的只记全站的：store.recordAiUsage 在同一个事务里查账号还在不在（不在这里先 getUser）
   const recordUsage = async (userId, day, dec, usage, ok) => {
     if (!usage.requests) return;
     try {
       const usd = aicost.costOf(dec.model, usage) || 0;
-      await store.recordAiUsage(await store.getUser(userId) ? userId : null, day, dec.model, usage, aicost.microOf(usd), dec.downgraded);
+      await store.recordAiUsage(userId, day, dec.model, usage, aicost.microOf(usd), dec.downgraded);
       if (usageLog) usageLog({ t: new Date(clock()).toISOString(), msg: 'chat.usage', model: dec.model, downgraded: !!dec.downgraded, ok: !!ok, requests: usage.requests, inputTokens: usage.input_tokens, outputTokens: usage.output_tokens, cacheWriteTokens: usage.cache_creation_input_tokens, cacheReadTokens: usage.cache_read_input_tokens, usd });
     } catch (e) { console.error('助手的用量没有记上：' + String(e && e.message).slice(0, 200)); }
   };
@@ -1277,8 +1278,8 @@ function createApp(opts) {
             }
             throw e;
           } finally { clearTimeout(deadline); await recordUsage(u.id, jd.day, dec, usage, ok); }
-          // r.messages 已按整轮裁剪（条数、字节和 trimHistory 一样）。账号在这一轮里被删掉了就不再写回。拒答时历史不多一轮
-          if (await store.getUser(u.id)) await store.saveChat(u.id, assistant.trimHistory(r.messages), { newRound: !r.refusal });
+          // r.messages 已按整轮裁剪（条数、字节和 trimHistory 一样）。账号在这一轮里被删掉了就不再写回（saveChat 自己在同一个方法里查，不在这里先 getUser）。拒答时历史不多一轮
+          await store.saveChat(u.id, assistant.trimHistory(r.messages), { newRound: !r.refusal });
           // 回答里说了“资料库暂无”的，按天记一次（只有日期、类别和提到的节点编号；不带账号和对话内容）。记不上也不影响回答
           if (!r.refusal && /资料库暂无/.test(r.text || '')) { try { await store.bumpKbGap(jstTodayIso(), /^[A-G]$/.test(r.category || '') ? r.category : '?', kbGapNodes(r)); } catch (e) { console.error('资料缺口的统计没有记上：' + e.message); } }
           // draft：助手准备的咨询草稿（没有则为 null）。草稿没有发送，网页端显示给用户核对，用户同意后调 POST /inquiries。

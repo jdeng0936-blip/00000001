@@ -87,5 +87,18 @@ test('日语考试的页面（web/exams.js）：点开才加载；只画服务�
   assert.match(ex, /自测/); assert.match(ex, /不保证考试结果/);
   assert.match(ex, /找“日语学习”类服务商（含推广）/); assert.match(ex, /#providers\?cat=jplang/);
   assert.ok(ex.indexOf('免费的学习资源') < ex.indexOf('找“日语学习”类服务商'), '服务商链接在免费资源下面');
-  assert.match(ex, /用这个结果更新“我的情况”里的日语水平/); assert.match(ex, /allowDowngrade:true/, '比原来低的先问再改');
+  assert.match(ex, /用这个结果更新我记录的日语水平/); assert.match(ex, /allowDowngrade:true/, '比原来低的先问再改');
+  // “我的情况”那一栏里没有日语水平：不能叫用户去那里改，要指向真的地方（目标页的永住体检、选方案的积分规划），并给链接
+  assert.doesNotMatch(ex, /在“我的情况”里改|“我的情况”里的日语水平|“我的情况”里记的日语水平/);
+  assert.doesNotMatch(idx.slice(idx.indexOf('<details id="prof">'), idx.indexOf('</details>', idx.indexOf('<details id="prof">'))), /日语|JLPT/, '前提：我的情况里确实没有日语一栏');
+  assert.match(idx, /<label for="p-jp">日语水平/); assert.match(ex, /“目标”页的永住体检/); assert.match(ex, /\.href="#goal"/); assert.match(ex, /\.href="#plans"/);
+  // 保存、删除后焦点放回的标题要能拿到焦点
+  assert.match(ex, /function sec\(id,title\)\{[^\n]*h\.tabIndex=-1/);
+  // 新建计划：默认选下一个还没考的场次，考过的标“（已过）”
+  assert.doesNotMatch(ex, /sessions\[e\.sessions\.length-1\]/); assert.match(ex, /（已过）/);
+  // 没有进提醒的日期时说清楚
+  assert.match(ex, /提醒里不会出现/);
+  // “用一句话告诉助手”：例句只放进提示文字，不填进输入框（不替用户说“合格了”）
+  for (const f of ['exams.js', 'start.js']) assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '..', 'web', f), 'utf8'), /\$\("ask-t"\);if\(t&&!t\.value\)t\.value=/, f);
+  assert.match(js, /function askExample\(ex\)\{[^\n]*t\.placeholder=/);
 });

@@ -24,4 +24,6 @@
   .cmp-opt dl{display:grid;grid-template-rows:subgrid}
 }
 .cmp-foot a,.cmp-row a{display:inline-flex;align-items:center;min-height:24px}
+/* 一格里的几个来源链接各占一行（并排时会连成“BJTPearson VUE BJT”一串） */
+.cmp-row dd .src-link{display:flex;width:fit-content}
 @media (max-width:640px){.cmp-foot a,.cmp-row a{min-height:44px}.cmp-by button{min-width:44px}}

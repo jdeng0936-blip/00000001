@@ -7,14 +7,16 @@
   var OPEN={}; // 每种比较“展开全部”的状态（只在这台设备、这次打开页面时记）
   var PRI=[["cost","省钱"],["fast","快"],["easy","省事"],["safe","稳妥可靠"],["family","家人"],["jp","日语压力小"],["flex","灵活可回头"]];
   function linkTo(box,x){if(!x||!/^https:\/\//.test(x[1]))return;var a=el("a","src-link",x[0]);a.href=x[1];a.target="_blank";a.rel="noopener";box.appendChild(a)}
-  function cell(c,basis){
+  // skip：这张卡片底部“来源”里已经有的链接（同一个地址不在每一行再重复一遍，手机上卡片太长）
+  function cell(c,basis,skip){
     var dd=el("dd");if(!c){dd.textContent="无资料";return dd}
     dd.appendChild(el("span",null,c.text));
     if(c.note)dd.appendChild(el("small","cmp-note",c.note));
     if(c.node&&c.row)dd.appendChild(el("small","cmp-note","（"+c.node+"“"+c.row+"”）"));
     // 依据用文字标出来（不只靠颜色）
     dd.appendChild(el("small","basis basis-"+c.basis,(basis&&basis[c.basis])||c.basis));
-    (c.links||[]).forEach(function(x){linkTo(dd,x)});
+    // 每个链接单独一行（CSS 的 .cmp-row dd .src-link），几个链接不会连成一串
+    (c.links||[]).forEach(function(x){if(!skip||skip.indexOf(x&&x[1])<0)linkTo(dd,x)});
     return dd;
   }
   // view：服务器给的比较；opts.onBy(新的重点列表, 按钮的 data-k)：换一种排法（服务器重新排，页面不自己排）；opts.focus：重画后焦点放回的按钮
@@ -43,7 +45,8 @@
       a.appendChild(el("p","cmp-flag",fl.join("；")));
       a.appendChild(el("p","cmp-sub",o.sub||""));
       var dl=el("dl");
-      shown.forEach(function(d){var r=el("div","cmp-row"),dt=el("dt",null,d.label);if(d.mine)dt.appendChild(el("span","tag info","你的重点"));r.appendChild(dt);r.appendChild(cell(o.cells[d.key],view.basisLabels));dl.appendChild(r)});
+      var foot=((o.links&&o.links.src)||[]).map(function(x){return x[1]});
+      shown.forEach(function(d){var r=el("div","cmp-row"),dt=el("dt",null,d.label);if(d.mine)dt.appendChild(el("span","tag info","你的重点"));r.appendChild(dt);r.appendChild(cell(o.cells[d.key],view.basisLabels,foot));dl.appendChild(r)});
       a.appendChild(dl);
       var ft=el("div","cmp-foot");
       ((o.links&&o.links.src)||[]).forEach(function(x){linkTo(ft,["来源："+x[0],x[1]])});

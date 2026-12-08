@@ -88,7 +88,8 @@ test('索引：删除账号、定期清理、保存期限、按账号和服务�
     'DELETE FROM chat_history WHERE user_id IN (SELECT user_id FROM chat_history WHERE updated_at<? LIMIT ?)',
     'SELECT user_id, messages, round_times FROM chat_history WHERE oldest_at<? LIMIT ?',
     'DELETE FROM ai_user_spend WHERE rowid IN (SELECT rowid FROM ai_user_spend WHERE day<? LIMIT ?)',
-    'DELETE FROM ai_usage WHERE rowid IN (SELECT rowid FROM ai_usage WHERE day<? LIMIT ?)'
+    'DELETE FROM ai_usage WHERE rowid IN (SELECT rowid FROM ai_usage WHERE day<? LIMIT ?)',
+    'SELECT id FROM inquiries WHERE last_at<? LIMIT ?', 'DELETE FROM inquiries WHERE id=?'
   ];
   try {
     for (const sql of HOT) {
@@ -165,6 +166,67 @@ test('保存期限：操作记录 13 个月、发件箱整行 13 个月（排队
     assert.equal(await s.countRows('ai_user_spend', u.id), 1, '按账号的花费只留 2 天');
     assert.equal((await s.listAiUsage('2026-01-01', '2027-12-31')).length, 2, '全站按天的用量留 400 天');
     assert.equal(RETENTION.auditMonths, 13); assert.equal(RETENTION.chatMonths, 12);
+  } finally { await s.close(); }
+});
+
+test('保存期限：咨询在最后一次动静（发出、回复、改状态、核对）之后 24 个月，连同回复和核对一起删；分批；旧库补上 last_at', async () => {
+  const file = tmpDb();
+  let t = Date.parse('2026-01-10T00:00:00Z');
+  let s = createStore(file, { clock: () => t });
+  const u = await s.createUser('v'), v = await s.createUser('v');
+  const q = (who, sum) => s.addInquiry(who.id, { providerId: 'p1', category: 'gyosei', summary: sum });
+  const left = () => { const x = new DatabaseSync(file); try { return x.prepare('SELECT summary FROM inquiries ORDER BY summary').all().map((r) => r.summary); } finally { x.close(); } };
+  const a = await q(u, '咨询一'), b = await q(u, '咨询二'), c = await q(v, '咨询三'), d = await q(v, '咨询四');
+  t += 30 * DAY; await s.addReply(b, '回复二');
+  t += 30 * DAY; await s.setInquiryStatus(c, 'closed');
+  t += 30 * DAY; await s.saveFormReview(d, 'p1', { fields: {}, judgment: {}, note: '' });
+  await s.close();
+  // 做成“这次改动之前的库”：没有 last_at 列和它的索引；打开时补上，按发出、回复、核对里最晚的算
+  let db = new DatabaseSync(file);
+  db.exec('DROP INDEX inquiries_last'); db.exec('ALTER TABLE inquiries DROP COLUMN last_at'); db.close();
+  s = createStore(file, { clock: () => t });
+  try {
+    assert.deepEqual(await s.readiness(), { ok: true, failed: [] });
+    db = new DatabaseSync(file);
+    const last = Object.fromEntries(db.prepare('SELECT id, last_at FROM inquiries').all().map((r) => [r.id, r.last_at]));
+    db.close();
+    assert.equal(last[a], '2026-01-10T00:00:00.000Z'); assert.equal(last[b], '2026-02-09T00:00:00.000Z', '最后一条回复');
+    assert.equal(last[d], '2026-04-10T00:00:00.000Z', '核对记录');
+    // 24 个月还没到：都不删
+    t = Date.parse('2028-01-09T00:00:00Z');
+    assert.equal((await s.applyRetention()).inquiries, 0);
+    // 过了 a 的 24 个月：删 a 和 c（c 改状态是在补列之前，旧库里没有记下时间，按发出的时间算）；b 有回复、d 有核对，晚一些
+    t = Date.parse('2028-01-11T00:00:00Z');
+    let r = await s.applyRetention();
+    assert.equal(r.inquiries, 2);
+    assert.deepEqual(left(), ['咨询二', '咨询四']);
+    assert.equal(RETENTION.inquiryMonths, 24);
+    assert.match(fs.readFileSync(path.join(__dirname, '..', 'web', 'privacy.html'), 'utf8'), /咨询和回复（[^）]*）在最后一次往来（[^）]*）之后 2 年删除/, '隐私政策第 6 条写明');
+    // 分批：每批 1 行、一次 1 批
+    t = Date.parse('2028-06-01T00:00:00Z');
+    r = await s.applyRetention({ batch: 1, maxBatches: 1 });
+    assert.equal(r.inquiries, 1);
+    r = await s.applyRetention({ batch: 1 });
+    assert.equal(r.inquiries, 1);
+    assert.deepEqual(left(), []);
+    db = new DatabaseSync(file);
+    for (const tb of ['inquiries', 'replies', 'form_reviews']) assert.equal(db.prepare('SELECT COUNT(*) AS n FROM ' + tb).get().n, 0, tb + ' 删干净了');
+    db.close();
+    // 新的咨询：回复、改状态、核对都把期限往后推
+    t = Date.parse('2030-01-01T00:00:00Z');
+    const e = await q(u, '咨询五');
+    t = Date.parse('2031-06-01T00:00:00Z'); await s.addReply(e, '回复五');
+    t = Date.parse('2032-01-02T00:00:00Z');
+    assert.equal((await s.applyRetention()).inquiries, 0, '最后一条回复之后还不到 24 个月');
+    t = Date.parse('2033-06-02T00:00:00Z');
+    assert.equal((await s.applyRetention()).inquiries, 1);
+    // 改状态（结束）也往后推
+    const f = await q(v, '咨询六');
+    t = Date.parse('2034-06-02T00:00:00Z'); await s.setInquiryStatus(f, 'closed');
+    t = Date.parse('2035-06-03T00:00:00Z');
+    assert.equal((await s.applyRetention()).inquiries, 0, '结束之后还不到 24 个月');
+    t = Date.parse('2036-06-03T00:00:00Z');
+    assert.equal((await s.applyRetention()).inquiries, 1);
   } finally { await s.close(); }
 });
 

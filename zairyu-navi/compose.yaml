@@ -3,6 +3,15 @@
 #   cp deploy/env.example deploy/.env && chmod 600 deploy/.env   # 填好
 #   docker compose up -d --build
 #   docker compose exec app node tools/backup.js                 # 备份（主机的 cron 每天跑）
+# 两个容器的日志都交给主机的 journald：请求日志里有截短的来源地址，隐私政策第 2 条写的是保存 90 天。
+# Docker 自己的 json-file 只能按大小轮换、没有按时间删，所以改用 journald，由主机上的 deploy/journald-zairyu.conf
+# （MaxRetentionSec=89day、MaxFileSec=1day，装法见 docs/ops.md“部署”第 1 步）按时间删。cache-disabled：不再另存一份本地缓存（那份也只按大小轮换）。
+x-logging: &logging
+  driver: journald
+  options:
+    tag: "zairyu-{{.Name}}"
+    cache-disabled: "true"
+
 services:
   app:
     build: .
@@ -33,11 +42,7 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    logging:
-      driver: json-file
-      options:
-        max-size: "20m"
-        max-file: "5"
+    logging: *logging
 
   caddy:
     image: caddy:2.11.9-alpine
@@ -56,6 +61,7 @@ services:
       - caddy_config:/config
     security_opt:
       - no-new-privileges:true
+    logging: *logging
 
 volumes:
   appdata:

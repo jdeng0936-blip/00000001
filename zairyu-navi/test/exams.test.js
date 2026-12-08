@@ -53,6 +53,11 @@ test('结果的影响（自测）：积分照 hspPoints 换 pJp 算；已在日�
   const c = e.condNow();
   assert.equal(n1.from, e.hspPoints(c).total); assert.equal(n1.to, e.hspPoints(Object.assign({}, c, { pJp: 'n1' })).total);
   assert.equal(n1.basis, 'user'); assert.match(n1.text, /按你填的积分条件自测：现在 \d+ 分，换成 N1 合格后 \d+ 分（积分以入管审查为准）/);
+  // 积分条件里的日语已经是 N2（刚用这条成绩更新过）：不写“现在 50 分，换成 N2 合格后 50 分”
+  const e2 = eng({ status: 'work', cond: Object.assign({}, COND, { pJp: 'n2' }) }), done = e2.examEffects('jlpt', 'N2').find((x) => x.goal === 'hsp');
+  assert.equal(done.already, true); assert.equal(done.from, done.to); assert.equal(done.from, e2.hspPoints(e2.condNow()).total);
+  assert.match(done.text, /^按你填的积分条件自测：现在 \d+ 分，已经按 N2 合格算进去了（积分以入管审查为准）；/); assert.doesNotMatch(done.text, /换成/);
+  assert.match(e2.examEffects('jlpt', 'N1').find((x) => x.goal === 'hsp').text, /现在 \d+ 分，换成 N1 合格后 \d+ 分/, '别的级别照旧写换成之后');
   const jd = eng({ status: 'work', cond: Object.assign({}, COND, { pJd: 'yes' }) }).examEffects('jlpt', 'N2').find((x) => x.goal === 'hsp');
   assert.equal(jd.to, jd.from, '在日本取得学位的，N2 不另外加分'); assert.match(jd.text, /N2 不另外加分/);
   const none = eng({ status: 'work' }).examEffects('jlpt', 'N2').find((x) => x.goal === 'hsp');

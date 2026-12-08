@@ -696,16 +696,38 @@ async function step(name, fn) {
     await ex.click('[data-k="ex-cmp-exams"]'); await ex.waitForSelector('#cmp-exams-h', { timeout: 8000 });
     await ex.click('[data-k="ex-cmp-study"]'); await ex.waitForSelector('#cmp-study-h', { timeout: 8000 });
     const cmpText = await ex.innerText('#ex-body');
+    // 一格里的几个来源链接各占一行，不连成一串；和卡片底部“来源”重复的地址不在每一行再列
+    const glued = await ex.evaluate(() => { let n = 0; for (const dd of document.querySelectorAll('#cmp-exams .cmp-row dd')) { const a = [...dd.querySelectorAll('.src-link')]; for (let i = 1; i < a.length; i++) if (a[i].getBoundingClientRect().top === a[i - 1].getBoundingClientRect().top) n++; } return n; });
+    assert.equal(glued, 0, '同一格的来源链接不在同一行');
+    const dup = await ex.evaluate(() => { let n = 0; for (const card of document.querySelectorAll('#cmp-exams .cmp-opt')) { const foot = new Set([...card.querySelectorAll('.cmp-foot a')].map((a) => a.href)); for (const a of card.querySelectorAll('.cmp-row .src-link')) if (foot.has(a.href)) n++; } return n; });
+    assert.equal(dup, 0, '和底部“来源”重复的链接不在行里再列');
     assert.match(cmpText, /JFT-Basic/); assert.match(cmpText, /地域的日语教室/); assertNoRank(cmpText.replace(/平台不推荐某一家/g, ''), '日语考试页');
-    // 新建计划：2027年7月的场次资料里没有日期，自己填报名截止和考试日（进提醒）
-    await ex.click('#ex-new summary'); await ex.selectOption('#ex-n-exam', 'jlpt'); await ex.selectOption('#ex-n-sess', '2027-07'); await ex.selectOption('#ex-n-target', 'N2');
+    // 新建计划：默认选下一个还没考的场次（不是最后一个）；考试日已过的标“（已过）”
+    await ex.click('#ex-new summary');
+    const sess = await ex.evaluate(() => ({ v: document.getElementById('ex-n-sess').value, opts: [...document.getElementById('ex-n-sess').options].map((o) => [o.value, o.textContent]) }));
+    const exd = (await json('/api/exams')).exams.find((x) => x.id === 'jlpt'), tday = await ex.evaluate(() => VIEW.today);
+    const isPast = (x) => !!(x.dates.exam && x.dates.exam.date < tday), next = exd.sessions.find((x) => !isPast(x));
+    assert.equal(sess.v, next ? next.id : '', '默认是下一个还没考的场次：' + JSON.stringify(sess));
+    for (const x of exd.sessions) assert.equal(/（已过）/.test(sess.opts.find((o) => o[0] === x.id)[1]), isPast(x), x.id);
+    // 2027年7月的场次资料里没有日期，自己填报名截止和考试日（进提醒） await ex.selectOption('#ex-n-exam', 'jlpt'); await ex.selectOption('#ex-n-sess', '2027-07'); await ex.selectOption('#ex-n-target', 'N2');
     await ex.fill('#ex-n-close', isoDay(120)); await ex.fill('#ex-n-day', isoDay(200)); await ex.click('[data-k="ex-n-save"]');
     await ex.waitForFunction(() => document.querySelectorAll('#ex-plans li[data-plan]').length === 1, null, { timeout: 5000 });
     assert.match(await ex.innerText('#ex-plans'), /报名截止：.*（你填的）/);
+    await ex.waitForFunction(() => document.activeElement && document.activeElement.id === 'ex-plan-h', null, { timeout: 5000 }); await ex.waitForTimeout(400);
+    assert.equal(await ex.evaluate(() => document.activeElement && document.activeElement.id), 'ex-plan-h', '保存后焦点在“我的考试计划”标题上（不掉到页面开头）');
     // 2026年12月的场次：资料里的日期标“待核实，请以官网为准”，不进提醒
     await ex.click('#ex-new summary'); await ex.selectOption('#ex-n-sess', '2026-12'); await ex.click('[data-k="ex-n-save"]');
     await ex.waitForFunction(() => document.querySelectorAll('#ex-plans li[data-plan]').length === 2, null, { timeout: 5000 });
     assert.match(await ex.innerText('#ex-plans'), /考试日：2026年12月6日（待核实，请以官网为准）/);
+    assert.match(await ex.innerText('#ex-plans li[data-plan="' + (await json(`/api/users/${ea.id}/exams`, { headers: eh })).plans.find((x) => x.sessionId === '2026-12').id + '"]'), /提醒里不会出现/, '没有进提醒的日期时说清楚');
+    // 日期还没公布的场次（2027年12月），什么都不填：说清楚提醒里不会出现，“自己填或改日期”是打开的
+    await ex.click('#ex-new summary'); await ex.selectOption('#ex-n-sess', '2027-12'); await ex.click('[data-k="ex-n-save"]');
+    await ex.waitForFunction(() => document.querySelectorAll('#ex-plans li[data-plan]').length === 3, null, { timeout: 5000 });
+    const emptyId = (await json(`/api/users/${ea.id}/exams`, { headers: eh })).plans.find((x) => x.sessionId === '2027-12').id;
+    assert.match(await ex.innerText('#ex-plans li[data-plan="' + emptyId + '"]'), /这份计划还没有日期，提醒里不会出现/);
+    assert.equal(await ex.evaluate((id) => document.querySelector('#ex-plans li[data-plan="' + id + '"] details').open, emptyId), true);
+    await ex.click('[data-k="ex-plan-del-' + emptyId + '"]');
+    await ex.waitForFunction(() => document.querySelectorAll('#ex-plans li[data-plan]').length === 2, null, { timeout: 5000 });
     const rem = (await json(`/api/users/${ea.id}/reminders`, { headers: eh })).filter((x) => /^考试/.test(x.tag || ''));
     assert.deepEqual(rem.map((x) => [x.tag, /（你填的）/.test(x.text)]), [['考试', true], ['考试', true]], '只有自己填的日期进提醒');
     await ex.evaluate(() => { location.hash = '#reminders'; }); await ex.waitForFunction(() => /考试：JLPT（2027年7月）报名截止（你填的）/.test(document.getElementById('rem').textContent), null, { timeout: 5000 });
@@ -721,10 +743,13 @@ async function step(name, fn) {
     await ex.waitForFunction(() => document.querySelectorAll('#ex-results li[data-result]').length === 1, null, { timeout: 8000 });
     const u = await json(`/api/users/${ea.id}`, { headers: eh });
     assert.deepEqual([u.profile.jp, u.profile.cond.pJp], ['n2', 'n2'], '日语水平和积分条件跟着改');
-    assert.match(await ex.innerText('#ex-results'), /JLPT N2 合格.*已更新我的情况/s);
+    assert.match(await ex.innerText('#ex-results'), /JLPT N2 合格.*已更新日语水平/s);
+    await ex.waitForFunction(() => document.activeElement && document.activeElement.id === 'ex-res-h', null, { timeout: 5000 }); await ex.waitForTimeout(400);
+    assert.equal(await ex.evaluate(() => document.activeElement && document.activeElement.id), 'ex-res-h', '记下后焦点在“记录考试结果”标题上');
     await ex.waitForFunction(() => /按你记录的：JLPT N2 合格/.test(document.getElementById('ex-body').innerText), null, { timeout: 5000 });
     const after = /按你记录的：JLPT N2 合格[^\n]*\n[^\n]*现在 (\d+) 分/.exec(await ex.innerText('#ex-body'));
     assert.ok(after && +after[1] === +before[2], '积分自测按新的日语水平算：' + (after && after[1]) + ' / ' + before[2]);
+    assert.match(await ex.innerText('#ex-body'), /现在 \d+ 分，已经按 N2 合格算进去了/, '记录之后不再写“换成 N2 合格后”同样的分数');
     // 本机的“我的情况”也跟着变（不会被旧内容盖回去）
     await ex.waitForFunction(() => P.jp === 'n2', null, { timeout: 5000 });
     // 目标页的“日语”一项：你记录的是最近的合格结果
@@ -736,7 +761,7 @@ async function step(name, fn) {
     await ex.click('#gl-exams-link'); await ex.waitForSelector('#ex-results li[data-result]', { timeout: 5000 });
     exDialogs.length = 0; await ex.click('#ex-results [data-k^="ex-res-del-"]');
     await ex.waitForFunction(() => document.querySelectorAll('#ex-results li[data-result]').length === 0, null, { timeout: 5000 });
-    assert.equal(exDialogs.length, 1, '删除前先确认');
+    assert.equal(exDialogs.length, 1, '删除前先确认'); assert.match(exDialogs[0], /“目标”页的永住体检里改“日语水平”/, '指向真的能改日语水平的地方');
     assert.equal((await json(`/api/users/${ea.id}/exams`, { headers: eh })).results.length, 0);
     await ex.evaluate(() => { location.hash = '#route'; });
     await ex.waitForFunction(() => { const t = (document.querySelector('[data-gap="jp"]') || {}).textContent || ''; return /你记录的：N2/.test(t) && !/JLPT N2 合格/.test(t); }, null, { timeout: 5000 });
@@ -745,7 +770,8 @@ async function step(name, fn) {
     for (let i = 0; i < 2; i++) { await ex.click('#ex-plans [data-k^="ex-plan-del-"]'); await ex.waitForFunction((n) => document.querySelectorAll('#ex-plans li[data-plan]').length === n, 1 - i, { timeout: 5000 }); }
     assert.equal((await json(`/api/users/${ea.id}/reminders`, { headers: eh })).filter((x) => /^考试/.test(x.tag || '')).length, 0);
     // 助手的一句话入口：打开对话框并带上例句
-    await ex.click('[data-k="ex-ai"]'); assert.match(await ex.inputValue('#ask-t'), /N2/);
+    await ex.click('[data-k="ex-ai"]'); assert.equal(await ex.inputValue('#ask-t'), '', '例句不填进输入框（点了发送等于替用户说“合格了”）');
+    assert.match(await ex.getAttribute('#ask-t', 'placeholder'), /照这样说你自己的：.*N2/);
     await ec.close();
   });
 

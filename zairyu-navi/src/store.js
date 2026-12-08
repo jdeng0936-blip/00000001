@@ -14,20 +14,20 @@
 //
 // ==== 还在用的 SQLite 专用写法（写 store-pg 时逐条改；docs/TODO.md 第 20 条有同一份清单） ====
 // SQLITE-LIST-BEGIN
-// - INSERT OR IGNORE（4 处）：store.js:515 store.js:1088 store.js:1128 store.js:1143
-// - INSERT OR REPLACE（1 处）：store.js:811
-// - rowid（21 处）：store.js:395 store.js:414 store.js:646 store.js:680 store.js:716 store.js:720 store.js:721 store.js:948 store.js:952 store.js:984 store.js:990 store.js:1126 store.js:1131 store.js:1208
-//     store.js:1211 store.js:1250
-// - AUTOINCREMENT（2 处）：store.js:99 store.js:110
-// - .changes（39 处）：store.js:257 store.js:305 store.js:333 store.js:423 store.js:489 store.js:515 store.js:549 store.js:555 store.js:649 store.js:707 store.js:801 store.js:804 store.js:813 store.js:846
-//     store.js:847 store.js:863 store.js:867 store.js:881 store.js:885 store.js:886 store.js:997 store.js:998 store.js:1002 store.js:1003 store.js:1013 store.js:1015 store.js:1065 store.js:1090
-//     store.js:1112 store.js:1113 store.js:1117 store.js:1118 store.js:1128 store.js:1143 store.js:1227 store.js:1232 store.js:1247 store.js:1282 store.js:1287
-// - BEGIN IMMEDIATE / COMMIT / ROLLBACK（5 处）：store.js:380 store.js:382 store.js:384 store.js:1422 store.js:1423
-// - db.isTransaction（1 处）：store.js:1420
-// - PRAGMA（6 处）：store.js:88 store.js:89 store.js:199 store.js:201 backup.js:42 backup.js:63
-// - sqlite_master（3 处）：store.js:1417 store.js:1429 backup.js:44
-// - VACUUM INTO（1 处）：backup.js:64
-// - DatabaseSync（驱动）（5 处）：store.js:33 store.js:83 backup.js:17 backup.js:40 backup.js:61
+// - INSERT OR IGNORE（4 处）：store.js:524 store.js:1113 store.js:1153 store.js:1168
+// - INSERT OR REPLACE（1 处）：store.js:836
+// - rowid（21 处）：store.js:404 store.js:423 store.js:655 store.js:689 store.js:725 store.js:729 store.js:730 store.js:973 store.js:977 store.js:1009 store.js:1015 store.js:1151 store.js:1156 store.js:1233
+//     store.js:1236 store.js:1275
+// - AUTOINCREMENT（2 处）：store.js:100 store.js:111
+// - .changes（39 处）：store.js:263 store.js:312 store.js:342 store.js:432 store.js:498 store.js:524 store.js:558 store.js:564 store.js:658 store.js:716 store.js:826 store.js:829 store.js:838 store.js:871
+//     store.js:872 store.js:888 store.js:892 store.js:906 store.js:910 store.js:911 store.js:1022 store.js:1023 store.js:1027 store.js:1028 store.js:1038 store.js:1040 store.js:1090 store.js:1115
+//     store.js:1137 store.js:1138 store.js:1142 store.js:1143 store.js:1153 store.js:1168 store.js:1252 store.js:1257 store.js:1272 store.js:1308 store.js:1313
+// - BEGIN IMMEDIATE / COMMIT / ROLLBACK（5 处）：store.js:389 store.js:391 store.js:393 store.js:1454 store.js:1455
+// - db.isTransaction（1 处）：store.js:1452
+// - PRAGMA（6 处）：store.js:89 store.js:90 store.js:200 store.js:202 backup.js:48 backup.js:69
+// - sqlite_master（3 处）：store.js:1449 store.js:1461 backup.js:50
+// - VACUUM INTO（1 处）：backup.js:70
+// - DatabaseSync（驱动）（5 处）：store.js:33 store.js:84 backup.js:19 backup.js:46 backup.js:67
 // （以上是 2026-12 的位置；改了 store.js 之后用 node tools/sqlite-constructs.js --write 重新生成。另外：全部语句用 ? 占位，pg 要改成 $1、$2…；布尔值存成 0/1 整数。）
 // SQLITE-LIST-END
 const { DatabaseSync } = require('node:sqlite');
@@ -65,8 +65,9 @@ const jstToday = (ms) => new Date(ms + 9 * 60 * 60 * 1000).toISOString().slice(0
 // 参考编号、申请编号用的字符：去掉容易看错的 0 O 1 I L
 // 保存期限（2026-12-08 负责人决定，docs/handoff/owner-inputs.md；隐私政策第 6 条）。由定时任务调 applyRetention，按批删。
 // 操作记录 13 个月；发件箱的地址和正文 30 天（purgeExpired）、整行 13 个月；提醒发送记录到期日以后 13 个月；助手对话 12 个月（按轮）；
-// 每个账号每天的 AI 花费 2 天（只用来算当天的额度）；全站每天的 AI 用量 400 天（和账号无关）。
-const RETENTION = { auditMonths: 13, outboxRowMonths: 13, reminderMonthsAfterDue: 13, chatMonths: 12, aiUserSpendDays: 2, aiUsageDays: 400 };
+// 每个账号每天的 AI 花费 2 天（只用来算当天的额度）；全站每天的 AI 用量 400 天（和账号无关）；
+// 咨询（连同回复和行政书士的核对）在最后一次动静（发出、对方回复、改状态如“结束”、核对）之后 24 个月删（“咨询结束后 2 年或删号”）。
+const RETENTION = { auditMonths: 13, outboxRowMonths: 13, reminderMonthsAfterDue: 13, chatMonths: 12, aiUserSpendDays: 2, aiUsageDays: 400, inquiryMonths: 24 };
 // ms 往前推 n 个月（UTC 的日历月）
 const monthsBefore = (ms, n) => { const d = new Date(ms); d.setUTCMonth(d.getUTCMonth() - n); return d.getTime(); };
 // 一轮的开头：user 的文字消息（和 assistant.trimHistory 下刀的地方一样）
@@ -211,13 +212,18 @@ function createStore(file, opts) {
   if (!ccols.includes('round_times')) db.exec('ALTER TABLE chat_history ADD COLUMN round_times TEXT');
   if (!ccols.includes('oldest_at')) db.exec('ALTER TABLE chat_history ADD COLUMN oldest_at TEXT');
   db.exec('UPDATE chat_history SET oldest_at=updated_at WHERE oldest_at IS NULL');
+  // 咨询最后一次动静的时间（发出、回复、改状态、核对文书）：咨询保存到这之后 24 个月（applyRetention）。旧库没有这一列，打开时补上，
+  // 按发出时间、最后一条回复、核对记录的更新时间里最晚的一个算。
+  if (!cols('inquiries').includes('last_at')) db.exec('ALTER TABLE inquiries ADD COLUMN last_at TEXT');
+  db.exec("UPDATE inquiries SET last_at=MAX(created_at, COALESCE((SELECT MAX(r.created_at) FROM replies r WHERE r.inquiry_id=inquiries.id), ''), COALESCE((SELECT f.updated_at FROM form_reviews f WHERE f.inquiry_id=inquiries.id), '')) WHERE last_at IS NULL");
   // 建在补出来的列上的索引：要在补列之后建
   const lateSql = `
     CREATE INDEX IF NOT EXISTS chat_oldest ON chat_history (oldest_at);
+    CREATE INDEX IF NOT EXISTS inquiries_last ON inquiries (last_at);
   `;
   db.exec(lateSql);
   const SCHEMA_NAMES = [...(schemaSql + lateSql).matchAll(/CREATE (?:UNIQUE )?(?:TABLE|INDEX) IF NOT EXISTS (\w+)/g)].map((m) => m[1]);
-  const migrated = () => cols('users').includes('version') && ['form_draft_id', 'form_snapshot'].every((c) => cols('inquiries').includes(c)) && cols('form_reviews').includes('attested_at') && cols('events').includes('done_on') && ['round_times', 'oldest_at'].every((c) => cols('chat_history').includes(c));
+  const migrated = () => cols('users').includes('version') && ['form_draft_id', 'form_snapshot', 'last_at'].every((c) => cols('inquiries').includes(c)) && cols('form_reviews').includes('attested_at') && cols('events').includes('done_on') && ['round_times', 'oldest_at'].every((c) => cols('chat_history').includes(c));
   const now = () => new Date(clock()).toISOString();
   let txDepth = 0;
   const isoOf = (ms) => new Date(ms).toISOString();
@@ -262,6 +268,7 @@ function createStore(file, opts) {
   const drow = (d) => d && { id: d.id, userId: d.user_id, formId: d.form_id, formCheckedOn: d.form_checked_on, vals: JSON.parse(d.vals), judgment: JSON.parse(d.judgment), createdAt: d.created_at, updatedAt: d.updated_at, version: d.version };
   const rrow = (r) => ({ fields: JSON.parse(r.fields), judgment: JSON.parse(r.judgment), note: r.note || '', confirmedAt: r.confirmed_at || null, confirmedBy: r.confirmed_by ? JSON.parse(r.confirmed_by) : null, attestedAt: r.attested_at || null });
   // 咨询列表里的 form（表格名）和 review（确认时间和名称）；快照本身不放进列表
+  const touchInquiry = (id) => db.prepare('UPDATE inquiries SET last_at=? WHERE id=?').run(now(), id);
   const inqUser = (id) => { const r = db.prepare('SELECT user_id FROM inquiries WHERE id=?').get(id); return r ? r.user_id : null; };
   const formTag = (q) => {
     const snap = q.snap ? JSON.parse(q.snap) : null; delete q.snap;
@@ -316,8 +323,10 @@ function createStore(file, opts) {
     },
     // opts.newRound：这次保存比上次多了一轮（新问的一句）。每一轮开始的时间记在 round_times（和存着的几轮从后往前对齐），
     // 最早的一个记在 oldest_at：保存期限到了按轮删（applyRetention）。缺时间的轮（旧行）按上次保存的时间补。
+    // 账号已经删了（例如这一轮回答的中途被删）就不写，返回 false：查和写在同一个方法里，调用方不用先 getUser（换 store-pg 时两次往返之间会插进删除）。
     saveChat(userId, messages, opts) {
-      if (!messages || !messages.length) { db.prepare('DELETE FROM chat_history WHERE user_id=?').run(userId); return; }
+      if (!messages || !messages.length) { db.prepare('DELETE FROM chat_history WHERE user_id=?').run(userId); return true; }
+      if (!db.prepare('SELECT 1 FROM users WHERE id=?').get(userId)) return false;
       const r = db.prepare('SELECT round_times, updated_at FROM chat_history WHERE user_id=?').get(userId);
       const t = now(), n = Math.max(1, messages.filter(isRoundStart).length);
       let times = r ? jsonOr(r.round_times, []) : [];
@@ -718,8 +727,24 @@ function createStore(file, opts) {
         chat: del('DELETE FROM chat_history WHERE user_id IN (SELECT user_id FROM chat_history WHERE updated_at<? LIMIT ?)', chatCut),
         chatRounds: 0,
         aiUserSpend: del('DELETE FROM ai_user_spend WHERE rowid IN (SELECT rowid FROM ai_user_spend WHERE day<? LIMIT ?)', day(t - (RETENTION.aiUserSpendDays - 1) * DAY)),
-        aiUsage: del('DELETE FROM ai_usage WHERE rowid IN (SELECT rowid FROM ai_usage WHERE day<? LIMIT ?)', day(t - (RETENTION.aiUsageDays - 1) * DAY))
+        aiUsage: del('DELETE FROM ai_usage WHERE rowid IN (SELECT rowid FROM ai_usage WHERE day<? LIMIT ?)', day(t - (RETENTION.aiUsageDays - 1) * DAY)),
+        inquiries: 0
       };
+      // 咨询：最后一次动静之后 24 个月，连同回复和行政书士的核对一起删（一批一个事务）。用户和服务商两边都看不到了；
+      // 操作记录里带咨询 id 的几条只留 13 个月，早就删掉了。
+      const inqCut = iso(monthsBefore(t, RETENTION.inquiryMonths));
+      for (let i = 0; i < maxBatches; i++) {
+        const ids = db.prepare('SELECT id FROM inquiries WHERE last_at<? LIMIT ?').all(inqCut, batch).map((r) => r.id);
+        this.tx(() => {
+          for (const id of ids) {
+            db.prepare('DELETE FROM replies WHERE inquiry_id=?').run(id);
+            db.prepare('DELETE FROM form_reviews WHERE inquiry_id=?').run(id);
+            db.prepare('DELETE FROM inquiries WHERE id=?').run(id);
+          }
+        });
+        out.inquiries += ids.length;
+        if (ids.length < batch) break;
+      }
       for (let i = 0; i < maxBatches; i++) {
         const rows = db.prepare('SELECT user_id, messages, round_times FROM chat_history WHERE oldest_at<? LIMIT ?').all(chatCut, batch);
         this.tx(() => {
@@ -744,7 +769,7 @@ function createStore(file, opts) {
     },
     // ---- 助手的用量和花费（src/aicost.js；不存对话内容） ----
     // 一次对话（含工具循环里的几次请求）用完以后记一笔：按天和模型合计（ai_usage），并记到这个账号当天的花费上（ai_user_spend）。
-    // userId 为空（账号在这一轮里被删了）时只记全站的。costMicro 是百万分之一美元（整数）。
+    // userId 为空、或账号已经删了（这一轮回答的中途被删）时只记全站的：账号在不在由这里在同一个事务里查，调用方不用先 getUser。costMicro 是百万分之一美元（整数）。
     recordAiUsage(userId, day, model, u, costMicro, downgraded) {
       const n = (k) => (u && Number.isFinite(u[k]) ? Math.max(0, Math.round(u[k])) : 0), c = Math.max(0, Math.round(costMicro || 0)), t = now();
       this.tx(() => {
@@ -752,7 +777,7 @@ function createStore(file, opts) {
           'ON CONFLICT (day, model) DO UPDATE SET chats=chats+1, requests=requests+excluded.requests, input_tokens=input_tokens+excluded.input_tokens, output_tokens=output_tokens+excluded.output_tokens, ' +
           'cache_write_tokens=cache_write_tokens+excluded.cache_write_tokens, cache_read_tokens=cache_read_tokens+excluded.cache_read_tokens, cost_micro=cost_micro+excluded.cost_micro, downgraded=downgraded+excluded.downgraded')
           .run(day, String(model).slice(0, 80), n('requests'), n('input_tokens'), n('output_tokens'), n('cache_creation_input_tokens'), n('cache_read_input_tokens'), c, downgraded ? 1 : 0, t);
-        if (userId) db.prepare('INSERT INTO ai_user_spend (user_id, day, cost_micro, chats, created_at) VALUES (?,?,?,1,?) ON CONFLICT (user_id, day) DO UPDATE SET cost_micro=cost_micro+excluded.cost_micro, chats=chats+1').run(userId, day, c, t);
+        if (userId && db.prepare('SELECT 1 FROM users WHERE id=?').get(userId)) db.prepare('INSERT INTO ai_user_spend (user_id, day, cost_micro, chats, created_at) VALUES (?,?,?,1,?) ON CONFLICT (user_id, day) DO UPDATE SET cost_micro=cost_micro+excluded.cost_micro, chats=chats+1').run(userId, day, c, t);
       });
     },
     // 全站这一天、这个月（monthStart 到 day）花了多少；userId 给了的话再加这个账号这一天的。都是百万分之一美元。
@@ -1172,7 +1197,7 @@ function createStore(file, opts) {
     addInquiry(userId, q) {
       const id = crypto.randomUUID(), t = now(); // 咨询的时间和“要通知”的起点用同一个时刻，通知统计的时间段才一定包含这一条
       this.tx(() => {
-        db.prepare('INSERT INTO inquiries (id,user_id,provider_id,node_id,category,summary,consent_at,status,created_at,form_draft_id,form_snapshot) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(id, userId, q.providerId, q.nodeId || null, q.category, q.summary, t, 'sent', t, q.formDraftId || null, q.formSnapshot ? JSON.stringify(q.formSnapshot) : null);
+        db.prepare('INSERT INTO inquiries (id,user_id,provider_id,node_id,category,summary,consent_at,status,created_at,form_draft_id,form_snapshot,last_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)').run(id, userId, q.providerId, q.nodeId || null, q.category, q.summary, t, 'sent', t, q.formDraftId || null, q.formSnapshot ? JSON.stringify(q.formSnapshot) : null, t);
         if (db.prepare('SELECT 1 FROM provider_contacts WHERE provider_id=? AND notify_on=1 AND bounced_at IS NULL').get(q.providerId)) {
           db.prepare('INSERT INTO provider_notices (provider_id,pending_since) VALUES (?,?) ON CONFLICT(provider_id) DO UPDATE SET pending_since=COALESCE(pending_since, excluded.pending_since)').run(q.providerId, t);
         }
@@ -1273,6 +1298,7 @@ function createStore(file, opts) {
     saveFormReview(inquiryId, providerId, r) {
       db.prepare('INSERT INTO form_reviews (inquiry_id,provider_id,fields,judgment,note,updated_at) VALUES (?,?,?,?,?,?) ON CONFLICT(inquiry_id) DO UPDATE SET fields=excluded.fields, judgment=excluded.judgment, note=excluded.note, updated_at=excluded.updated_at')
         .run(inquiryId, providerId, JSON.stringify(r.fields), JSON.stringify(r.judgment), r.note || null, now());
+      touchInquiry(inquiryId);
       log(inqUser(inquiryId), 'form.review.save', { id: inquiryId });
       return this.getFormReview(inquiryId);
     },
@@ -1280,18 +1306,20 @@ function createStore(file, opts) {
     confirmFormReview(inquiryId, by) {
       const t = now();
       const ok = db.prepare('UPDATE form_reviews SET confirmed_at=?, confirmed_by=?, attested_at=?, updated_at=? WHERE inquiry_id=? AND confirmed_at IS NULL').run(t, JSON.stringify(by), t, t, inquiryId).changes === 1;
-      if (ok) log(inqUser(inquiryId), 'form.review.confirm', { id: inquiryId });
+      if (ok) { touchInquiry(inquiryId); log(inqUser(inquiryId), 'form.review.confirm', { id: inquiryId }); }
       return ok;
     },
     unconfirmFormReview(inquiryId) {
       const ok = db.prepare('UPDATE form_reviews SET confirmed_at=NULL, confirmed_by=NULL, attested_at=NULL, updated_at=? WHERE inquiry_id=? AND confirmed_at IS NOT NULL').run(now(), inquiryId).changes === 1;
-      if (ok) log(inqUser(inquiryId), 'form.review.unconfirm', { id: inquiryId });
+      if (ok) { touchInquiry(inquiryId); log(inqUser(inquiryId), 'form.review.unconfirm', { id: inquiryId }); }
       return ok;
     },
-    setInquiryStatus(id, status) { db.prepare('UPDATE inquiries SET status=? WHERE id=?').run(status, id); },
+    // last_at：最后一次动静，咨询按它保存 24 个月（RETENTION.inquiryMonths）
+    setInquiryStatus(id, status) { db.prepare('UPDATE inquiries SET status=?, last_at=? WHERE id=?').run(status, now(), id); },
     addReply(inquiryId, text) {
-      db.prepare('INSERT INTO replies VALUES (?,?,?,?)').run(crypto.randomUUID(), inquiryId, text, now());
-      db.prepare("UPDATE inquiries SET status='replied' WHERE id=?").run(inquiryId);
+      const t = now();
+      db.prepare('INSERT INTO replies VALUES (?,?,?,?)').run(crypto.randomUUID(), inquiryId, text, t);
+      db.prepare("UPDATE inquiries SET status='replied', last_at=? WHERE id=?").run(t, inquiryId);
       log(null, 'inquiry.reply', { id: inquiryId });
     },
     // ---- 有名字的事务方法：调用方原来自己开事务的几处（第 1a 阶段第 ② 项），都挪到这里 ----
@@ -1350,9 +1378,13 @@ function createStore(file, opts) {
     },
     // 排一封新咨询通知（一个事务，notifier.runOnce 用）：from 到 to 的新咨询是 0 条、或现在不能发，只清掉 pending_since，返回 false。
     // mailFor(条数, 类别, 退订令牌) 返回 { subject, body, headers }
+    // 事务里先再看一次 pending_since 还是不是 from：dueNotices 是在事务外读的，两轮重叠（同一进程的定时器和 admin billing/run，
+    // 或者另一个进程的 npm run jobs）时，先跑完的那一轮已经清掉了它，后面这一轮就不再排（返回 false，什么都不动；之后来的新咨询留给下一轮）。
     queueProviderNotice(providerId, from, to, mailFor) {
       return this.tx(() => {
-        const n = this.countInquiries(providerId, from, to), tg = this.noticeTarget(providerId);
+        const cur = db.prepare('SELECT pending_since AS p FROM provider_notices WHERE provider_id=?').get(providerId);
+        if (!cur || cur.p !== from) return false;
+        const n =this.countInquiries(providerId, from, to), tg = this.noticeTarget(providerId);
         if (!n || !tg) { this.noticeQueued(providerId, from, to, null); return false; }
         const m = mailFor(n, tg.p.category, tg.c.unsubToken);
         this.noticeQueued(providerId, from, to, this.enqueueMail({ kind: 'pnotice', to: tg.c.email, subject: m.subject, body: m.body, headers: m.headers }));

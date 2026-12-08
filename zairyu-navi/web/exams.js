@@ -17,7 +17,8 @@
   function src(box,x){if(!x||!/^https:\/\//.test(x[1]))return;var a=el("a","rem-src","官方页面："+x[0]);a.href=x[1];a.target="_blank";a.rel="noopener";box.appendChild(a)}
   function exam(id){return D?D.exams.filter(function(e){return e.id===id})[0]:null}
   function row(e,key){var r=e&&e.rows.filter(function(x){return x[0]===key})[0];return r?(r[2]?"":"【待核实】")+r[1]:""}
-  function sec(id,title){var s=el("section","panel"),h=el("h2",null,title);h.id=id;s.setAttribute("aria-labelledby",id);s.appendChild(h);return s}
+  // 标题 tabIndex=-1：保存、删除之后 after() 把焦点放回这里（点过的按钮已经随重画没了，不然焦点掉到页面开头）
+  function sec(id,title){var s=el("section","panel"),h=el("h2",null,title);h.id=id;h.tabIndex=-1;s.setAttribute("aria-labelledby",id);s.appendChild(h);return s}
   // 级别或分数：有级别的考试给下拉框，有分数的给数字框（JLPT 两样都有）
   function scaleIns(e,pre,cur){
     var sc=(e&&e.scale)||{},out=el("div","row"),lv=null,scr=null,range=sc.kind==="score"?sc:sc.score;
@@ -45,7 +46,8 @@
     [["级别","级别"],["一年几次","考试时间"],["在哪里报名","报名方法"]].forEach(function(x){var t=row(j,x[1]);if(t){var li=el("li"),d=el("div");d.appendChild(el("b",null,x[0]+"　"));d.appendChild(document.createTextNode(t));li.appendChild(d);ul.appendChild(li)}});
     s0.appendChild(ul);(j&&j.src||[]).forEach(function(x){src(s0,x)});
     s0.appendChild(el("p","lead","待核实＝我们还没对照官网核对，请以官网为准。本应用不代报名，也不保证考试结果。"));
-    s0.appendChild(btn("用一句话告诉助手（例如：我12月考了N2，过了）","ghost","ex-ai",function(){if(window.openDrawer){openDrawer();var t=$("ask-t");if(t&&!t.value)t.value="我2026年12月考了JLPT N2，合格了，帮我记一下"}}));
+    // 例句只放在输入框的提示文字里（不填进去）：点一下就发出去的话，等于替用户说了一句没发生的“合格了”
+    s0.appendChild(btn("用一句话告诉助手你的考试结果","ghost","ex-ai",function(){if(window.askExample)askExample("我X年X月考了JLPT N2，结果是合格（或不合格），帮我记一下")}));
     box.appendChild(s0);
     box.appendChild(effects());
     var s2=sec("ex-cmp-h","比较几种考试和学法");
@@ -91,9 +93,13 @@
           if(!window.confirm("请先打开官网，确认“"+x.label+"”是"+x.dateText+"。一致的话记为你核对官网后记下的日期，会出现在提醒里。"))return;
           H().api("PUT","/users/"+H().uid()+"/exam-plans/"+p.id,{adopt:[x.key]}).then(function(){return after("已记为你核对官网后记下的日期","ex-plan-h")}).catch(function(e){toast(H().why(e))})}));
         ol.appendChild(t)});
-      d.appendChild(ol);(p.src||[]).slice(0,1).forEach(function(x){src(d,x)});
+      d.appendChild(ol);
+      // 一个进提醒的日期都没有（还没公布、只有资料里待核实的、或都过了）：说清楚提醒里不会出现，并把“自己填或改日期”打开
+      var live=p.timeline.filter(function(x){return !x.past}),none=!live.some(function(x){return x.mailed});
+      if(none)d.appendChild(el("p","lead",!p.timeline.length?"这份计划还没有日期，提醒里不会出现。考试日期公布后，在下面“自己填或改日期”里按官网填上。":!live.length?"这份计划的日期都过了，提醒里不会出现。":"资料里的日期还没核实，提醒里不会出现。核对官网后点“我核对过官网”，或在下面“自己填或改日期”里填上。"));
+      (p.src||[]).slice(0,1).forEach(function(x){src(d,x)});
       // 自己填或改日期（资料里没有的日期，例如明年的考试日，按官网自己填）
-      var dt=el("details"),sm=el("summary",null,"自己填或改日期");dt.appendChild(sm);var ff=el("div","row"),ins={};
+      var dt=el("details"),sm=el("summary",null,"自己填或改日期");dt.appendChild(sm);if(!p.timeline.length)dt.open=true;var ff=el("div","row"),ins={};
       ["applyOpen","applyClose","exam","result","cert"].forEach(function(k){var cur=p.timeline.filter(function(x){return x.key===k&&x.src==="user"})[0];ins[k]=inp("date",cur?cur.date:"");ff.appendChild(field("ex-pd-"+p.id+"-"+k,LABEL[k],ins[k]))});
       dt.appendChild(ff);
       dt.appendChild(btn("保存日期","act","ex-pd-save-"+p.id,function(){var b={};Object.keys(ins).forEach(function(k){var had=p.timeline.some(function(x){return x.key===k&&x.src==="user"});if(ins[k].value||had)b[k]=ins[k].value});
@@ -109,15 +115,17 @@
     var dt=el("details");dt.id="ex-new";dt.appendChild(el("summary",null,"新建考试计划"));
     dt.appendChild(el("p","lead","可以先在上面并排比较几种考试再选。资料里的日期标“待核实”，只在这一页显示；你自己填的日期会进提醒。"));
     var f=el("div","q"),es=sel(D.exams.map(function(e){return [e.id,e.name]}),"jlpt"),ss=el("select"),tg=el("select"),u1=inp("date",""),u2=inp("date","");
-    function fill(){var e=exam(es.value);ss.textContent="";[["","没有场次，我自己填日期"]].concat(e.sessions.map(function(x){return [x.id,x.label+"（资料，待核实）"]})).forEach(function(o){var op=el("option",null,o[1]);op.value=o[0];ss.appendChild(op)});
-      if(e.sessions.length)ss.value=e.sessions[e.sessions.length-1].id;
+    // 场次：考试日已过的标“（已过）”；默认选下一个还没考的（考试日没公布的也算），不是最后一个
+    function past(x){var d=x.dates&&x.dates.exam;return !!(d&&d.date&&d.date<today())}
+    function fill(){var e=exam(es.value);ss.textContent="";[["","没有场次，我自己填日期"]].concat(e.sessions.map(function(x){return [x.id,x.label+(past(x)?"（已过）":"（资料，待核实）")]})).forEach(function(o){var op=el("option",null,o[1]);op.value=o[0];ss.appendChild(op)});
+      var nx=e.sessions.filter(function(x){return !past(x)})[0];ss.value=nx?nx.id:"";
       tg.textContent="";[["","不填"]].concat(e.scale&&e.scale.kind==="level"?e.scale.levels.map(function(x){return [x,x]}):[]).forEach(function(o){var op=el("option",null,o[1]);op.value=o[0];tg.appendChild(op)})}
     es.onchange=fill;fill();
     f.appendChild(field("ex-n-exam","考试",es));f.appendChild(field("ex-n-sess","场次",ss));f.appendChild(field("ex-n-target","目标级别",tg));
     f.appendChild(field("ex-n-close","报名截止（按官网自己填，可不填）",u1));f.appendChild(field("ex-n-day","考试日（按官网自己填，可不填）",u2));
     dt.appendChild(f);
     dt.appendChild(btn("保存考试计划","act","ex-n-save",function(){var b={examId:es.value},dd={};if(ss.value)b.sessionId=ss.value;if(tg.value)b.target=tg.value;if(u1.value)dd.applyClose=u1.value;if(u2.value)dd.exam=u2.value;if(Object.keys(dd).length)b.dates=dd;
-      H().api("POST","/users/"+H().uid()+"/exam-plans",b).then(function(){return after("已保存考试计划","ex-plan-h")}).catch(function(e){say("ex-n-msg",H().why(e))})}));
+      H().api("POST","/users/"+H().uid()+"/exam-plans",b).then(function(){return after(dd.applyClose||dd.exam?"已保存考试计划":"已保存考试计划。还没填日期，提醒里不会出现","ex-plan-h")}).catch(function(e){say("ex-n-msg",H().why(e))})}));
     var m=el("p","lead");m.id="ex-n-msg";m.setAttribute("role","status");dt.appendChild(m);
     s.appendChild(dt);return s;
   }
@@ -127,9 +135,9 @@
     var s=sec("ex-res-h","记录考试结果"),cur=EDIT;
     var ul=el("ul","rem");ul.id="ex-results";
     U.results.forEach(function(r){var li=el("li"),d=el("div");li.setAttribute("data-result",r.id);d.appendChild(el("b",null,r.text));
-      if(r.applied)d.appendChild(el("span","tag ok","已更新我的情况"));if(r.certOn)d.appendChild(el("small",null,"收到证明书："+r.certOn));if(r.note)d.appendChild(el("small",null,"备注："+r.note));li.appendChild(d);
+      if(r.applied)d.appendChild(el("span","tag ok","已更新日语水平"));if(r.certOn)d.appendChild(el("small",null,"收到证明书："+r.certOn));if(r.note)d.appendChild(el("small",null,"备注："+r.note));li.appendChild(d);
       li.appendChild(btn("修改","ghost","ex-res-edit-"+r.id,function(){EDIT=r;draw();var f=$("ex-r-exam");if(f)f.focus()}));
-      li.appendChild(btn("删除","ghost","ex-res-del-"+r.id,function(){if(!window.confirm("删除这条考试记录？“我的情况”里的日语水平不会跟着改回去，需要的话在“我的情况”里改。"))return;
+      li.appendChild(btn("删除","ghost","ex-res-del-"+r.id,function(){if(!window.confirm("删除这条考试记录？你记录的日语水平不会跟着改回去。需要的话，到“目标”页的永住体检里改“日语水平”，在“选方案”的高度人才积分规划里改“日语”。"))return;
         H().api("DELETE","/users/"+H().uid()+"/exam-results/"+r.id).then(function(){if(EDIT&&EDIT.id===r.id)EDIT=null;return after("已删除考试记录","ex-res-h")}).catch(function(e){toast(H().why(e))})}));
       ul.appendChild(li)});
     if(!U.results.length)ul.appendChild(el("li",null,"还没有考试记录。"));
@@ -142,15 +150,18 @@
     var fs=el("fieldset","st-sub");fs.appendChild(el("legend",null,"合格与否"));
     [["yes","合格"],["no","不合格"],["na","没有合格不合格（只有分数）"]].forEach(function(o){var l=el("label","check"),r=el("input");r.type="radio";r.name="ex-r-pass";r.value=o[0];r.id="ex-r-pass-"+o[0];r.checked=(cur?cur.passed:"yes")===o[0];l.htmlFor=r.id;l.appendChild(r);l.appendChild(document.createTextNode(o[1]));fs.appendChild(l)});
     f.appendChild(fs);f.appendChild(field("ex-r-cert","收到证明书的日期（可不填）",ce));f.appendChild(field("ex-r-note","备注（不要写受验番号、准考证号）",nt));
-    var al=el("label","check"),ap=el("input");ap.type="checkbox";ap.id="ex-r-apply";ap.checked=true;al.htmlFor="ex-r-apply";al.appendChild(ap);al.appendChild(document.createTextNode("用这个结果更新“我的情况”里的日语水平（积分自测和路线图跟着变）"));f.appendChild(al);
+    var al=el("label","check"),ap=el("input");ap.type="checkbox";ap.id="ex-r-apply";ap.checked=true;al.htmlFor="ex-r-apply";al.appendChild(ap);al.appendChild(document.createTextNode("用这个结果更新我记录的日语水平（“目标”页永住体检的“日语水平”，填过积分条件的连“日语”一项；积分自测和路线图跟着变）"));f.appendChild(al);
+    // 日语水平记在哪里、以后怎么改（“我的情况”那一栏里没有日语）
+    var wh=el("p","lead");wh.appendChild(document.createTextNode("日语水平以后要改："));var a1=el("a",null,"“目标”页的永住体检");a1.href="#goal";wh.appendChild(a1);wh.appendChild(document.createTextNode("里的“日语水平”，"));
+    var a2=el("a",null,"“选方案”的高度人才积分规划");a2.href="#plans";wh.appendChild(a2);wh.appendChild(document.createTextNode("里的“日语”。"));f.appendChild(wh);
     var row=el("div","row");
     row.appendChild(btn(cur?"保存修改":"记下考试结果","act","ex-r-save",function(){
       var p=document.querySelector('input[name="ex-r-pass"]:checked'),b={examId:es.value,passed:p?p.value:"",takenOn:dy.value,certOn:ce.value,note:nt.value.trim(),level:sc.level(),score:sc.score(),apply:ap.checked};
       if(!b.score)b.score=null;var path="/users/"+H().uid()+"/exam-results"+(cur?"/"+cur.id:"");
       H().api(cur?"PUT":"POST",path,b).then(function(r){
-        if(r.needConfirm==="downgrade"&&window.confirm("这个结果比“我的情况”里记的日语水平低。要把“我的情况”改成这个结果吗？（不改也已经记下了这条成绩）"))
-          return H().api("PUT","/users/"+H().uid()+"/exam-results/"+r.result.id,{apply:true,allowDowngrade:true}).then(function(){return "已记下，并更新了我的情况"});
-        return r.applied?"已记下，并更新了我的情况":"已记下考试结果";
+        if(r.needConfirm==="downgrade"&&window.confirm("这个结果比你记录的日语水平（“目标”页永住体检的“日语水平”）低。要改成这个结果吗？（不改也已经记下了这条成绩）"))
+          return H().api("PUT","/users/"+H().uid()+"/exam-results/"+r.result.id,{apply:true,allowDowngrade:true}).then(function(){return "已记下，并更新了日语水平"});
+        return r.applied?"已记下，并更新了日语水平":"已记下考试结果";
       }).then(function(t){EDIT=null;return after(t,"ex-res-h")}).catch(function(e){say("ex-r-msg",H().why(e))});
     }));
     if(cur)row.appendChild(btn("不改了","ghost","ex-r-cancel",function(){EDIT=null;draw();var h=$("ex-res-h");if(h)h.focus()}));

@@ -156,6 +156,16 @@ test('排序：重点的维度排前面；每个没标记的选项都有数值�
   assert.deepEqual(v.options.map((o) => o.key), ['c', 'a', 'b']); assert.deepEqual(v.priorities, ['fast']);
   v = compare.sortView(fake([c, a, b]), ['cost'], []);
   assert.deepEqual(v.priorities, [], 'by 是空数组：这次不按重点排'); assert.deepEqual(v.options.map((o) => o.key), ['c', 'a', 'b']);
+  // 排在前面、但对应的维度只能并排看的重点（日语压力小）：说出来，不悄悄跳过
+  v = compare.sortView(fake([a, b, c], ['costOnce', 'time', 'language', 'family']), ['jp', 'cost']);
+  assert.deepEqual(v.options.map((o) => o.key), ['b', 'c', 'a']);
+  assert.match(v.order.text, /^按你选的重点排序：省钱（一次性费用，从少到多）；日语压力小这一项不能比大小，没有按它排，请看“日语门槛和中文支持”那一行$/);
+  v = compare.sortView(fake([a, b, c], ['costOnce', 'time', 'language', 'family']), ['jp', 'family', 'cost']);
+  assert.match(v.order.text, /；日语压力小、家人这几项不能比大小，没有按它排，请看“日语门槛和中文支持”、“对家人的影响”这几行$/);
+  v = compare.sortView(fake([a, b, c]), ['jp', 'cost']);
+  assert.doesNotMatch(v.order.text, /日语压力小/, '这张比较里没有那一行的不提');
+  v = compare.sortView(fake([a, b, c], ['costOnce', 'time', 'language']), ['cost', 'jp']);
+  assert.doesNotMatch(v.order.text, /日语压力小/, '排在用上的重点后面的不提');
   for (const pri of [['cost'], ['fast'], ['safe'], [], ['jp', 'cost']]) { const w = compare.sortView(fake([u, a, p, b]), pri); assert.deepEqual(w.options.slice(-2).map((o) => o.key), ['u', 'p']); assertNoRank(w.order.text); }
 });
 
@@ -208,6 +218,10 @@ test('日语考试和学法的比较：BJT（能否加分待确认）和考试�
   assert.deepEqual(v.options.map((o) => o.key), ['jlpt', 'jft', 'bjt', 'jtest', 'nattest']);
   assert.match(v.order.text, /按你选的重点排序：省钱（考试费（一次），从少到多）（含待核实的资料，以官网为准）/);
   assert.equal(v.options.find((o) => o.key === 'bjt').flags.unconfirmed, true);
+  // 第 1 重点是“日语压力小”时（日语门槛那一行只能并排看）：说出来没有按它排
+  const vj = compare.compare(eng, 'exams', {}, ['jp', 'cost']);
+  assert.deepEqual(vj.options.map((o) => o.key), v.options.map((o) => o.key));
+  assert.match(vj.order.text, /；日语压力小这一项不能比大小，没有按它排，请看“日语门槛和中文支持”那一行。/);
   assert.doesNotMatch(v.options.find((o) => o.key === 'bjt').cells.uses.text, /\d+\s*分/, 'BJT 不给加分数字（C5）');
   for (const o of v.options) {
     assert.equal(o.cells.pro.provider, 'jplang'); assert.match(o.cells.pro.text, /含推广/);

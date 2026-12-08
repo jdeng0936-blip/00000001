@@ -2,7 +2,9 @@
 //
 // npm run backup：用 SQLite 的 VACUUM INTO 在线备份（服务器照常运行，备份的是某一刻完整一致的库），
 //   写到 BACKUP_DIR 下的 zairyu-YYYYMMDD-HHMMSSZ.db（UTC 时间，文件权限 600），先写临时名、核对 integrity_check 通过后再改名，
-//   不会留下半截的备份；然后只留最新的 BACKUP_KEEP 份，更早的删掉。
+//   不会留下半截的备份；然后只留最新的 BACKUP_KEEP 份，更早的删掉；不管 BACKUP_KEEP，文件名上的时间早于 14 天以前的也删掉
+//   （隐私政策第 8 条“备份最长保留 14 天”：cron 停了几天、或者一天跑好几次时，光按份数留会留得更久或删得太早）。
+// npm run backup -- --prune：不做备份，只按上面的规则删（主机的 cron 每小时跑一次，备份的 cron 停了也照样按 14 天删）。
 //   VACUUM INTO 写出来的是压实的新文件，没有空闲页：库里已经删掉的行（secure_delete 已经用零盖掉）不会出现在备份里。
 //   但备份是那一刻的样子：之后用户删掉的账号，在这份备份被轮换删掉之前仍然在备份里（期限见 docs/ops.md“备份”）。
 // npm run backup:verify [文件]：核对一份备份（不给文件就是最新的一份）：只读打开做 integrity_check、表和索引一个不少，
@@ -29,6 +31,10 @@ function backupConfig(env) {
 
 // 备份文件名：UTC 时间到秒。同一秒里再跑一次时加 -1、-2（不覆盖已有的备份）
 const stamp = (ms) => new Date(ms).toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15) + 'Z';
+// 备份最长保留多久（隐私政策第 8 条）
+const MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+// 文件名上的时间（UTC）
+const stampMs = (f) => { const m = /^zairyu-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})Z/.exec(f); return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : NaN; };
 // 从旧到新排：先按时间，同一秒里的按后面的序号（没有序号的是第一份）
 const sortKey = (f) => { const m = /^zairyu-(\d{8}-\d{6})Z(?:-(\d+))?\.db$/.exec(f); return m[1] + '.' + String(m[2] || 0).padStart(6, '0'); };
 const listBackups = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir) : []).filter((f) => /^zairyu-\d{8}-\d{6}Z(-\d+)?\.db$/.test(f)).sort((a, b) => sortKey(a) < sortKey(b) ? -1 : sortKey(a) > sortKey(b) ? 1 : 0);
@@ -69,10 +75,16 @@ function backup(cfg, now) {
   // 先落盘再改名：改名之后这份备份就是完整的
   const fd = fs.openSync(tmp, 'r'); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
   fs.renameSync(tmp, file);
-  const all = listBackups(cfg.dir);
-  const removed = all.slice(0, Math.max(0, all.length - cfg.keep));
+  return { file, removed: prune(cfg, now), counts: chk.counts };
+}
+
+// 轮换：只留最新的 cfg.keep 份，并且删掉文件名上的时间早于 now 的 14 天以前的（不管还剩几份）。返回删掉的文件名
+function prune(cfg, now) {
+  const t = now || Date.now(), all = listBackups(cfg.dir);
+  const extra = new Set(all.slice(0, Math.max(0, all.length - cfg.keep)));
+  const removed = all.filter((f) => extra.has(f) || t - stampMs(f) > MAX_AGE_MS);
   for (const f of removed) fs.rmSync(path.join(cfg.dir, f), { force: true });
-  return { file, removed, counts: chk.counts };
+  return removed;
 }
 
 // 核对一份备份并做恢复演练。file 不给就是最新的一份。返回 Promise（恢复演练用 store 的就绪检查，store 的接口是异步的）
@@ -91,7 +103,7 @@ async function verify(cfg, file) {
   return { file, ok: chk.problems.length === 0, restore, problems: chk.problems, counts: chk.counts };
 }
 
-module.exports = { backupConfig, backup, verify, checkFile, listBackups };
+module.exports = { backupConfig, backup, prune, verify, checkFile, listBackups, MAX_AGE_MS };
 
 if (require.main === module) {
   process.umask(0o077); // 备份里有邮箱等个人信息：目录和文件只给运行它的用户
@@ -103,7 +115,11 @@ if (require.main === module) {
       console.log(JSON.stringify({ t: new Date().toISOString(), msg: 'backup.verify', file: path.basename(r.file), ok: r.ok, restore: r.restore, counts: r.counts, problems: r.problems }));
       process.exit(r.ok ? 0 : 1);
     }
-    if (args.length) throw new Error('用法：node tools/backup.js [--verify [备份文件]]');
+    if (args[0] === '--prune' && args.length === 1) {
+      console.log(JSON.stringify({ t: new Date().toISOString(), msg: 'backup.prune', keep: cfg.keep, removed: prune(cfg) }));
+      return;
+    }
+    if (args.length) throw new Error('用法：node tools/backup.js [--verify [备份文件] | --prune]');
     const r = backup(cfg);
     console.log(JSON.stringify({ t: new Date().toISOString(), msg: 'backup', file: path.basename(r.file), keep: cfg.keep, removed: r.removed, counts: r.counts }));
   } catch (e) { console.error('备份：' + String(e && e.message ? e.message : e).slice(0, 300)); process.exit(1); } })();

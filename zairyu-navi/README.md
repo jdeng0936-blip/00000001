@@ -45,7 +45,7 @@ npm run loadtest       # 压力测试：自己起一个服务器，并发打主�
 | `FORMS_ENABLED` | 开 | 设为 `0` 时关掉“文书准备”（见下面“文书准备”）。关着时相关接口 404，助手看不到相关工具 |
 | `LOG_REQUESTS` | `1` | 请求日志（标准输出一行一个 JSON：时间、请求编号、方法、路由模板、状态码、耗时；不写地址里的编号和查询参数、请求体、令牌、邮箱），`0` 关。只有 `npm start` 读，`createApp()` 默认不记 |
 | `SHUTDOWN_TIMEOUT_MS` | 25000 | 收到 SIGTERM 后最多等手上的请求多久（1000 到 120000 毫秒），之后强制断开、关库退出 |
-| `BACKUP_DIR`、`BACKUP_KEEP` | `DB_FILE` 所在目录下的 `backups`、7 | `npm run backup` 用：备份放哪里（不能就是库所在的目录）、留几份（1 到 365） |
+| `BACKUP_DIR`、`BACKUP_KEEP` | `DB_FILE` 所在目录下的 `backups`、7 | `npm run backup` 用：备份放哪里（不能就是库所在的目录）、留几份（1 到 14，默认 7；不管份数，超过 14 天的也删掉，隐私政策第 8 条“备份最长保留 14 天”；`node tools/backup.js --prune` 只删不备份） |
 
 服务商入驻（展示费和新咨询通知）用的环境变量，`npm start` 和 `npm run billing` 都读；写错了不启动并说明是哪一项：
 
@@ -80,7 +80,7 @@ npm run loadtest       # 压力测试：自己起一个服务器，并发打主�
 | `src/engine.js` | 规则引擎：路线和期限、提醒、永驻体检、七个选方案主题的排序规则（数据在 `data/options.json`）、高度人才积分、人民币折算，以及网页“闯关”页要的进度数据（`routeView`）。纯逻辑。网页不再内嵌它的副本 |
 | `src/validate.js` | 用户概况、咨询内容的校验和敏感号码过滤，接口和助手共用；`finishProfilePatch` 是改概况的统一后处理（长期打算和“以永驻为目标”对齐、积分条件的填写日） |
 | `src/state.js` | 按一个账号建规则引擎（`engineState`：概况、进度、事件、任务标记完成的日期 `done_log`、缴费记录 `ledger_items`、日语考试的计划和成绩 `exam_plans`、`exam_results`）。服务器、助手、定时提醒、`eval/sub.js` 都从这里建，`test/engine.test.js` 查别处没有按账号直接 `createEngine({` |
-| `src/store.js` | 持久化（SQLite）。换数据库只改这个文件。邮箱、验证码、登录、限流、发件箱、提醒邮件的去重账本、助手的对话记录（`chat_history`）各一张表；`users` 表加了一列 `version`（多台设备同时修改用），旧的数据库文件打开后自动补上这一列（旧账号从 0 起）并多出这几张表 |
+| `src/store.js` | 持久化（SQLite）。接口全部是异步的（每个方法返回 Promise，调用方都 `await`；只有 `rateKey`、`configureListing`、`schemaNames` 不碰库、是同步的）；调用方不开事务，几次写入要一起成的放在本文件里有名字的方法里（例如 `createChallengeWithMail`、`issueInvoice`、`queueReminderMail`、`recordExamResult`、`addInquiries`），事务回调保持同步（规则写在文件开头，`test/store-async.test.js` 检查）。换 PostgreSQL 时按同一套接口另写一份（`store-pg`），要改的 SQLite 专用写法见文件开头的清单（`node tools/sqlite-constructs.js` 生成）。邮箱、验证码、登录、限流、发件箱、提醒邮件的去重账本、助手的对话记录（`chat_history`）各一张表；`users` 表加了一列 `version`（多台设备同时修改用），旧的数据库文件打开后自动补上这一列（旧账号从 0 起）并多出这几张表 |
 | `src/mailer.js` | 发件方式（outbox、console、http、smtp）、邮件的文字、把发件箱里的邮件发出去并按退避重试 |
 | `src/jobs.js` | 定时任务：`maintain`（定期清理 `purgeExpired` 加上按保存期限分批删除 `applyRetention`）、`JOBS_IN_WEB` 的检查；`npm run jobs` 的入口 |
 | `src/aicost.js` | 助手的花费控制：价目表（eval 也用）、按金额的上限的设置和判断（每个账号每天、全站每天和每月，快到上限时换便宜模型） |
@@ -110,8 +110,9 @@ npm run loadtest       # 压力测试：自己起一个服务器，并发打主�
 | `e2e/a11y.js` | 无障碍和手机布局的检查器（不加依赖，在浏览器里自己算）：横向滚动、点按目标大小、字号、输入框的标签、文字对比度（WCAG 2 AA）、标题顺序、`main` 和 `h1`、重复的 id、对话框（`aria-modal`、名字、焦点在里面）；`tabWalk` 用 Tab 键走一遍并查焦点框看不看得见 |
 | `eval/questions.json` | 98 道边界测试题（含 P1 至 P18 人物旅程题，每题带人物的 `profile`；O1–O4 多方案比较、J1–J8 日语考试），其中 39 道必须全部通过才能上线 |
 | `eval/run.js` | 跑题脚本（见“用真实模型跑题集”） |
-| `tools/backup.js` | `npm run backup`、`npm run backup:verify`：在线备份、轮换、核对和恢复演练 |
+| `tools/backup.js` | `npm run backup`、`npm run backup:verify`：在线备份、轮换（份数，并且超过 14 天的一律删）、核对和恢复演练；`--prune` 只删不备份（主机 cron 每小时跑） |
 | `tools/loadtest.js` | `npm run loadtest`：压力测试 |
+| `tools/sqlite-constructs.js` | 列出 `src/store.js`、`tools/backup.js` 里还在用的 SQLite 专用写法（文件:行，写 `store-pg` 时逐条改）。`--write` 重写 `src/store.js` 开头的清单；`test/store-async.test.js` 按种类核对条数 |
 | `Dockerfile`、`.dockerignore`、`compose.yaml`、`deploy/` | 容器镜像、单台虚拟机上的部署（应用 + Caddy 的 HTTPS）、Caddy 的设置、环境变量的样板 `deploy/env.example`（见 `docs/ops.md`） |
 | `test/ops.test.js`、`test/web-source.js` | 上线准备的测试（响应头、CSP、缓存、存活和就绪、停机收尾、请求日志、备份、部署文件）；读网页源码（HTML 加上它引用的脚本）的测试工具 |
 | `test/security-audit.test.js` | 2026-11-28 只读安全检查那 6 条的回归测试（限流、跨站写请求、冷静期、提示注入和改数据要确认） |

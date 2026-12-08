@@ -100,7 +100,7 @@
     wrap.querySelector("#st-entry").addEventListener("change",function(){var w=wkL.querySelector("input"),en=this.value,sv=$("st-status")?$("st-status").value:"";if(!w.value&&en&&["work","hsp","biz"].indexOf(sv)>=0){w.value=en;say("已按入境日先填了“开始持有工作类签证的日期”，不对的话可以改")}});
     wrap.hidden=whereNow!=="jp";f0.appendChild(wrap);
     // 不想一栏栏填：用一句话告诉助手（助手用 update_profile 记下，记了什么会在对话里写出来）
-    var qa=el("button","ghost","用一句话告诉助手你的情况");qa.type="button";qa.id="st-ai";qa.onclick=function(){if(window.openDrawer){openDrawer();var t=$("ask-t");if(t&&!t.value)t.value="我是技术·人文知识·国际业务签证，2019年4月1日来日本，在留期限到2027年11月20日，以后想拿永住，最看重省钱和快"}};f0.appendChild(qa);
+    var qa=el("button","ghost","用一句话告诉助手你的情况");qa.type="button";qa.id="st-ai";qa.onclick=function(){if(window.askExample)askExample("我是（什么）签证，（哪年哪月哪日）来日本，在留期限到（哪年哪月哪日），以后想（拿永住、回国…），最看重（省钱、快…）")};f0.appendChild(qa);
     buttons(f0,0);box.appendChild(f0);
 
     var f1=fieldset(1,"你的长期打算","选一个最接近的就行，以后可以改。这里只是整理资料的方向，不是对能否获批的判断。");

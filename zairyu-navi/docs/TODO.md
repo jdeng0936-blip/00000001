@@ -131,6 +131,34 @@
     - 正在回答时被中断（总时限到了）的请求，响应晚于记账回来的那部分用量记不上（少记，不多记）；全站的上限按已经记下的数判断，同时在答的几句可能超出一点（每个账号同一时间只答一句）。
     - 换 PG 时（E1）：`applyRetention` 的按批删改成 `DELETE … WHERE ctid IN (SELECT … LIMIT n)` 或按主键分批；`ai_usage` 的累加用 `ON CONFLICT DO UPDATE` 已经是通用写法。
 
+20. （代码已完成，2026-12-08）store 改成异步接口，底层还是 SQLite（`docs/tech-stack-options.md` 第四节 1a 第 ② 项、“四之三”E1；负责人 2026-12-08 决定“三处细化都按建议，恢复开发”）。规则写在 `src/store.js` 开头，测试在 `test/store-async.test.js`（新）：
+    - 调用方的 13 处事务挪进 store，换成有名字的方法，调用方不再持有事务（`tx` 不对外）：`createChallengeWithMail`（找回、入驻申请、领取令牌、验证原邮箱、绑定邮箱，共 5 处）、`createSessionWithMail`（找回登录）、`submitApplication`（入驻申请，事务里再查一次同一邮箱有没有在审核的申请）、`issueInvoice`、`sendInvoiceStage`（付款提醒和不再展示，共 2 处）、`queueProviderNotice`（加 `noticeTarget`）、`queueReminderMail`、`recordExamResult`。生成邮件的回调必须是纯函数；事务里调用对外的接口直接抛错并回滚。`deleteUser` 也改用内部的 `tx`。
+    - store 的方法全部返回 Promise（只有 `rateKey`、`configureListing`、`schemaNames` 不碰库、仍是同步的），`src/`、`tools/`、`eval/`、`e2e/`、`test/` 的调用全部 `await`；跟着变成异步的：`state.engineFor/engineState`、`assistant.execTool/prepareWrite/confirmWrite`、`exams.applyResult`、`validateInquiry`、`billing`/`notifier`/`scheduler` 的 `runOnce`、`prepare` 等、`jobs.maintain`、`tools/backup.js` 的 `verify`、`app.remind/purge/maintain/providerTick`。`npm run remind`、`npm run billing`、`npm run jobs` 的入口改成 async。`createApp` 仍是同步的：老服务商迁移在建好时开始，每个请求先等它（`app.ready`；SQLite 时其实已经同步做完）。
+    - 内部（`impl`）仍是同步的 node:sqlite；事务回调必须完全同步：回调返回 Promise 时回滚并报错（运行时），另有扫源码的检查（`tx` 回调里不许出现 `await`、`async`；`store.js` 以外不调 `.tx(`、不写 `BEGIN`；`src`、`tools`、`eval`、`e2e` 里的 store 调用都 `await`），检查本身有自测。
+    - “两个重叠的请求不会在同一个事务里交错”的测试：打开 `trace`（只给测试用），同时发 28 个请求（验证码、补记缴费、记考试成绩并改我的情况、新事件、读路线），确认每个事务从 begin 到 commit 之间没有任何一次接口调用。
+    - 改异步之后两次 `await` 之间可能插进别的请求，原来靠“同步代码中间不会插进别的请求”保证的几处改成在一个方法里先查再写（行为和以前一样，并发时也不超）：事件上限（`addEvent` 的 `max`，网页和助手）、文书准备的份数（`createFormDraft` 的 `max`，网页和助手）、发咨询的重复检查和同一份文书准备最多三家（`addInquiries`）、入驻申请的同一邮箱（`submitApplication`）、助手“同一个账号同一时间只答一句”（先占上再查限流和花费）。原来的预先检查都留着（答复不变，满了的不耗限流次数）。
+    - 性能（`npm run loadtest`，并发 20、每次 10 秒、4 核，改之前和改之后交替各跑 3 次）：改之前 每秒 347.4 / 340.4 / 353.3 次、p50 51.7 / 53.4 / 51.5 ms、p95 103.3 / 108.2 / 102.9 ms；改之后 358.5 / 340.8 / 357.1 次、50.1 / 53.0 / 50.6 ms、100.1 / 105.9 / 102.0 ms。在波动范围里，没有变差。
+    - 改动的行数（给人审排时间；相对第 19 条之后的树）：`src/store.js` +178 −13（几乎都是新写的：有名字的方法、对外的接口、规则说明和清单）；其余 `src/` 10 个文件 +488 −534，其中 391 行只是加了 `await`/`async`，其余约 97 行是 13 处事务换成方法调用、先查再写挪进 store、数组回调改成循环或 `Promise.all`、几个入口改成 async；`tools/`、`eval/`、`e2e/` +45 −38（34 行只是加 `await`），另新增 `tools/sqlite-constructs.js` 73 行；`test/` 31 个文件 +1044 −1042，其中 999 行只是加 `await`/`async`（`assert.throws` 改成 `assert.rejects` 也算在里面），另新增 `test/store-async.test.js` 194 行。
+    - 还在用的 SQLite 专用写法（`node tools/sqlite-constructs.js` 生成，2026-12-08 复查修改之后的位置；`src/store.js` 开头有同一份，改了 store.js 之后用 `--write` 重新生成；测试按种类核对条数）：
+      - **INSERT OR IGNORE**（4 处）：store.js:524、store.js:1113、store.js:1153、store.js:1168。改法：INSERT … ON CONFLICT DO NOTHING；靠 rowCount 判断占到没有
+      - **INSERT OR REPLACE**（1 处）：store.js:836。改法：INSERT … ON CONFLICT (…) DO UPDATE
+      - **rowid**（21 处）：store.js:404、store.js:423、store.js:655、store.js:689、store.js:725、store.js:729、store.js:730、store.js:973、store.js:977、store.js:1009、store.js:1015、store.js:1151、store.js:1156、store.js:1233、store.js:1236、store.js:1275。改法：没有 rowid：排序改用 created_at 加主键；按批删用主键（或 ctid）
+      - **AUTOINCREMENT**（2 处）：store.js:100、store.js:111。改法：BIGINT GENERATED ALWAYS AS IDENTITY
+      - **.changes**（39 处）：store.js:263、store.js:312、store.js:342、store.js:432、store.js:498、store.js:524、store.js:558、store.js:564、store.js:658、store.js:716、store.js:826、store.js:829、store.js:838、store.js:871、store.js:872、store.js:888、store.js:892、store.js:906、store.js:910、store.js:911、store.js:1022、store.js:1023、store.js:1027、store.js:1028、store.js:1038、store.js:1040、store.js:1090、store.js:1115、store.js:1137、store.js:1138、store.js:1142、store.js:1143、store.js:1153、store.js:1168、store.js:1252、store.js:1257、store.js:1272、store.js:1308、store.js:1313。改法：pg 的 rowCount（UPDATE 的“改到几行”语义一样，先数再写的几处另见 1a 第 ④ 项）
+      - **BEGIN IMMEDIATE / COMMIT / ROLLBACK**（5 处）：store.js:389、store.js:391、store.js:393、store.js:1454、store.js:1455。改法：每个事务从连接池拿一个连接：BEGIN … COMMIT，要锁的行用 SELECT … FOR UPDATE
+      - **db.isTransaction**（1 处）：store.js:1452。改法：没有对应：就绪检查改成在单独的连接上 BEGIN 再 ROLLBACK
+      - **PRAGMA**（6 处）：store.js:89、store.js:90、store.js:200、store.js:202、backup.js:48、backup.js:69。改法：busy_timeout → lock_timeout/statement_timeout；secure_delete → 无（靠加密和备份期限）；table_info → information_schema.columns；integrity_check → 无
+      - **sqlite_master**（3 处）：store.js:1449、store.js:1461、backup.js:50。改法：information_schema.tables / pg_indexes
+      - **VACUUM INTO**（1 处）：backup.js:70。改法：托管 PG 的快照和时间点恢复（docs/ops.md）
+      - **DatabaseSync（驱动）**（5 处）：store.js:33、store.js:84、backup.js:19、backup.js:46、backup.js:67。改法：pg 的 Pool（异步）
+      另外：全部语句用 `?` 占位（pg 是 `$1`、`$2`…）；布尔值存成 0/1；补 `inquiries.last_at` 那一句用了多参数的 `MAX(a, b, c)`（pg 是 `GREATEST`）；补列靠 `PRAGMA table_info` 加 `ALTER TABLE`（要换成迁移表）。测试里直接打开 SQLite 文件的（`DatabaseSync`、`EXPLAIN QUERY PLAN`、`BEGIN EXCLUSIVE` 模拟别的进程占着库）有 `test/phase0.test.js`、`test/ops.test.js`、`test/hardening.test.js`、`test/server-delete.test.js`、`test/auth-email.test.js`、`test/billing.test.js`、`test/provider-listing.test.js`、`test/security-audit.test.js`、`test/server-forms.test.js`、`test/state-version.test.js`，接 PG 时这些用例要另写一份或跳过。
+    还要做（下一步 1a 第 ③④ 项）：
+    - 写 `store-pg`，两边跑同一套测试；每个事务从连接池拿一个连接。
+    - 多台机器时“先数再写”要靠数据库：限流（`hit` 现在是先数再插）、验证码次数、各种条数上限、`claimNext`（`FOR UPDATE SKIP LOCKED`、唯一约束或单条语句）。上面挪进 store 的几处在 SQLite 上只靠“一个方法同步执行完”，换 PG 时同样要加锁。
+    - 还有几处先查再写留在调用方，并发时最多多一条无害的记录或答复的说法不同：找回登录时“邮箱还绑在那个账号上”、管理员批准前的状态检查（批准本身在事务里再查）、标记任务完成后的 `done_log`。
+    - （2026-12-08 复查后补）原来漏在调用方的两处“账号还在不在”已经挪进 store：`saveChat`（助手写回对话）、`recordAiUsage`（记到这个账号当天的花费）在同一个方法里查 `users` 再写，账号在这一轮回答中途被删时不留对话和花费（`test/server-chat.test.js` 用每次调用都隔一轮事件循环的 store 复现过）。`queueProviderNotice` 在事务里再看一次 `pending_since` 还是不是读到的那个值，两轮新咨询通知重叠（同一进程或另一个进程的 `npm run jobs`）时只排一封（`test/provider-notify.test.js`）。
+    - 换 PG 时：按账号写的表（`events`、`ledger_items`、`exam_plans`、`exam_results`、`done_log`、`chat_history`、`ai_user_spend`、`form_drafts` 等）都没有指向 `users` 的外键，`addEvent`、`upsertLedger`、`addExamPlan` 这类插入也不查账号还在不在。SQLite 上一个方法同步执行完，和 `deleteUser` 不会交错；store-pg 要么给这些表加 `REFERENCES users(id) ON DELETE CASCADE`，要么插入时 `INSERT … SELECT … WHERE EXISTS (SELECT 1 FROM users WHERE id=$1 FOR SHARE)`，否则删号的同时写进来的一行会留下。
+
 ## 第一期之后
 
 - （已完成，2026-11-28）选方案的数据（电话卡、驾校、开公司费用、学历途径、积分规划的课程、预算的房租、汇率）搬进了 `data/options.json`，每项带核对日期 `checkedOn`、下次复核日期 `nextReviewOn` 和来源 `src`，引擎读它，`get_options` 和网页的每套方案都显示核对日期；内容和搬家之前一字不差（`tools/options-snapshot.js` 的 499 组条件快照，`test/options-data.test.js`）；`nextReviewOn` 过了 `npm test` 就失败（`OPTIONS_REVIEW_ON` 可以指定日期）。负责人或调研的人要确认的：复核周期是开发按内容定的默认（电话卡和汇率每月、驾校开公司路线预算每季度、学历和积分途径每半年），第一批电话卡的复核日是 2026-12-25（ahamo、docomo、IIJmio 12月1日的变动已经按新价写进去了）；汇率的来源链接（中国外汇交易中心的中间价页面）是这次补上的，原来代码里只有日期没有链接，要核一次。

@@ -118,3 +118,46 @@ test('咨询的时间和通知的起点是同一个时刻：时钟每读一次�
     }
   } finally { await s.stop(); }
 });
+
+test('两轮重叠时只排一封：同一进程里同时跑两次 runOnce、另一个连接（另一个进程）读完到期名单后这边先排了，那边不再排', async () => {
+  // dueNotices 是在事务外读的；queueProviderNotice 在事务里再看一次 pending_since 还是不是读到的那个值
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { createStore } = require('../src/store');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-notify-'));
+  let other = null;
+  const s = await start({ dbFile: path.join(dir, 'z.db'), notify: { delayMin: 0, intervalMin: 1 } });
+  try {
+    const pn = async (to) => (await s.mails(to)).filter((m) => m.kind === 'pnotice');
+    // 同一进程：同时跑两次（1 家），再加 4 家、第二次晚几个微任务开始
+    const a = await s.onboard('ov1@example.jp', null, true), u = await s.newUser();
+    await s.inquire(u, [a.providerId]); s.advance(2 * MIN);
+    const both = await Promise.all([s.app.notifier.runOnce(), s.app.notifier.runOnce()]);
+    assert.equal(both[0].mails + both[1].mails, 1, JSON.stringify(both));
+    assert.equal((await pn('ov1@example.jp')).length, 1);
+    const four = [];
+    for (let i = 0; i < 4; i++) four.push(await s.onboard('ov4-' + i + '@example.jp', null, true));
+    await s.inquire(u, four.map((p) => p.providerId).slice(0, 3)); await s.inquire(u, [four[3].providerId]);
+    s.advance(2 * MIN);
+    const first = s.app.notifier.runOnce();
+    await null; await null; await null;
+    const res = await Promise.all([first, s.app.notifier.runOnce()]);
+    assert.equal(res[0].mails + res[1].mails, 4, JSON.stringify(res));
+    for (let i = 0; i < 4; i++) assert.equal((await pn('ov4-' + i + '@example.jp')).length, 1, 'ov4-' + i);
+    // 另一个连接（模拟 npm run jobs）：先读到期名单，这边跑完一轮，那边再排：不排
+    const b = await s.onboard('ov2@example.jp', null, true);
+    await s.inquire(u, [b.providerId]); s.advance(2 * MIN);
+    other = createStore(path.join(dir, 'z.db'), { clock: () => Date.parse('2030-01-01T00:00:00Z') });
+    const due = (await other.dueNotices(0, MIN)).filter((d) => d.providerId === b.providerId);
+    assert.equal(due.length, 1);
+    assert.equal((await s.app.notifier.runOnce()).mails, 1);
+    const mail = () => ({ subject: 's', body: 'b', headers: {} });
+    assert.equal(await other.queueProviderNotice(b.providerId, due[0].pendingSince, new Date().toISOString(), mail), false);
+    assert.equal((await pn('ov2@example.jp')).length, 1);
+    // 已经清掉之后又来了新咨询：用旧的起点排不了，也不会把新的这条清掉（下一轮照常排）
+    await s.inquire(u, [b.providerId]);
+    assert.equal(await other.queueProviderNotice(b.providerId, due[0].pendingSince, new Date().toISOString(), mail), false);
+    await s.app.deliver(); s.advance(2 * MIN);
+    assert.equal((await s.app.notifier.runOnce()).mails, 1);
+    assert.equal((await pn('ov2@example.jp')).length, 2);
+  } finally { if (other) await other.close(); await s.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});

@@ -346,7 +346,7 @@ function sortView(view, priorities, by) {
   const flagged = (o) => !!(o.flags && (o.flags.unconfirmed || o.flags.pending));
   const plain = view.options.filter((o) => !flagged(o)), last = view.options.filter(flagged);
   let used = null, usedPri = null, unverified = false;
-  const skipped = [];
+  const skipped = [], flat = []; // flat：这张比较里有对应的维度、但那几行只能并排看、不能比大小的重点（例如“日语压力小”）
   outer: for (const k of pri) {
     for (const d of PRIORITIES[k].dims) {
       if (!view.dims.includes(d) || DIM[d].dir !== 'asc') continue;
@@ -354,7 +354,13 @@ function sortView(view, priorities, by) {
       if (plain.length > 1 && plain.every((o) => o.cells[d] && typeof o.cells[d].v === 'number') && new Set(plain.map((o) => o.cells[d].v)).size > 1) { used = d; usedPri = k; break outer; }
     }
     if (PRIORITIES[k].dims.some((d) => view.dims.includes(d) && DIM[d].dir === 'asc')) skipped.push(PRIORITIES[k].label);
+    else if (PRIORITIES[k].dims.some((d) => view.dims.includes(d))) flat.push(k);
   }
+  // 不能比大小的重点也说出来（不悄悄跳过）：看哪几行
+  const flatDims = [];
+  for (const k of flat) for (const d of PRIORITIES[k].dims) if (view.dims.includes(d) && !flatDims.includes(d)) flatDims.push(d);
+  const flatText = flat.length ? '；' + flat.map((k) => PRIORITIES[k].label).join('、') + (flat.length > 1 ? '这几项' : '这一项') + '不能比大小，没有按它排，请看' +
+    flatDims.map((d) => '“' + (labels[d] || DIM[d].label) + '”').join('、') + (flatDims.length > 1 ? '这几行' : '那一行') : '';
   let ordered = plain.slice();
   if (used) {
     ordered = plain.map((o, i) => [o, i]).sort((a, b) => a[0].cells[used].v - b[0].cells[used].v || a[1] - b[1]).map((x) => x[0]);
@@ -362,7 +368,7 @@ function sortView(view, priorities, by) {
   }
   let text;
   if (!pri.length) text = '你还没选重点：' + view.baseOrder + '（可以在“我的情况”里选你最看重什么）';
-  else if (used) text = '按你选的重点排序：' + PRIORITIES[usedPri].label + '（' + (labels[used] || DIM[used].label) + '，从少到多）' + (skipped.length ? '；' + skipped.join('、') + '这几项资料不全，没有按它排' : '') + (unverified ? '（含待核实的资料，以官网为准）' : '');
+  else if (used) text = '按你选的重点排序：' + PRIORITIES[usedPri].label + '（' + (labels[used] || DIM[used].label) + '，从少到多）' + (skipped.length ? '；' + skipped.join('、') + '这几项资料不全，没有按它排' : '') + (unverified ? '（含待核实的资料，以官网为准）' : '') + flatText;
   else text = '你选的重点（' + pri.map((k) => PRIORITIES[k].label).join('、') + '）这几项资料不全或不能比大小，没有按它排序，保持原来的顺序：' + view.baseOrder;
   if (last.length) text += '。标着“待确认”“资料整理中”的放在最后';
   return Object.assign({}, view, { dims, options: ordered.concat(last), order: { by: used, priority: usedPri, text }, priorities: pri });

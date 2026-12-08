@@ -239,3 +239,40 @@ test('助手接口：模型调用了不认识的工具，存下的历史下一�
     assert.equal((await s.app.store.getChat(u.id)).length, n1 + 2, '上一轮的内容还在，没有被清掉');
   } finally { s.stop(); }
 });
+
+test('助手接口：账号在“查还在不在”和“写回”之间被删掉，对话记录和当天的花费也不留（查和写在 store 的同一个方法里）', async () => {
+  // 模拟换成网络数据库（store-pg）：每次调用都隔一轮事件循环；删除正好落在写回对话、记花费的那一刻之前
+  const { createStore } = require('../src/store');
+  const real = createStore(':memory:');
+  const SYNC = new Set(['rateKey', 'configureListing', 'schemaNames']);
+  let victim = null;
+  const store = new Proxy(real, { get(t, k) {
+    const v = t[k];
+    if (typeof v !== 'function' || SYNC.has(k)) return v;
+    return async (...a) => {
+      if (victim && (k === 'saveChat' || k === 'recordAiUsage') && a[0] === victim) await t.deleteUser(victim);
+      await new Promise((ok) => setImmediate(ok));
+      return v.apply(t, a);
+    };
+  } });
+  const s = await start({ store, llm: async () => ({ stop_reason: 'end_turn', content: [{ type: 'text', text: '【A】好的。' }], usage: { input_tokens: 1000, output_tokens: 200 } }) });
+  try {
+    const u = await s.newUser();
+    victim = u.id;
+    const r = await s.call('POST', `/api/users/${u.id}/chat`, { message: '你好' }, u.token);
+    assert.equal(r.status, 200);
+    assert.ok(!await real.getUser(u.id), '账号已经删了');
+    assert.deepEqual(await real.getChat(u.id), [], '对话没有写回');
+    assert.equal(await real.countRows('ai_user_spend', u.id), 0, '这个账号当天的花费没有记');
+    assert.equal((await real.listAiUsage('2000-01-01', '2100-12-31')).length, 1, '全站的用量照记');
+    // 直接调 store：删掉的账号写不进去
+    const v = await real.createUser('v'); await real.deleteUser(v.id);
+    assert.equal(await real.saveChat(v.id, [{ role: 'user', content: '你好' }], { newRound: true }), false);
+    assert.deepEqual(await real.getChat(v.id), []);
+    await real.recordAiUsage(v.id, '2026-11-26', 'claude-sonnet-5-5', { requests: 1, input_tokens: 10 }, 5);
+    assert.equal(await real.countRows('ai_user_spend', v.id), 0);
+    // 调用方不再自己先查（换 store-pg 时两次往返之间会插进删除）
+    const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'src', 'server.js'), 'utf8');
+    assert.doesNotMatch(src, /getUser\([^)]*\)\)? ?(\? [^:]+ : null|await store\.saveChat)/);
+  } finally { victim = null; await s.stop(); }
+});

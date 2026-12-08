@@ -230,7 +230,10 @@ function setAns(m,text){var mm=/^\s*【([A-G])】\s*/.exec(text);m.querySelector
 var ask=function(){$("ask-state").textContent="连不上服务器，助手暂时不能用。页面顶部连上之后再问。"};
 function chips(){var n=nodeOf(SEL),box=$("chips");box.textContent="";
   [(n?"“"+n.t+"”怎么办？要多少钱？":"住民登记怎么办？"),"这个我办完了","我现在最该办什么？","帮我准备去窗口用的日语"].forEach(function(q){var b=el("button",null,q);b.type="button";b.onclick=function(){ask(q)};box.appendChild(b)})}
-function openDrawer(){$("drawer").classList.add("on");$("fab").hidden=true;$("fab").setAttribute("aria-expanded","true");chips();$("ask-t").focus()}
+var ASK_PH=$("ask-t").placeholder;
+function openDrawer(){$("drawer").classList.add("on");$("fab").hidden=true;$("fab").setAttribute("aria-expanded","true");$("ask-t").placeholder=ASK_PH;chips();$("ask-t").focus()}
+// “用一句话告诉助手”：例句只放进提示文字，不填进输入框（不替用户说没发生的事；照着例句说自己的）
+function askExample(ex){openDrawer();var t=$("ask-t");if(!t.value)t.placeholder="照这样说你自己的："+ex}
 // 收起后焦点回到“问助手”按钮
 function closeDrawer(){$("drawer").classList.remove("on");$("fab").hidden=false;$("fab").setAttribute("aria-expanded","false");$("fab").focus()}
 

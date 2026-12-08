@@ -686,7 +686,9 @@ function examEffects(examId,level,score){
     if(!pj)push("hsp",lv?"选方案“高度人才积分规划”的资料里日语加分只有 N1、N2 两档（待核实），"+lv+" 没有日语加分；积分以入管审查为准":"选了级别才能自测（选方案的资料里日语加分只有 N1、N2 两档，待核实）","unverified","4-3");
     else if(!nc)push("hsp","填了积分条件才能自测：在开始的问题或选方案“高度人才积分规划”里填学历、年龄、年收等，再看 "+lv+" 合格后的分数","none","4-3");
     else{var cur=hspPoints(c).total,nx=hspPoints(Object.assign({},c,{pJp:pj})).total;
-      push("hsp","按你填的积分条件自测：现在 "+cur+" 分，换成 "+lv+" 合格后 "+nx+" 分"+(nx===cur&&pj==="n2"&&c.pJd==="yes"?"（已在日本取得学位的，N2 不另外加分）":"")+"（积分以入管审查为准）；"+hspLevel(nx),"user","4-3",{from:cur,to:nx})}
+      // 积分条件里的日语已经是这一级（例如刚用这条成绩更新过）：不写“现在 50 分，换成 N2 合格后 50 分”，免得看起来像记了没用
+      if(c.pJp===pj)push("hsp","按你填的积分条件自测：现在 "+cur+" 分，已经按 "+lv+" 合格算进去了（积分以入管审查为准）；"+hspLevel(cur),"user","4-3",{from:cur,to:cur,already:true});
+      else push("hsp","按你填的积分条件自测：现在 "+cur+" 分，换成 "+lv+" 合格后 "+nx+" 分"+(nx===cur&&pj==="n2"&&c.pJd==="yes"?"（已在日本取得学位的，N2 不另外加分）":"")+"（积分以入管审查为准）；"+hspLevel(nx),"user","4-3",{from:cur,to:nx})}
   }else if(ex.pointsUnconfirmed)push("hsp",ex.pointsUnconfirmed,"unverified","4-3",{unconfirmed:true});
   else push("hsp","资料库暂无：资料没有写积分表里有没有这个考试的加分","none","4-3");
   var r=rowOf("5-1","日语能力");
