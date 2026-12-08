@@ -1,5 +1,7 @@
-// 持久化层。用 Node 自带的 SQLite（node:sqlite），不需要安装任何依赖。
-// 以后换成 PostgreSQL（store-pg，docs/tech-stack-options.md 第四节 1a 第 ③ 项）时按同一套接口另写一份；调用方已经全部 await，不用再改。
+// 持久化层。两种实现，接口一样（同一套测试，test/store-parity.test.js 两边逐个比对返回值）：
+// - 本文件：Node 自带的 SQLite（node:sqlite）。没设 DATABASE_URL 时用它（开发、npm test、单机部署）。
+// - src/store-pg.js：PostgreSQL（docs/tech-stack-options.md 第四节 1a 第 ③ 项）。设了 DATABASE_URL 时用它。
+// 选哪一种由文件末尾的 createStore 定（规则写在那里）；调用方都只 require('./store') 的 createStore，不用管是哪一种。
 //
 // ==== 接口和事务的规则（第 1a 阶段第 ② 项，2026-12） ====
 // 1. 对外的每个方法都返回 Promise（createStore 返回的对象见文件末尾 api），调用方一律 await。只有三个例外不碰库、仍是同步的：
@@ -14,71 +16,35 @@
 //
 // ==== 还在用的 SQLite 专用写法（写 store-pg 时逐条改；docs/TODO.md 第 20 条有同一份清单） ====
 // SQLITE-LIST-BEGIN
-// - INSERT OR IGNORE（4 处）：store.js:524 store.js:1113 store.js:1153 store.js:1168
-// - INSERT OR REPLACE（1 处）：store.js:836
-// - rowid（21 处）：store.js:404 store.js:423 store.js:655 store.js:689 store.js:725 store.js:729 store.js:730 store.js:973 store.js:977 store.js:1009 store.js:1015 store.js:1151 store.js:1156 store.js:1233
-//     store.js:1236 store.js:1275
-// - AUTOINCREMENT（2 处）：store.js:100 store.js:111
-// - .changes（39 处）：store.js:263 store.js:312 store.js:342 store.js:432 store.js:498 store.js:524 store.js:558 store.js:564 store.js:658 store.js:716 store.js:826 store.js:829 store.js:838 store.js:871
-//     store.js:872 store.js:888 store.js:892 store.js:906 store.js:910 store.js:911 store.js:1022 store.js:1023 store.js:1027 store.js:1028 store.js:1038 store.js:1040 store.js:1090 store.js:1115
-//     store.js:1137 store.js:1138 store.js:1142 store.js:1143 store.js:1153 store.js:1168 store.js:1252 store.js:1257 store.js:1272 store.js:1308 store.js:1313
-// - BEGIN IMMEDIATE / COMMIT / ROLLBACK（5 处）：store.js:389 store.js:391 store.js:393 store.js:1454 store.js:1455
-// - db.isTransaction（1 处）：store.js:1452
-// - PRAGMA（6 处）：store.js:89 store.js:90 store.js:200 store.js:202 backup.js:48 backup.js:69
-// - sqlite_master（3 处）：store.js:1449 store.js:1461 backup.js:50
+// - INSERT OR IGNORE（4 处）：store.js:465 store.js:1023 store.js:1063 store.js:1078
+// - INSERT OR REPLACE（1 处）：store.js:769
+// - rowid（21 处）：store.js:345 store.js:364 store.js:596 store.js:630 store.js:666 store.js:670 store.js:671 store.js:883 store.js:887 store.js:919 store.js:925 store.js:1061 store.js:1066 store.js:1143
+//     store.js:1146 store.js:1184
+// - AUTOINCREMENT（2 处）：store.js:66 store.js:77
+// - .changes（39 处）：store.js:212 store.js:258 store.js:283 store.js:373 store.js:439 store.js:465 store.js:499 store.js:505 store.js:599 store.js:657 store.js:759 store.js:762 store.js:771 store.js:804
+//     store.js:805 store.js:821 store.js:825 store.js:839 store.js:843 store.js:844 store.js:932 store.js:933 store.js:937 store.js:938 store.js:948 store.js:950 store.js:1000 store.js:1025
+//     store.js:1047 store.js:1048 store.js:1052 store.js:1053 store.js:1063 store.js:1078 store.js:1161 store.js:1166 store.js:1181 store.js:1217 store.js:1222
+// - BEGIN IMMEDIATE / COMMIT / ROLLBACK（5 处）：store.js:330 store.js:332 store.js:334 store.js:1363 store.js:1364
+// - db.isTransaction（1 处）：store.js:1361
+// - PRAGMA（6 处）：store.js:55 store.js:56 store.js:166 store.js:168 backup.js:48 backup.js:69
+// - sqlite_master（3 处）：store.js:1358 store.js:1370 backup.js:50
 // - VACUUM INTO（1 处）：backup.js:70
-// - DatabaseSync（驱动）（5 处）：store.js:33 store.js:84 backup.js:19 backup.js:46 backup.js:67
+// - DatabaseSync（驱动）（5 处）：store.js:35 store.js:50 backup.js:19 backup.js:46 backup.js:67
 // （以上是 2026-12 的位置；改了 store.js 之后用 node tools/sqlite-constructs.js --write 重新生成。另外：全部语句用 ? 占位，pg 要改成 $1、$2…；布尔值存成 0/1 整数。）
 // SQLITE-LIST-END
 const { DatabaseSync } = require('node:sqlite');
 const crypto = require('node:crypto');
-
-// setup 以后的几项是“开始的四个问题”（长期打算、家庭类别、条件）。pay 只为旧的客户端保留：永驻体检不再按它判断（缴费记录逐期记）。
-// 旧账号的概况里没有新加的键：读出来时用这里的值补上（见 row）。
-const EMPTY_PROFILE = { status: 'none', entry: '', addr: '', exp: '', ins: false, age: true, lic: false, pr: false,
-  arrive: '', work: '', married: '', hsp: '0', jp: '', pay: true, trips: [],
-  setup: '', lifeGoal: '', goalYears: '', spouseKind: '', kids: '', parents: '', job: '', cond: {}, condOn: '',
-  // 缴费记录的设置：住在哪个市、住民税怎么交、第一次设置的日子（服务器记）
-  city: '', jumin: '', ledgerOn: '',
-  // 你最看重什么（多选、有先后，见 validate.PRIORITY_KEYS）：只用来排列比较的顺序
-  priorities: [] };
-
-// 验证码错几次作废、每个账号最多留几个找回登录、邮件发送失败后隔多久重试（分钟）
-const MAX_ATTEMPTS = 5, MAX_SESSIONS = 10, BACKOFF_MIN = [1, 5, 30, 120, 720];
-// 每个账号最多存几期缴费记录（3 种 × 5 年多的每月一期还有余）
-const LEDGER_MAX = 800;
-const DAY = 24 * 60 * 60 * 1000;
-// “资料库暂无”的统计保存 400 天（含今天，日本时间）：更早的删掉
-const KB_GAP_DAYS = 400;
-const KB_GAP_KEEP_FROM = (ms) => new Date(ms + 9 * 60 * 60 * 1000 - (KB_GAP_DAYS - 1) * DAY).toISOString().slice(0, 10);
-// 验证码 10 分钟失效。验证码邮件过了这个时间还没发出去就不再发（发出去也用不了）。
-const CODE_TTL_MS = 10 * 60 * 1000;
-// 原来的邮箱验证过之后拿到的确认（更换、解除邮箱要用）15 分钟内有效：换绑时还要再收一次新邮箱的验证码，留出时间。
-const PROOF_TTL_MS = 15 * 60 * 1000;
-// 不用登录就能索取的验证码：找回账号、入驻申请（papply）、服务商领取令牌（pclaim）。
-// 谁都能对着一个邮箱点“发送”，所以重新发送不作废旧的，核对时也不看发起的账号。
-const UNAUTH_PURPOSES = new Set(['recover', 'papply', 'pclaim']);
-// 日历日（YYYY-MM-DD）加减天数，按 UTC 算，和服务器的时区无关
-const addDays = (ymd, n) => new Date(Date.parse(ymd + 'T00:00:00Z') + n * DAY).toISOString().slice(0, 10);
-// 日本时间的今天
-const jstToday = (ms) => new Date(ms + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
-// 参考编号、申请编号用的字符：去掉容易看错的 0 O 1 I L
-// 保存期限（2026-12-08 负责人决定，docs/handoff/owner-inputs.md；隐私政策第 6 条）。由定时任务调 applyRetention，按批删。
-// 操作记录 13 个月；发件箱的地址和正文 30 天（purgeExpired）、整行 13 个月；提醒发送记录到期日以后 13 个月；助手对话 12 个月（按轮）；
-// 每个账号每天的 AI 花费 2 天（只用来算当天的额度）；全站每天的 AI 用量 400 天（和账号无关）；
-// 咨询（连同回复和行政书士的核对）在最后一次动静（发出、对方回复、改状态如“结束”、核对）之后 24 个月删（“咨询结束后 2 年或删号”）。
-const RETENTION = { auditMonths: 13, outboxRowMonths: 13, reminderMonthsAfterDue: 13, chatMonths: 12, aiUserSpendDays: 2, aiUsageDays: 400, inquiryMonths: 24 };
-// ms 往前推 n 个月（UTC 的日历月）
-const monthsBefore = (ms, n) => { const d = new Date(ms); d.setUTCMonth(d.getUTCMonth() - n); return d.getTime(); };
-// 一轮的开头：user 的文字消息（和 assistant.trimHistory 下刀的地方一样）
-const isRoundStart = (m) => !!m && m.role === 'user' && typeof m.content === 'string';
-const SAFE = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
-const safeCode = (n) => Array.from(crypto.randomBytes(n), (b) => SAFE[b % SAFE.length]).join('');
+// 常量、日期的算法和“库里的一行 → 接口返回的样子”和 store-pg 共用（src/store-common.js）
+const {
+  EMPTY_PROFILE, MAX_ATTEMPTS, MAX_SESSIONS, BACKOFF_MIN, LEDGER_MAX, DAY, KB_GAP_DAYS, KB_GAP_KEEP_FROM, CODE_TTL_MS, PROOF_TTL_MS, UNAUTH_PURPOSES,
+  addDays, jstToday, RETENTION, monthsBefore, isRoundStart, safeCode, isoOf, hash, newToken, same, jsonOr,
+  row, lrow, eprow, errow, reviewKeyOf, arow, irow, prow, pmeta, drow, rrow, draftSummary, aiUsageRow, ledgerVals, chatTimes, trimChat, listingOf, SYNC_METHODS, IN_TX_MSG
+} = require('./store-common');
 
 // opts.clock：返回毫秒时间的函数，测试里用它拨时间（验证码过期、限流窗口）。
 // opts.trace（只给测试用）：trace('begin' | 'commit' | 'rollback') 在最外层事务的开始和结束时调，trace('call', 方法名) 在每次调用对外的接口时调。
 // opts.testTx（只给测试用）：对外多一个 _testTx(fn)，在内部事务里调 fn(impl)，用来证明“回调是异步的会被拒绝并回滚”（test/store-async.test.js）。
-function createStore(file, opts) {
+function createSqliteStore(file, opts) {
   const clock = (opts && opts.clock) || (() => Date.now());
   const trace = (opts && typeof opts.trace === 'function') ? opts.trace : null;
   const db = new DatabaseSync(file || ':memory:');
@@ -226,30 +192,13 @@ function createStore(file, opts) {
   const migrated = () => cols('users').includes('version') && ['form_draft_id', 'form_snapshot', 'last_at'].every((c) => cols('inquiries').includes(c)) && cols('form_reviews').includes('attested_at') && cols('events').includes('done_on') && ['round_times', 'oldest_at'].every((c) => cols('chat_history').includes(c));
   const now = () => new Date(clock()).toISOString();
   let txDepth = 0;
-  const isoOf = (ms) => new Date(ms).toISOString();
-  const hash = (t) => crypto.createHash('sha256').update(t).digest('hex');
-  const newToken = () => crypto.randomBytes(32).toString('base64url');
-  const same = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && crypto.timingSafeEqual(x, y); };
-  const row = (u) => u && { id: u.id, createdAt: u.created_at, consentVersion: u.consent_version, profile: Object.assign({}, EMPTY_PROFILE, { cond: {} }, JSON.parse(u.profile)), done: JSON.parse(u.done), plan: JSON.parse(u.plan), auth: JSON.parse(u.auth), version: u.version || 0 };
-  // 缴费记录的一行。不带 user_id
-  const lrow = (r) => r ? { kind: r.kind, period: r.period, via: r.via, due: r.due || null, dueSrc: r.due_src || null, paidOn: r.paid_on || null, onTime: r.on_time || null, method: r.method || null, receipt: r.receipt || '', backfill: !!r.backfill, updatedAt: r.updated_at } : null;
-  // 日语考试的计划和成绩的一行。不带 user_id
-  const jsonOr = (t, d) => { try { const v = JSON.parse(t); return v && typeof v === 'object' ? v : d; } catch (e) { return d; } };
-  const eprow = (r) => r ? { id: r.id, examId: r.exam_id, sessionId: r.session_id || null, target: r.target || null, dates: jsonOr(r.dates, {}), createdAt: r.created_at, updatedAt: r.updated_at } : null;
-  const errow = (r) => r ? { id: r.id, examId: r.exam_id, takenOn: r.taken_on || null, sessionId: r.session_id || null, level: r.level || null, score: r.score == null ? null : r.score, passed: r.passed, certOn: r.cert_on || null, note: r.note || '', applied: !!r.applied, createdAt: r.created_at, updatedAt: r.updated_at } : null;
   const ledgerWrite = (userId, it, had) => {
-    const t = now(), v = [it.via, it.due || null, it.due ? (it.dueSrc || null) : null, it.paidOn || null, it.onTime || null, it.method || null, it.receipt || null, it.backfill ? 1 : 0];
+    const t = now(), v = ledgerVals(it);
     if (had) db.prepare('UPDATE ledger_items SET via=?, due=?, due_src=?, paid_on=?, on_time=?, method=?, receipt=?, backfill=?, updated_at=? WHERE id=?').run(...v, t, had.id);
     else db.prepare('INSERT INTO ledger_items (via, due, due_src, paid_on, on_time, method, receipt, backfill, updated_at, id, user_id, kind, period, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(...v, t, crypto.randomUUID(), userId, it.kind, it.period, t);
   };
   // 宽限天数（展示规则用），由 configureListing 设
   const listing = { graceDays: 7 };
-  // 审核看到的版本：申请里会公开或会核对的内容加上状态和修改时间的哈希。批准、拒绝、要求修改都要带上它，
-  // 管理员看完之后申请人又改过（哪怕时钟没走），就对不上，不会把核对记录记到没人看过的登录番号上。
-  const reviewKeyOf = (a) => hash(JSON.stringify([a.status, a.category, a.name, a.address, a.license_no, a.license_body, a.fee_note, a.area, a.langs, a.email, a.terms_version, a.updated_at])).slice(0, 16);
-  const arow = (a) => !a ? null : { id: a.id, ref: a.ref, status: a.status, category: a.category, name: a.name, address: a.address, licenseNo: a.license_no || '', licenseBody: a.license_body || '', feeNote: a.fee_note || '', area: a.area || '', langs: a.langs || '', feeModel: a.fee_model, email: a.email, termsVersion: a.terms_version, agreedAt: a.agreed_at, reviewMsg: a.review_msg || '', licenseCheck: a.license_check_method ? { method: a.license_check_method, note: a.license_check_note || '', checkedOn: a.license_checked_on, checkedBy: a.license_checked_by } : null, decidedBy: a.decided_by, decidedAt: a.decided_at, providerId: a.provider_id, createdAt: a.created_at, updatedAt: a.updated_at, reviewKey: reviewKeyOf(a) };
-  const irow = (i) => !i ? null : { id: i.id, providerId: i.provider_id, period: i.period, periodStart: i.period_start, periodEnd: i.period_end, plan: i.plan, amountYen: i.amount_yen, taxYen: i.tax_yen, planVersion: i.plan_version, method: i.method, refCode: i.ref_code, status: i.status, issuedAt: i.issued_at, dueDate: i.due_date, paidOn: i.paid_on, paidBy: i.paid_by, paidNote: i.paid_note || '', voidReason: i.void_reason || '' };
-  const prow = (p) => p && { id: p.id, name: p.name, category: p.category, area: p.area || '', langs: p.langs || '', feeNote: p.fee_note || '', licenseNo: p.license_no || '', feeModel: p.fee_model, active: !!p.active };
   const log = (userId, action, detail) => db.prepare('INSERT INTO audit (at,user_id,action,detail) VALUES (?,?,?,?)').run(now(), userId || null, action, detail ? JSON.stringify(detail) : null);
   // 限流记录里按这个值（账号、邮箱）记的全部删掉。bucket 是“前缀:哈希”或“前缀:哈希:哈希”
   // 原邮箱的确认（见 createProof）。findProof 只查，useProof 查到就用掉（要在事务里调）。
@@ -264,9 +213,6 @@ function createStore(file, opts) {
   };
   const dropRate = (v) => db.prepare("DELETE FROM rate_events WHERE bucket LIKE '%:' || ? || '%'").run(hash(v));
   const repliesOf = (id) => db.prepare('SELECT text, created_at AS createdAt FROM replies WHERE inquiry_id=? ORDER BY created_at').all(id);
-  // 文书准备
-  const drow = (d) => d && { id: d.id, userId: d.user_id, formId: d.form_id, formCheckedOn: d.form_checked_on, vals: JSON.parse(d.vals), judgment: JSON.parse(d.judgment), createdAt: d.created_at, updatedAt: d.updated_at, version: d.version };
-  const rrow = (r) => ({ fields: JSON.parse(r.fields), judgment: JSON.parse(r.judgment), note: r.note || '', confirmedAt: r.confirmed_at || null, confirmedBy: r.confirmed_by ? JSON.parse(r.confirmed_by) : null, attestedAt: r.attested_at || null });
   // 咨询列表里的 form（表格名）和 review（确认时间和名称）；快照本身不放进列表
   const touchInquiry = (id) => db.prepare('UPDATE inquiries SET last_at=? WHERE id=?').run(now(), id);
   const inqUser = (id) => { const r = db.prepare('SELECT user_id FROM inquiries WHERE id=?').get(id); return r ? r.user_id : null; };
@@ -328,12 +274,7 @@ function createStore(file, opts) {
       if (!messages || !messages.length) { db.prepare('DELETE FROM chat_history WHERE user_id=?').run(userId); return true; }
       if (!db.prepare('SELECT 1 FROM users WHERE id=?').get(userId)) return false;
       const r = db.prepare('SELECT round_times, updated_at FROM chat_history WHERE user_id=?').get(userId);
-      const t = now(), n = Math.max(1, messages.filter(isRoundStart).length);
-      let times = r ? jsonOr(r.round_times, []) : [];
-      if (!Array.isArray(times)) times = [];
-      if (opts && opts.newRound) times = times.concat([t]);
-      if (times.length < n) times = Array(n - times.length).fill(r ? r.updated_at : t).concat(times);
-      times = times.slice(-n);
+      const t = now(), times = chatTimes(r, messages, opts, t);
       db.prepare('INSERT INTO chat_history (user_id, messages, updated_at, round_times, oldest_at) VALUES (?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET messages=excluded.messages, updated_at=excluded.updated_at, round_times=excluded.round_times, oldest_at=excluded.oldest_at')
         .run(userId, JSON.stringify(messages), t, JSON.stringify(times), times[0]);
     },
@@ -749,17 +690,10 @@ function createStore(file, opts) {
         const rows = db.prepare('SELECT user_id, messages, round_times FROM chat_history WHERE oldest_at<? LIMIT ?').all(chatCut, batch);
         this.tx(() => {
           for (const r of rows) {
-            let ms; try { ms = JSON.parse(r.messages); } catch (e) { ms = []; }
-            if (!Array.isArray(ms)) ms = [];
-            const starts = []; ms.forEach((m, k) => { if (isRoundStart(m)) starts.push(k); });
-            let times = jsonOr(r.round_times, []); if (!Array.isArray(times)) times = [];
-            // 对不上的（缺时间）按“最早的那几轮”补成过期，宁可多删
-            if (times.length < starts.length) times = Array(starts.length - times.length).fill('').concat(times);
-            times = times.slice(-starts.length);
-            const keep = times.findIndex((x) => typeof x === 'string' && x >= chatCut);
-            if (keep < 0 || !starts.length) { db.prepare('DELETE FROM chat_history WHERE user_id=?').run(r.user_id); out.chatRounds++; continue; }
-            const kept = times.slice(keep);
-            db.prepare('UPDATE chat_history SET messages=?, round_times=?, oldest_at=? WHERE user_id=?').run(JSON.stringify(ms.slice(starts[keep])), JSON.stringify(kept), kept[0], r.user_id);
+            // 超过 12 个月的几轮删掉；一轮都不剩（或对不上）的整行删掉（src/store-common.js 的 trimChat）
+            const k = trimChat(r, chatCut);
+            if (!k) db.prepare('DELETE FROM chat_history WHERE user_id=?').run(r.user_id);
+            else db.prepare('UPDATE chat_history SET messages=?, round_times=?, oldest_at=? WHERE user_id=?').run(JSON.stringify(k.messages), JSON.stringify(k.times), k.times[0], r.user_id);
             out.chatRounds++;
           }
         });
@@ -790,8 +724,7 @@ function createStore(file, opts) {
       };
     },
     listAiUsage(from, to) {
-      return db.prepare('SELECT day, model, chats, requests, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cost_micro, downgraded FROM ai_usage WHERE day>=? AND day<=? ORDER BY day DESC, model').all(from, to)
-        .map((r) => ({ day: r.day, model: r.model, chats: r.chats, requests: r.requests, inputTokens: r.input_tokens, outputTokens: r.output_tokens, cacheWriteTokens: r.cache_write_tokens, cacheReadTokens: r.cache_read_tokens, costMicro: r.cost_micro, downgraded: r.downgraded }));
+      return db.prepare('SELECT day, model, chats, requests, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cost_micro, downgraded FROM ai_usage WHERE day>=? AND day<=? ORDER BY day DESC, model').all(from, to).map(aiUsageRow);
     },
     // ---- “资料库暂无”的按天统计（kb_gaps）：只有日期、类别、节点编号和次数 ----
     bumpKbGap(day, category, nodes) {
@@ -924,8 +857,7 @@ function createStore(file, opts) {
     getProvider(id) { return prow(db.prepare('SELECT * FROM providers WHERE id=?').get(id)); },
     providerByToken(token) { return typeof token === 'string' && token ? prow(db.prepare('SELECT * FROM providers WHERE token_hash=? AND active=1').get(hash(token))) : null; },
     providerMeta(id) {
-      const m = db.prepare('SELECT * FROM provider_meta WHERE provider_id=?').get(id);
-      return m ? { source: m.source, applicationId: m.application_id, address: m.address || '', licenseBody: m.license_body || '', termsVersion: m.terms_version, claimedAt: m.claimed_at } : null;
+      return pmeta(db.prepare('SELECT * FROM provider_meta WHERE provider_id=?').get(id));
     },
     // 展示规则：在架（active=1），并且 direct（不收费），或者今天落在一段“已付款的覆盖”里。
     // 覆盖按账单的期间先后接起来（作废的不算）：
@@ -942,31 +874,9 @@ function createStore(file, opts) {
     providerListing(id, today) {
       today = today || jstToday(clock());
       const p = db.prepare('SELECT p.active, m.source, m.claimed_at FROM providers p LEFT JOIN provider_meta m ON m.provider_id=p.id WHERE p.id=?').get(id);
-      if (!p) return { listed: false, listedUntil: null };
-      if (p.source === 'direct') return { listed: !!p.active, listedUntil: null };
-      if (p.source === 'legacy-hold') return { listed: false, listedUntil: null };
-      // 经申请批准的：领取令牌之前看不到咨询，不展示（免费期的覆盖也要等领取之后）
-      if (p.source === 'apply' && !p.claimed_at) return { listed: false, listedUntil: null };
-      const g = listing.graceDays, runs = [];
-      // 免费期过后才领取的，第一期从领取那天起收费（src/billing.js 的 billStartOf），接不上免费期；这一期还没付时照样从领取那天起展示到 期限 + 宽限，
-      // 和免费期里领取、第一期接在免费期后面的服务商一样（领取在哪个月都一样）
-      const claimDay = p.source === 'apply' && p.claimed_at ? jstToday(Date.parse(p.claimed_at)) : null;
-      let cur = null; // { from, until }
-      for (const inv of db.prepare("SELECT period_start, period_end, due_date, status, method FROM invoices WHERE provider_id=? AND status IN ('paid','issued') ORDER BY period_start").all(id)) {
-        const joins = cur && inv.period_start <= addDays(cur.until, 1);
-        if (inv.status === 'paid') {
-          // 免费期（method first_month_free，见 src/billing.js 的 FREE）只到免费期最后一天，本身不加宽限：宽限从第一张账单的期限（就是免费期最后一天）起算
-          const e = inv.method === 'first_month_free' ? inv.period_end : addDays(inv.period_end, g);
-          if (joins) { if (e > cur.until) cur.until = e; } else { cur = { from: inv.period_start, until: e }; runs.push(cur); }
-        } else if (joins) {
-          const e = addDays(inv.due_date, g);
-          if (e > cur.until) cur.until = e;
-        } else if (claimDay && inv.period_start === claimDay) {
-          cur = { from: inv.period_start, until: addDays(inv.due_date, g) }; runs.push(cur);
-        }
-      }
-      const hit = runs.find((r) => r.from <= today && today <= r.until);
-      return { listed: !!p.active && !!hit, listedUntil: hit ? hit.until : null };
+      if (!p) return listingOf(null);
+      // 按上面的规则把账单接成一段段的覆盖（src/store-common.js 的 listingOf）
+      return listingOf(p, db.prepare("SELECT period_start, period_end, due_date, status, method FROM invoices WHERE provider_id=? AND status IN ('paid','issued') ORDER BY period_start").all(id), today, listing.graceDays);
     },
     // 公开名单：按展示规则过滤，排列按入驻先后
     listProviders(category, today) {
@@ -1233,8 +1143,7 @@ function createStore(file, opts) {
     latestFormDraft(userId, formId) { return drow(db.prepare('SELECT * FROM form_drafts WHERE user_id=? AND form_id=? ORDER BY updated_at DESC, rowid DESC LIMIT 1').get(userId, formId)); },
     // 列表只给编号、表格、修改时间、版本和填了几栏（filled：有值或写明空着的栏数；judgment：有写法的判断栏数）
     listFormDrafts(userId) {
-      return db.prepare('SELECT * FROM form_drafts WHERE user_id=? ORDER BY updated_at DESC, rowid DESC').all(userId).map(drow)
-        .map((d) => ({ id: d.id, formId: d.formId, updatedAt: d.updatedAt, version: d.version, filled: Object.keys(d.vals).filter((k) => !k.startsWith('_')).length, judgment: Object.keys(d.judgment).length }));
+      return db.prepare('SELECT * FROM form_drafts WHERE user_id=? ORDER BY updated_at DESC, rowid DESC').all(userId).map(drow).map(draftSummary);
     },
     // 这个账号全部草稿的判断栏，加上还没确认的稿（聊天的泄露兜底用）
     judgmentsOf(userId) {
@@ -1471,7 +1380,6 @@ function createStore(file, opts) {
   // ---- 对外的接口（见文件开头的规则） ----
   // 每个方法同步执行 impl 里的同名方法，把结果包成 Promise（出错时是被拒绝的 Promise）。tx 不对外。
   // 事务回调（同步的）里调用对外的接口直接抛错，不返回 Promise：回调里本来就不能 await，这样写错了马上就会发现（事务回滚）。
-  const SYNC_METHODS = new Set(['rateKey', 'configureListing', 'schemaNames']);
   const INTERNAL = new Set(['tx']);
   const api = {};
   for (const [k, v] of Object.entries(impl)) {
@@ -1479,12 +1387,34 @@ function createStore(file, opts) {
     if (typeof v !== 'function') { api[k] = v; continue; }
     if (SYNC_METHODS.has(k)) { api[k] = v.bind(impl); continue; }
     api[k] = function () {
-      if (txDepth > 0) throw new Error('store.' + k + '：事务回调里不能调用对外的接口（回调必须同步，只用 store.js 内部的方法）');
+      if (txDepth > 0) throw new Error(IN_TX_MSG(k));
       if (trace) trace('call', k);
       try { return Promise.resolve(impl[k].apply(impl, arguments)); } catch (e) { return Promise.reject(e); }
     };
   }
   if (opts && opts.testTx) api._testTx = (fn) => { try { return Promise.resolve(impl.tx(() => fn(impl))); } catch (e) { return Promise.reject(e); } };
+  api.backend = 'sqlite';
   return api;
 }
-module.exports = { createStore, EMPTY_PROFILE, LEDGER_MAX, KB_GAP_DAYS, RETENTION, monthsBefore, MAX_ATTEMPTS, CODE_TTL_MS, PROOF_TTL_MS, addDays, jstToday, safeCode, UNAUTH_PURPOSES };
+
+// ---- 选存储（唯一的入口：服务器、定时任务、工具、eval、测试都调它） ----
+// - 没设 DATABASE_URL（env 或 opts.databaseUrl）：SQLite。file 为空或 ':memory:' 时是内存里的临时库。
+// - 设了 DATABASE_URL：PostgreSQL（src/store-pg.js）。库由 DATABASE_URL 定，file 不用；表放在 PG_SCHEMA（默认 public）。
+//   例外：file 为空或 ':memory:'（eval 每题一个临时库、备份核对拿表名）仍是 SQLite 的内存库，不会写进 PostgreSQL 里的正式数据。
+// - PG_TEST_SCHEMAS=1（只给测试用，npm run test:pg 设）：每次 createStore 用自己的 schema，测试之间互不影响：
+//   file 为空或 ':memory:' 时新建一个随机名字的；给了 file 时按 file 的路径算一个固定的名字（同一个文件再打开是同一份数据，和 SQLite 一样）。
+// - opts.backend：'sqlite' 或 'pg'，强制用哪一种（测试和 tools 用）。
+function storeKind(file, opts, env) {
+  opts = opts || {}; env = env || process.env;
+  if (opts.backend === 'sqlite' || opts.backend === 'pg') return opts.backend;
+  if (opts.backend != null) throw new Error('opts.backend 只能是 sqlite 或 pg');
+  const url = opts.databaseUrl || env.DATABASE_URL;
+  if (!url) return 'sqlite';
+  if ((!file || file === ':memory:') && env.PG_TEST_SCHEMAS !== '1') return 'sqlite';
+  return 'pg';
+}
+function createStore(file, opts) {
+  if (storeKind(file, opts) === 'pg') return require('./store-pg').createPgStore(file, opts);
+  return createSqliteStore(file, opts);
+}
+module.exports = { createStore, createSqliteStore, storeKind, EMPTY_PROFILE, LEDGER_MAX, KB_GAP_DAYS, RETENTION, monthsBefore, MAX_ATTEMPTS, CODE_TTL_MS, PROOF_TTL_MS, addDays, jstToday, safeCode, UNAUTH_PURPOSES };
