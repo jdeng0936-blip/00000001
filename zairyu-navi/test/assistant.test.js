@@ -4,7 +4,11 @@ const { createStore } = require('../src/store');
 const { execTool, chat, TOOL_DEFS, systemPrompt, validateHistory, trimHistory, OPTION_PARAM_LABELS } = require('../src/assistant');
 const createEngine = require('../src/engine');
 
-const ctxOf = async () => { const store = createStore(); const user = await store.createUser(); return { user, store, now: '2026-11-26' }; };
+// 每条用例开的 store 在用例结束时关掉：PostgreSQL 上每个 store 是一个连接池（最多 PG_POOL_MAX 个连接），不关的话 28 条用例攒下来会超过
+// 默认的 max_connections=100（CI 的服务容器就是 100），报 too many clients（docs/TODO.md 第 22 条）
+const opened = [];
+const ctxOf = async () => { const store = createStore(); opened.push(store); const user = await store.createUser(); return { user, store, now: '2026-11-26' }; };
+test.afterEach(async () => { for (const s of opened.splice(0)) await s.close(); });
 
 test('工具：记录概况后，路线里的下一步跟着变', async () => {
   const ctx = await ctxOf();

@@ -155,15 +155,14 @@ test('批准了没领取令牌的不展示；免费期过了、第一期的账�
 });
 
 test('老服务商：createApp 建好时就迁移，不等定时任务；下一期的期限没过前照常展示', async () => {
-  const { DatabaseSync } = require('node:sqlite');
+  const { seedLegacyProviders } = require('./db-helper');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-mig-'));
   try {
     const f = path.join(dir, 'old.db');
-    const old = new DatabaseSync(f);
-    old.exec('CREATE TABLE providers (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, name TEXT NOT NULL, category TEXT NOT NULL, area TEXT, langs TEXT, fee_note TEXT, license_no TEXT, fee_model TEXT NOT NULL, active INTEGER NOT NULL, created_at TEXT NOT NULL)');
-    old.prepare('INSERT INTO providers VALUES (?,?,?,?,?,?,?,?,?,?,?)').run('legacy-m', 'h', '老电话卡店', 'mobile', '大阪', '中文', '月费 2,980 日元起', null, 'fixed_listing', 1, '2026-01-01T00:00:00Z');
-    old.prepare('INSERT INTO providers VALUES (?,?,?,?,?,?,?,?,?,?,?)').run('legacy-g', 'h2', '老事务所', 'gyosei', null, null, '合格保证', ' x ', 'fixed_listing', 1, '2026-01-02T00:00:00Z');
-    old.close();
+    await seedLegacyProviders(f, [
+      ['legacy-m', 'h', '老电话卡店', 'mobile', '大阪', '中文', '月费 2,980 日元起', null, 'fixed_listing', 1, '2026-01-01T00:00:00Z'],
+      ['legacy-g', 'h2', '老事务所', 'gyosei', null, null, '合格保证', ' x ', 'fixed_listing', 1, '2026-01-02T00:00:00Z']
+    ]);
     const s = await start({ dbFile: f }, noon('2026-11-27'));
     const h = helpers(s);
     try {

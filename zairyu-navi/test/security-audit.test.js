@@ -25,6 +25,7 @@ async function start(opts) {
   const call = async (method, p, body, token, headers) => {
     const r = await fetch(base + p, { method, headers: Object.assign(body ? { 'content-type': 'application/json' } : {}, token ? { authorization: 'Bearer ' + token } : {}, headers || {}), body: body ? JSON.stringify(body) : undefined });
     const text = await r.text();
+    await app.settle(); // 这个请求排下的邮件（验证码等）先发完再往下读发件箱（PostgreSQL 上发一轮要几次往返，见 src/server.js 的 settle）
     let j = null; try { j = text ? JSON.parse(text) : null; } catch (e) { j = text; }
     return { status: r.status, body: j, headers: r.headers };
   };
@@ -147,14 +148,15 @@ test('助手的限流：按来源地址计（换账号绕不过去），全站�
 });
 
 test('助手：全站满了或上一句还在回答（409）时不记次数，不耗掉自己和来源地址的额度', async () => {
-  const { DatabaseSync } = require('node:sqlite');
+  const { openRaw } = require('./db-helper');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-sec-')), dbFile = path.join(dir, 'a.db');
   let release = null, calls = 0;
   const llm = async () => { calls++; if (release === false) await new Promise((ok) => { release = ok; }); return say('【A】好的。'); };
   const s = await start({ dbFile, llm, trustProxy: true, chatDailyMax: 2 });
   const saved = console.error; console.error = () => {};
-  const db = new DatabaseSync(dbFile);
-  const count = (prefix) => db.prepare("SELECT COUNT(*) AS n FROM rate_events WHERE bucket LIKE ?").get(prefix + ':%').n;
+  await s.app.store.readiness(); // PostgreSQL：先等打开时的建表做完，再直接查表
+  const db = await openRaw(dbFile);
+  const count = async (prefix) => (await db.get('SELECT COUNT(*) AS n FROM rate_events WHERE bucket LIKE ?', prefix + ':%')).n;
   try {
     const a = await s.newUser(), b = await s.newUser();
     const ask = (u, ip) => s.call('POST', `/api/users/${u.id}/chat`, { message: '你好' }, u.token, xff(ip));
@@ -164,18 +166,18 @@ test('助手：全站满了或上一句还在回答（409）时不记次数，�
     while (typeof release !== 'function') await new Promise((ok) => setTimeout(ok, 5));
     const busy = await ask(a, '203.0.113.1');
     assert.equal(busy.status, 409); assert.match(busy.body.error, /还在回答/);
-    assert.equal(count('chat-u'), 1); assert.equal(count('chat-ip'), 1); assert.equal(count('chat-all'), 1);
+    assert.equal(await count('chat-u'), 1); assert.equal(await count('chat-ip'), 1); assert.equal(await count('chat-all'), 1);
     release(); assert.equal((await first).status, 200);
     assert.equal((await ask(b, '203.0.113.2')).status, 200);
-    assert.equal(count('chat-u'), 2); assert.equal(count('chat-all'), 2);
+    assert.equal(await count('chat-u'), 2); assert.equal(await count('chat-all'), 2);
     // 全站满了：反复重试都是 429，自己和来源地址的次数不再增加
     for (let i = 0; i < 5; i++) {
       const r = await ask(a, '203.0.113.1');
       assert.equal(r.status, 429); assert.match(r.body.error, /今天的回答次数已经到了上限/);
     }
-    assert.equal(count('chat-u'), 2); assert.equal(count('chat-ip'), 2); assert.equal(count('chat-all'), 2);
+    assert.equal(await count('chat-u'), 2); assert.equal(await count('chat-ip'), 2); assert.equal(await count('chat-all'), 2);
     assert.equal(calls, 2);
-  } finally { console.error = saved; db.close(); s.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { console.error = saved; await db.close(); s.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('咨询的限流：每个账号、每家服务商有上限；同样的内容发给同一家（对方还没关掉）不再收', async () => {

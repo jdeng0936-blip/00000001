@@ -135,6 +135,15 @@ const LIMIT_MSG = {
   examResults: (max) => '考试记录最多存 ' + max + ' 条，请先删掉不需要的',
   formDrafts: (max) => '文书准备最多存 ' + max + ' 份，请先删掉不需要的'
 };
+// 账号已经删了（删号和这次写入同时发生，或者拿着已删账号的编号来写）：两种存储抛同一个错。
+// PostgreSQL 由按账号的外键报出来（store-pg 的 clean 换成这个），SQLite 在同一个方法里先查 users（mustUser）。服务器按“需要登录”（401）答复，和删号之后再来的请求一样。
+const goneError = () => Object.assign(new Error('账号不存在或已删除'), { status: 404, code: 'gone' });
+// 文字里有空字符（U+0000）：PostgreSQL 的 text 存不了，SQLite 会悄悄截断。服务器收请求时一律 422（src/server.js 的 hasNul），
+// store-pg 收到数据库的 22021 时兜底换成这个（服务器同样答 422），不让它变成 500
+const TEXT_NUL_MSG = '内容里不能有空字符（U+0000）';
+const textError = () => Object.assign(new Error(TEXT_NUL_MSG), { status: 422, code: 'bad_text' });
+// 助手“同一个账号同一时间只答一句”的租约（chat_leases，见 claimChat）：占下的那一刻起 ttlMs 内有效，进程崩了也会过期，之后别的请求可以接手
+const CHAT_LEASE_MIN_MS = 1000;
 const KB_GAP_OK = (day, category, nodes) => /^\d{4}-\d{2}-\d{2}$/.test(day) && /^[A-G?]$/.test(category) && typeof nodes === 'string' && /^([0-6]-\d{1,2}(,[0-6]-\d{1,2}){0,9})?$/.test(nodes);
 
 // 对外接口里不碰库、仍是同步的三个方法（见 src/store.js 开头第 1 条）
@@ -145,5 +154,5 @@ module.exports = {
   EMPTY_PROFILE, MAX_ATTEMPTS, MAX_SESSIONS, BACKOFF_MIN, LEDGER_MAX, DAY, KB_GAP_DAYS, KB_GAP_KEEP_FROM, CODE_TTL_MS, PROOF_TTL_MS, UNAUTH_PURPOSES,
   addDays, jstToday, RETENTION, monthsBefore, isRoundStart, safeCode, isoOf, hash, newToken, same, jsonOr,
   row, lrow, eprow, errow, reviewKeyOf, arow, irow, prow, pmeta, drow, rrow, draftSummary, aiUsageRow, ledgerVals, chatTimes, trimChat, listingOf,
-  fullError, LIMIT_MSG, KB_GAP_OK, SYNC_METHODS, IN_TX_MSG
+  fullError, goneError, textError, TEXT_NUL_MSG, CHAT_LEASE_MIN_MS, LIMIT_MSG, KB_GAP_OK, SYNC_METHODS, IN_TX_MSG
 };

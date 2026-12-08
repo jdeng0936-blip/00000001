@@ -373,17 +373,15 @@ test('收款方式可以替换：假的在线支付方式给付款链接；回�
 });
 
 test('老服务商（这套机制之前就有的）：资料过了检查的补一张免费的当期账单、下一期照常收费；没过的不展示、不收费；收费方式按类别改正', async () => {
-  const { DatabaseSync } = require('node:sqlite');
+  const { seedLegacyProviders } = require('./db-helper');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-bill-'));
   try {
     const f = path.join(dir, 'old.db');
-    const old = new DatabaseSync(f);
-    old.exec('CREATE TABLE providers (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, name TEXT NOT NULL, category TEXT NOT NULL, area TEXT, langs TEXT, fee_note TEXT, license_no TEXT, fee_model TEXT NOT NULL, active INTEGER NOT NULL, created_at TEXT NOT NULL)');
-    const ins = old.prepare('INSERT INTO providers VALUES (?,?,?,?,?,?,?,?,?,?,?)');
-    ins.run('legacy-ok', 'h1', '老电话卡店', 'mobile', '大阪', '中文', '月费 2,980 日元起', null, 'fixed_listing', 1, '2026-01-01T00:00:00Z'); // 非士业却存着 fixed_listing
-    ins.run('legacy-g', 'h2', '老事务所', 'gyosei', null, null, null, ' x ', 'fixed_listing', 1, '2026-01-02T00:00:00Z'); // 登录番号不对、没有所属会
-    ins.run('legacy-c', 'h3', '老学校', 'edu', '大阪', null, '合格保证', null, 'affiliate_disclosed', 1, '2026-01-03T00:00:00Z'); // 保证类用语
-    old.close();
+    await seedLegacyProviders(f, [
+      ['legacy-ok', 'h1', '老电话卡店', 'mobile', '大阪', '中文', '月费 2,980 日元起', null, 'fixed_listing', 1, '2026-01-01T00:00:00Z'], // 非士业却存着 fixed_listing
+      ['legacy-g', 'h2', '老事务所', 'gyosei', null, null, null, ' x ', 'fixed_listing', 1, '2026-01-02T00:00:00Z'], // 登录番号不对、没有所属会
+      ['legacy-c', 'h3', '老学校', 'edu', '大阪', null, '合格保证', null, 'affiliate_disclosed', 1, '2026-01-03T00:00:00Z'] // 保证类用语
+    ]);
     let t = Date.parse(noon('2026-11-27'));
     const store = createStore(f, { clock: () => t });
     assert.equal((await store.providerListing('legacy-ok')).listed, false, '迁移之前');

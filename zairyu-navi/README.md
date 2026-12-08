@@ -6,25 +6,37 @@
 
 ## 运行
 
-需要 Node 22.5 以上，不需要安装任何依赖。
+需要 Node 22.12 以上（`package.json` 的 `engines`）。运行时依赖只有两个：PostgreSQL 的连接库 `pg`（8.23.1）和基于 PostgreSQL 的任务队列 `pg-boss`（12.39.0，用 PostgreSQL 时的定时任务，见下面“定时任务（PostgreSQL 时）”），版本写死在 `package.json`，`package-lock.json` 进仓库（负责人 2026-12-08 决定，`docs/handoff/owner-inputs.md`“数据库连接库和任务队列”）。第一次先装：
+
+```
+npm ci            # 严格按 package-lock.json 装；升级依赖要跑全部测试（含 npm run test:pg）并有人审
+```
+
+没设 `DATABASE_URL` 时用 Node 自带的 SQLite（库文件是 `DB_FILE`），开发、`npm test` 和单机部署都是这样；设了就用 PostgreSQL（见下面“数据库”）。
 
 ```
 npm test          # 单元和接口测试
 npm run e2e       # 网页端的端到端检查（需要 playwright）；发布前两个都要跑
+npm run e2e:pg    # 同一套端到端检查，库用 PostgreSQL（tools/pg-dev.js 起临时库；已经设了 DATABASE_URL 时 npm run e2e 也用它）
 npm start         # http://localhost:8787 ，网页在根路径，接口在 /api
 npm run remind    # 期限提醒邮件跑一轮就退出（给 cron 用；也可以让 npm start 自己定时跑，见下面 REMINDERS_ENABLED）
 npm run billing   # 服务商展示费和新咨询通知跑一轮就退出（给 cron 用；npm start 自己也每分钟、每小时跑，见下面“服务商入驻”）
-npm run jobs      # 定时任务跑一轮就退出：新咨询通知、展示费、清理和保存期限、发件箱（JOBS_IN_WEB=0 时由 cron 每分钟跑，见 docs/ops.md“定时任务”）
+npm run jobs      # SQLite：定时任务跑一轮就退出（新咨询通知、展示费、清理和保存期限、发件箱；JOBS_IN_WEB=0 时由 cron 每分钟跑）；
+                  # PostgreSQL：常驻的 pg-boss 工作者，SIGTERM 时做完手上的再退出（npm run jobs -- --once 只跑一轮）。见 docs/ops.md“定时任务”
 npm run backup         # 在线备份数据库到 BACKUP_DIR，只留最新的 BACKUP_KEEP 份（见 docs/ops.md“备份”）
 npm run backup:verify  # 核对最新的一份备份（integrity_check、表齐不齐）并做一次恢复演练
 npm run loadtest       # 压力测试：自己起一个服务器，并发打主要的读写接口（见 docs/ops.md“压力测试”）
+npm run pg:dev         # 本机起一个用完就删的 PostgreSQL 16（要装 PostgreSQL 16），打印 DATABASE_URL，Ctrl+C 停掉并删掉
+npm run test:pg        # 用 PostgreSQL 跑全部测试（没设 DATABASE_URL 时自己起临时库；可以只跑几个文件：npm run test:pg -- test/api.test.js）
+npm run db:migrate     # 把 PostgreSQL 的表结构迁移到最新，再建或升级 pg-boss 的表（部署时先跑；网页进程和定时任务打开时也会自己迁移）
+npm run db:from-sqlite -- 库文件  # 换库那一次：把 SQLite 库搬进空的 PostgreSQL（一个事务，逐表核对行数和校验值；docs/ops.md“从 SQLite 搬过来”）
 ```
 
 部署（Docker、compose、Caddy 的 HTTPS）、备份和恢复、轮换令牌和 API key、应急清单见 `docs/ops.md`。
 
-环境变量：`PORT`、`DB_FILE`（SQLite 文件位置）、`ADMIN_TOKENS`（有名字的管理员令牌，写法 `名字:令牌,名字:令牌`，名字是 1 至 32 个小写字母、数字、横线、下划线，令牌至少 24 个字符；名字记进留痕和审核记录。写错了不启动）、`ADMIN_TOKEN`（旧的单个管理员令牌，继续可用，名字记为 `admin`；两个都不配则管理接口返回 503）、`ANTHROPIC_API_KEY`（助手用，不配则助手接口返回 503）、`MODEL`（默认 `claude-sonnet-5-5`）、`EFFORT`（`low`、`medium`、`high`、`xhigh`、`max`，默认 `medium`）、`MAX_TOKENS`（默认 8000，1000 至 16000）；后三个写错了不启动，调用模型的细节见“助手调用模型”。
-助手按金额的上限（`src/aicost.js`，写错了不启动）：`AI_DAILY_USD`（全站每天，日本时间，默认 300 美元）、`AI_MONTHLY_USD`（全站每月，默认 6000）、`AI_USER_DAILY_USD`（每个账号每天，默认 1）、`AI_DOWNGRADE_MODEL`（全站花到上限的 `AI_DOWNGRADE_AT` 成以后换用的便宜模型，默认不换；要先跑过 eval）、`AI_DOWNGRADE_AT`（0.1 至 1，默认 0.8）。`MODEL` 和换用的模型都要在价目表里。默认值是估计数，要负责人按预算定。
-`JOBS_IN_WEB`：默认 `1`，`npm start` 自己每分钟跑定时任务（新咨询通知、展示费、发件箱重试、清理和保存期限）；`0` 时网页进程一样都不跑，由 cron 跑 `npm run jobs` 和 `npm run remind`（这时 `REMINDERS_ENABLED` 不能是 `1`，写错了不启动）。定期清理一律不在网页请求里做。
+环境变量：`PORT`、`DB_FILE`（SQLite 文件位置；设了 `DATABASE_URL` 时不用）、`DATABASE_URL`、`PG_POOL_MAX` 等（见下面“数据库”）、`ADMIN_TOKENS`（有名字的管理员令牌，写法 `名字:令牌,名字:令牌`，名字是 1 至 32 个小写字母、数字、横线、下划线，令牌至少 24 个字符；名字记进留痕和审核记录。写错了不启动）、`ADMIN_TOKEN`（旧的单个管理员令牌，继续可用，名字记为 `admin`；两个都不配则管理接口返回 503）、`ANTHROPIC_API_KEY`（助手用，不配则助手接口返回 503）、`MODEL`（默认 `claude-sonnet-5-5`）、`EFFORT`（`low`、`medium`、`high`、`xhigh`、`max`，默认 `medium`）、`MAX_TOKENS`（默认 8000，1000 至 16000）；后三个写错了不启动，调用模型的细节见“助手调用模型”。
+助手按金额的上限（`src/aicost.js`，写错了不启动）：`AI_DAILY_USD`（全站每天，日本时间，默认 300 美元）、`AI_MONTHLY_USD`（全站每月，默认 6000）、`AI_USER_DAILY_USD`（每个账号每天，默认 1）、`AI_DOWNGRADE_MODEL`（全站花到上限的 `AI_DOWNGRADE_AT` 成以后换用的便宜模型，默认不换；要先跑过 eval）、`AI_DOWNGRADE_AT`（0.1 至 1，默认 0.8）、`AI_RESERVE_USD`（每一句开始回答时先预留的花费，默认 0.5 美元，按“一句最多花多少”估，不能超过 `AI_DAILY_USD`：判断全站上限时把别的正在答的句子的预留一起算进去，几台应用机同时答也最多超出一句）。`MODEL` 和换用的模型都要在价目表里。默认值是估计数，要负责人按预算定。
+`JOBS_IN_WEB`：默认 `1`，`npm start` 自己跑定时任务（新咨询通知、展示费、发件箱重试、清理和保存期限）；`0` 时网页进程一样都不跑。SQLite 时由 cron 跑 `npm run jobs` 和 `npm run remind`（这时 `REMINDERS_ENABLED` 不能是 `1`，写错了不启动）；PostgreSQL 时由常驻的 `npm run jobs`（pg-boss 工作者）领任务，`REMINDERS_ENABLED=1` 照常有效。定期清理一律不在网页请求里做。
 
 发邮件（验证码、登录通知、期限提醒）用的环境变量：`npm start` 和 `npm run remind` 都读这一组。
 
@@ -63,7 +75,51 @@ npm run loadtest       # 压力测试：自己起一个服务器，并发打主�
 
 `MAIL_SENDER` 是 `http` 或 `smtp` 而设置不全（包括没有 `APP_URL`）、或者上面几个提醒的参数写得不对时，`npm start` 和 `npm run remind` 直接报错退出，并说明缺哪几项。期限的日期一律按日本时间的日历日算，和服务器的 `TZ` 无关。日志里只有数量和错误说明，不写邮件正文和收件地址（`console` 这种本地发件方式除外，它就是把邮件打印出来）。`createApp()` 不读这些变量（默认就是 `outbox`），所以测试和 `npm run e2e` 不会误发真邮件。
 
-数据库：打开时先设 `busy_timeout`（10 秒）和 `secure_delete`，再建表。`npm start` 和 `npm run remind` 可以同时用同一个库文件，一方正在写时另一方等待；`npm run remind` 处理某个账号时撞上“库正忙”会再试两次，库打不开时报一行原因后以退出码 1 结束（cron 下一轮再跑）。删掉的行在库文件里用零覆盖，不留在空闲页里；这只管库文件本身，备份要按同样的期限另行清理（`npm run backup` 用 `VACUUM INTO`，备份里没有空闲页，但删除之前做的备份里仍有那些数据，直到被轮换删掉，见 `docs/ops.md`“secure_delete 和备份的保存期限”），改动之前就存在的旧库文件要执行一次 `VACUUM` 才能清掉以前留下的空闲页。库文件以 600 权限建。
+### 数据库
+
+两种存储，接口和每个接口的返回完全一样（`src/store.js` 的 SQLite、`src/store-pg.js` 的 PostgreSQL；`test/store-parity.test.js` 两边跑同一串操作逐步比对，`npm run test:pg` 用 PostgreSQL 跑全部测试）。选哪一种只看 `DATABASE_URL`：
+
+| 名称 | 默认 | 作用 |
+|---|---|---|
+| `DATABASE_URL` | 无 | 设了就用 PostgreSQL，例如 `postgres://app:密码@db.example.internal:5432/zairyu?sslmode=verify-full&sslrootcert=/run/secrets/db-ca.pem`。托管 PG 一律 `sslmode=verify-full`，`sslrootcert` 指到云厂商发的 CA 证书文件（compose 按 `DB_CA_FILE` 只读挂进容器，`docs/ops.md`“部署”）。连的不是本机（`127.0.0.1`、`::1`、`localhost`、unix socket）或 compose 里的 `postgres` 时，没写 `sslmode=verify-full`（没写、`require`、`no-verify`、`prefer`、`disable`）的不启动，报一行原因；`sslrootcert` 指的文件不在或是空的也不启动。本地开发确实要连别的机器又不加密时设 `PG_ALLOW_INSECURE=1`（正式环境不设）。里面的密码不进日志：启动和出错的说明里一律换成 `***`（`user:密码@` 和 `?password=` 两种写法都算）；不要写进代码、文档和 compose 文件，放在部署的 `.env` 或密钥管理里 |
+| `PG_POOL_MAX` | 10 | 每个进程的连接池最多几个连接（1 到 200）。网页进程、`npm run jobs`、`npm run remind` 各有一个池，合计不要超过数据库的 `max_connections` 减去留给运维的几个 |
+| `PG_SCHEMA` | `public` | 表放在哪个 schema（小写字母、数字、下划线） |
+| `PG_STATEMENT_TIMEOUT_MS`、`PG_IDLE_TX_TIMEOUT_MS`、`PG_LOCK_TIMEOUT_MS`、`PG_CONNECT_TIMEOUT_MS` | 15000、30000、10000、10000 | 每个连接的 `statement_timeout`（一条语句最多跑多久）、`idle_in_transaction_session_timeout`（事务开着却不做事最多多久，超过由数据库断开并回滚）、`lock_timeout`（等锁最多多久，相当于 SQLite 的 `busy_timeout`）和建连接最多等多久 |
+| `PG_MIGRATE` | 开 | 打开时自动迁移表结构（`src/pg/` 下的 `NNN_名字.sql`，执行过的记在 `schema_migrations`，带 advisory lock，几个进程同时启动也只做一次）。设为 `0` 时不迁移，由部署先跑 `npm run db:migrate`（应用的数据库账号可以没有建表的权限）；没迁移完时 `/api/ready` 报 `migrations`。库里的版本比代码新（滚动发布时先跑了下一版的迁移，旧版本的进程还在）仍算就绪，所以迁移要按“先加后删”写：先加新列或新表、旧代码照常能用，等旧版本都换掉之后再用下一号迁移删旧的 |
+
+- 写法的对应（`src/store-pg.js` 开头有完整的清单）：`INSERT OR IGNORE` → `ON CONFLICT DO NOTHING`、`INSERT OR REPLACE` → `ON CONFLICT … DO UPDATE`、自增 → identity 列、`.changes` → `rowCount`；日期和时间照旧存成 ISO 文字（由代码按日本时间算，和数据库、服务器的时区无关），文字列按字节比较（`COLLATE "C"`），排序和 SQLite 一样；布尔值照旧是 0/1。
+- 每个事务从连接池拿一个连接；SQLite 上靠“一个方法同步执行完”保证的先查再写（条数上限、限流、发件箱一封只占一次、重复的咨询和申请、版本号）在 PostgreSQL 上用行锁、条件更新、`ON CONFLICT` 或 advisory lock，多个进程同时写同一个库也不超；序列化失败和死锁（40001、40P01）整个事务重做，最多 3 次。按账号的表都有指向 `users` 的外键（`ON DELETE CASCADE`），删号的同时写进来的行不会留下（那个请求答 401“需要登录”；SQLite 那边在同一个方法里先查账号，结果一样）。
+- 几台应用机和单独的 `npm run jobs` 共用一个 PostgreSQL（1a 第 ④ 项，逐处的办法写在 `src/store-pg.js` 开头）：助手“同一个账号同一时间只答一句”是库里的租约（`chat_leases`，总时限加 60 秒后作废，进程崩了也会放开）；全站的花费上限把正在答的句子的预留（`AI_RESERVE_USD`）一起算进去，最多超出一句（上界写在 `src/aicost.js` 开头）；发件箱是“至少发一次”，同一封只有一个进程占到，重发时带同样的编号（`Message-ID`、http 发件方式的 `Idempotency-Key`）；提醒、账单、新咨询通知按去重账本只排一次；找回登录、审核、完成日期的先查再写都在 store 的同一个事务里。`test/pg-concurrency.test.js` 用两个连接池各接一个 `createApp` 同时打，几个关键场景另有故意改坏的版本，证明测试抓得到。
+- `/api/ready` 在 PostgreSQL 上同样检查：表和索引都在、迁移到最新版本（或更新）、能写（开一个事务写一行再回滚）。`npm run remind`、`npm run billing`、`npm run jobs` 一开始先连库（`store.ready()`），连不上时报一行原因（没有密码）后以退出码 1 结束，和 SQLite 的库文件打不开时一样。用 PostgreSQL 的进程不加载 `node:sqlite`。`npm start` 收到 SIGTERM 时做完手上的请求再关连接池。
+- 备份：`npm run backup` 只管 SQLite 的库文件；设了 `DATABASE_URL` 时它报一行原因退出，PostgreSQL 用托管服务的自动快照和时间点恢复（保留 14 天、大阪副本 14 天；设置、恢复演练、连接数和账号权限见 `docs/ops.md` 第 11 节“PostgreSQL”）。
+- 从 SQLite 换过来：`npm run db:from-sqlite -- 库文件`（`tools/migrate-sqlite-to-pg.js`）。不改原来的库文件（先用 SQLite 的在线备份复制一份、用现在的代码打开补表补列）；PostgreSQL 先迁移到最新，然后在一个事务里锁住全部表、确认都是空的（不是空的就拒绝）、按建表的先后搬、把 identity 列的序列接上、逐表核对行数和 sha256 校验值（两边按全部列排序后算），对不上整个回滚。只用来排序的 `seq` 列取 SQLite 的 rowid（同一毫秒写进去的几行先后不变）。指向已经删掉的账号或咨询的行（按 PostgreSQL 的全部外键算）默认拒绝，`--skip-orphans` 时不搬并报数量。复制的那一份放在库文件旁边的 `.zn-migrate-XXXX` 目录（0700，跑完删掉；容器的 `/tmp` 只是 64MB 的 tmpfs，不放那里），先查空间（库文件的 1.2 倍加 16MB），`--tmp-dir 目录` 可以另指。输出一行 JSON，只有行数和校验值。`test/migrate-sqlite-to-pg.test.js` 用 `test/store-scenario.js` 那串操作（`test/store-parity.test.js` 两边比对的同一串）再补几笔造一个每张表都有数据的库来测。
+
+- `eval` 每道题的临时库、`npm run backup:verify` 的恢复演练总是用 SQLite（不往 PostgreSQL 里写临时数据）。
+- `npm test` 默认全用 SQLite；其中 `test/store-parity.test.js`、`test/store-pg.test.js`、`test/pg-concurrency.test.js`、`test/pg-jobs.test.js`、`test/migrate-sqlite-to-pg.test.js` 的 PostgreSQL 那一半用 `PG_TEST_URL`（CI 的服务容器；不能用 `DATABASE_URL`，设了它给了库文件的 store 都会去 PostgreSQL），没有时在本机装了 PostgreSQL 16 的情况下自己起一个临时库跑（用完删掉），都没有就跳过并说明原因。
+- CI：仓库根目录的 `.github/workflows/zairyu-navi.yml`，改到 `zairyu-navi/` 时跑：存储 {SQLite, PostgreSQL} × 时区 {UTC, Asia/Tokyo} 的 `npm test` / `npm run test:pg` 和 `FORMS_ENABLED=0` 的 `test/server-forms.test.js`，同样 2 × 2 的 `npm run e2e`（Playwright 全局装、不进 `package.json`），`npm run eval:dry` 和 `npm audit --omit=dev`（有 high 以上就失败）。PostgreSQL 用 `postgres:16.15-bookworm` 服务容器。
+- `npm run test:pg` 用 PostgreSQL 跑同一套测试（全部文件，断言不变），设 `DATABASE_URL` 和 `PG_TEST_SCHEMAS=1`：每个 `createStore()` 用自己的 `zt_` 开头的 schema，建好就迁移，测试之间互不影响；没给文件的（相当于 SQLite 的内存库）关掉时删掉，给了文件的按文件路径算一个固定的 schema（同一个文件再打开是同一份数据），整轮跑完时删掉（自己起的临时库整个删掉；用现成的 `DATABASE_URL` 时删掉全部 `zt_` schema）。两边都要全绿才算过。自己起的临时库 `max_connections` 是 100（和 PostgreSQL 的默认值、CI 的服务容器一样；`PG_DEV_MAX_CONNECTIONS` 可改）：测试开了 store 要关（每个 store 是一个连接池），不关的话在本机就报 too many clients。
+- 测试里绕过 store 直接查表、改表的用 `test/db-helper.js`（`openRaw`：SQLite 打开库文件，PostgreSQL 连到同一个 schema；语句用 `?` 占位）。几条只对一种存储成立的写成两份：热点语句走索引（SQLite 用 `EXPLAIN QUERY PLAN`，PostgreSQL 用 `EXPLAIN (GENERIC_PLAN)` 加 `enable_seqscan=off`，同一批语句）；“删掉的数据不在库里”（SQLite 查库文件的字节，PostgreSQL 查这个库每张表的每一行，删掉的行要等 VACUUM 才从数据文件里回收，靠加密存储和备份期限兜着）；另一个连接占着锁（SQLite 用 `BEGIN EXCLUSIVE`，PostgreSQL 用 `LOCK TABLE`）；删号中途失败（两边各写一个触发器）。只适用于 SQLite 的跳过并写明原因：打开旧的库文件时补表补列（PostgreSQL 没有旧库，改结构是新编号的迁移，`test/store-pg.test.js` 有“已有数据的库再迁移”一条）、`npm run backup` 的两条（PostgreSQL 用托管快照）、事务回调必须同步的两条。
+- 端到端：`npm run e2e:pg`，或设好 `DATABASE_URL` 再 `npm run e2e`。`e2e/run.js` 把表放在一个新建的 `zt_` 开头的 schema 里，跑完删掉，不碰 `public` 里的数据。
+
+SQLite：打开时先设 `busy_timeout`（10 秒）和 `secure_delete`，再建表。`npm start` 和 `npm run remind` 可以同时用同一个库文件，一方正在写时另一方等待；`npm run remind` 处理某个账号时撞上“库正忙”会再试两次，库打不开时报一行原因后以退出码 1 结束（cron 下一轮再跑）。删掉的行在库文件里用零覆盖，不留在空闲页里；这只管库文件本身，备份要按同样的期限另行清理（`npm run backup` 用 `VACUUM INTO`，备份里没有空闲页，但删除之前做的备份里仍有那些数据，直到被轮换删掉，见 `docs/ops.md`“secure_delete 和备份的保存期限”），改动之前就存在的旧库文件要执行一次 `VACUUM` 才能清掉以前留下的空闲页。库文件以 600 权限建。
+
+#### 定时任务（PostgreSQL 时）
+
+设了 `DATABASE_URL` 时不用进程里的定时器和 cron，交给 `pg-boss`（`src/queue.js`）：五个队列 `zn-notify`（每分钟，新咨询通知）、`zn-billing`（每小时第 7 分，展示费）、`zn-maintain`（每分钟，清理和保存期限）、`zn-outbox`（每分钟，发件箱；别的任务排了邮件时另外马上排一次）、`zn-remind`（`REMINDERS_ENABLED=1` 时；`REMINDER_INTERVAL_MIN` 换算成 cron，日本时间 `REMINDER_HOUR` 点到 23 点，间隔写不成 cron 的取更短的，提醒本来按“每档只发一次”去重）。
+
+| 名称 | 默认 | 作用 |
+|---|---|---|
+| `JOBS_IN_WEB` | `1` | `1`：网页进程同时是 pg-boss 的工作者；`0`：网页进程不碰 pg-boss，由常驻的 `npm run jobs` 领任务（compose 的 `worker`，可以起几个） |
+| `PGBOSS_SCHEMA` | `pgboss` | pg-boss 的表放在哪个 schema（和 `PG_SCHEMA` 分开）；这个 schema 归应用的数据库账号 |
+| `PGBOSS_POOL_MAX` | 3 | 每个进程给 pg-boss 的连接数（1 到 50）。每个进程最多占 `PG_POOL_MAX` + 它 |
+| `PGBOSS_MIGRATE` | `1` | 启动时 pg-boss 迁移自己的表（和 `PG_MIGRATE` 无关；schema 已经在时不再 `CREATE SCHEMA`）；`0` 时只靠 `npm run db:migrate`（两个账号时要带 `PGBOSS_MIGRATE_URL`） |
+| `PGBOSS_MIGRATE_URL` | 无 | 只给 `npm run db:migrate`：pg-boss 的表用这个连接串迁移。两个账号（`docs/ops.md` 11.1）时 `DATABASE_URL` 是迁移账号的、pgboss 归应用账号，这里给应用账号的连接串；不给时 pgboss 归别的账号就跳过它（输出 `queue.skipped: "not-owner"`），由应用账号的进程启动时迁移 |
+
+- N 台网页机加 M 个工作者同时在跑时每一轮只跑一次：定时由 pg-boss 在库里抢租约，同一分钟只排一个任务；任务用 `FOR UPDATE SKIP LOCKED` 只交给一个工作者；`zn-outbox` 的策略是 `stately`（最多一个在跑、一个在排），其余是 `exclusive`（上一轮没做完时这一分钟不再排）。就算某一轮跑了两次也不会重复发（去重和占位本来在库里）。
+- 失败按指数退避重试 3 次（30 秒起、最长 10 分钟）；工作者崩了，任务超时（每种 5 至 30 分钟）后交给别人。日志只有数量；出错的说明去掉邮箱和库的密码，不带调用栈（pg-boss 记在库里的也一样）。
+- 任务的数据一律是 `{}`（不带账号编号、邮箱、内容），所以删号和保存期限不用管 pg-boss 的表；做完的任务 3 天后、排着没人领的 1 天后由 pg-boss 删掉。
+- 所有进程的定时设置要一样（每个进程启动时把定时写进库里）。SIGTERM 时先停 pg-boss（做完手上的那一轮，最多 `SHUTDOWN_TIMEOUT_MS`），再关库。
+- 测试：`test/pg-jobs.test.js`（两个工作者同时在跑时每个定时只排一个任务、只跑一次，发件箱每封只发一次；失败重试和退避的设置；跑完五个队列以后扫 pg-boss 的每张表，没有邮箱、账号编号和内容；`npm run db:migrate`、常驻的 `npm run jobs`、网页进程的 `JOBS_IN_WEB=0`/`1`）。`npm run test:pg` 时每个进程的 pg-boss 用自己的 `zt_` schema，停的时候删掉。
 
 ## 目录
 
@@ -80,9 +136,19 @@ npm run loadtest       # 压力测试：自己起一个服务器，并发打主�
 | `src/engine.js` | 规则引擎：路线和期限、提醒、永驻体检、七个选方案主题的排序规则（数据在 `data/options.json`）、高度人才积分、人民币折算，以及网页“闯关”页要的进度数据（`routeView`）。纯逻辑。网页不再内嵌它的副本 |
 | `src/validate.js` | 用户概况、咨询内容的校验和敏感号码过滤，接口和助手共用；`finishProfilePatch` 是改概况的统一后处理（长期打算和“以永驻为目标”对齐、积分条件的填写日） |
 | `src/state.js` | 按一个账号建规则引擎（`engineState`：概况、进度、事件、任务标记完成的日期 `done_log`、缴费记录 `ledger_items`、日语考试的计划和成绩 `exam_plans`、`exam_results`）。服务器、助手、定时提醒、`eval/sub.js` 都从这里建，`test/engine.test.js` 查别处没有按账号直接 `createEngine({` |
-| `src/store.js` | 持久化（SQLite）。接口全部是异步的（每个方法返回 Promise，调用方都 `await`；只有 `rateKey`、`configureListing`、`schemaNames` 不碰库、是同步的）；调用方不开事务，几次写入要一起成的放在本文件里有名字的方法里（例如 `createChallengeWithMail`、`issueInvoice`、`queueReminderMail`、`recordExamResult`、`addInquiries`），事务回调保持同步（规则写在文件开头，`test/store-async.test.js` 检查）。换 PostgreSQL 时按同一套接口另写一份（`store-pg`），要改的 SQLite 专用写法见文件开头的清单（`node tools/sqlite-constructs.js` 生成）。邮箱、验证码、登录、限流、发件箱、提醒邮件的去重账本、助手的对话记录（`chat_history`）各一张表；`users` 表加了一列 `version`（多台设备同时修改用），旧的数据库文件打开后自动补上这一列（旧账号从 0 起）并多出这几张表 |
+| `src/store.js` | 持久化（SQLite）和选存储的入口 `createStore`（没设 `DATABASE_URL` 用 SQLite，设了用 PostgreSQL，见“数据库”）。接口全部是异步的（每个方法返回 Promise，调用方都 `await`；只有 `rateKey`、`configureListing`、`schemaNames` 不碰库、是同步的）；调用方不开事务，几次写入要一起成的放在本文件里有名字的方法里（例如 `createChallengeWithMail`、`issueInvoice`、`queueReminderMail`、`recordExamResult`、`addInquiries`），事务回调保持同步（规则写在文件开头，`test/store-async.test.js` 检查）。换 PostgreSQL 时按同一套接口另写一份（`store-pg`），要改的 SQLite 专用写法见文件开头的清单（`node tools/sqlite-constructs.js` 生成）。邮箱、验证码、登录、限流、发件箱、提醒邮件的去重账本、助手的对话记录（`chat_history`）各一张表；`users` 表加了一列 `version`（多台设备同时修改用），旧的数据库文件打开后自动补上这一列（旧账号从 0 起）并多出这几张表 |
+| `src/store-pg.js` | 持久化（PostgreSQL）：和 `src/store.js` 同样的接口和返回；连接池、事务、先查再写的加锁办法的清单写在文件开头 |
+| `src/store-common.js` | 两种存储共用的常量、日期的算法和“库里的一行 → 接口返回的样子” |
+| `src/pg/` | PostgreSQL 的表结构迁移：`001_init.sql`（从 SQLite 的建表语句逐条翻译）、`002_chat_leases.sql`（助手的租约）、`003_inquiry_children_fk.sql`（回复、文书核对指向咨询的外键）和执行迁移的 `migrate.js` |
+| `tools/pg-dev.js` | `npm run pg:dev`、`npm run test:pg`：本机起一个用完就删的 PostgreSQL 16（以 root 运行时用 postgres 用户起），或用已经设好的 `DATABASE_URL` |
+| `tools/db-migrate.js` | `npm run db:migrate`：把 PostgreSQL 的表结构迁移到最新，再建或升级 pg-boss 的表（pgboss 归别的账号时跳过，或用 `PGBOSS_MIGRATE_URL` 迁移） |
+| `tools/migrate-sqlite-to-pg.js` | `npm run db:from-sqlite`：把 SQLite 库搬进空的 PostgreSQL（换库那一次；见“数据库”） |
+| `src/queue.js` | PostgreSQL 时的定时任务（pg-boss）：五个队列和定时、重试、只记数量的日志；`startJobRunner` 给网页进程和 `npm run jobs` 用 |
+| `test/pg-jobs.test.js`、`test/migrate-sqlite-to-pg.test.js`、`test/store-scenario.js` | pg-boss 的定时任务、搬库工具的测试；两种存储共用的一串操作 |
+| `test/store-parity.test.js`、`test/store-pg.test.js`、`test/pg-helper.js` | 两种存储逐步比对、并发时的上限和锁、PostgreSQL 的连接设置和迁移（没有 PostgreSQL 时跳过 PG 那一半） |
+| `test/db-helper.js` | 测试里直接查表、改表（两种存储都能用，见“数据库”） |
 | `src/mailer.js` | 发件方式（outbox、console、http、smtp）、邮件的文字、把发件箱里的邮件发出去并按退避重试 |
-| `src/jobs.js` | 定时任务：`maintain`（定期清理 `purgeExpired` 加上按保存期限分批删除 `applyRetention`）、`JOBS_IN_WEB` 的检查；`npm run jobs` 的入口 |
+| `src/jobs.js` | 定时任务：`maintain`（定期清理 `purgeExpired` 加上按保存期限分批删除 `applyRetention`）、`JOBS_IN_WEB` 的检查、给 pg-boss 的五个任务（`taskSet`）；`npm run jobs` 的入口（SQLite 跑一轮，PostgreSQL 常驻） |
 | `src/aicost.js` | 助手的花费控制：价目表（eval 也用）、按金额的上限的设置和判断（每个账号每天、全站每天和每月，快到上限时换便宜模型） |
 | `src/scheduler.js` | 期限提醒邮件的定时任务：算出谁的哪件事到了前 7 天、前 1 天、当天，去重后排进发件箱；`npm run remind` 的入口 |
 | `src/billing.js` | 服务商展示费：价目表、开账单、付款提醒、过了宽限期不再展示、可替换的收款方式；`npm run billing` 的入口 |
@@ -112,7 +178,7 @@ npm run loadtest       # 压力测试：自己起一个服务器，并发打主�
 | `eval/run.js` | 跑题脚本（见“用真实模型跑题集”） |
 | `tools/backup.js` | `npm run backup`、`npm run backup:verify`：在线备份、轮换（份数，并且超过 14 天的一律删）、核对和恢复演练；`--prune` 只删不备份（主机 cron 每小时跑） |
 | `tools/loadtest.js` | `npm run loadtest`：压力测试 |
-| `tools/sqlite-constructs.js` | 列出 `src/store.js`、`tools/backup.js` 里还在用的 SQLite 专用写法（文件:行，写 `store-pg` 时逐条改）。`--write` 重写 `src/store.js` 开头的清单；`test/store-async.test.js` 按种类核对条数 |
+| `tools/sqlite-constructs.js` | 列出 `src/store.js`、`tools/backup.js` 里的 SQLite 专用写法（文件:行；`src/store-pg.js` 里对应的 PostgreSQL 写法见那个文件开头）。`--write` 重写 `src/store.js` 开头的清单；`test/store-async.test.js` 按种类核对条数 |
 | `Dockerfile`、`.dockerignore`、`compose.yaml`、`deploy/` | 容器镜像、单台虚拟机上的部署（应用 + Caddy 的 HTTPS）、Caddy 的设置、环境变量的样板 `deploy/env.example`（见 `docs/ops.md`） |
 | `test/ops.test.js`、`test/web-source.js` | 上线准备的测试（响应头、CSP、缓存、存活和就绪、停机收尾、请求日志、备份、部署文件）；读网页源码（HTML 加上它引用的脚本）的测试工具 |
 | `test/security-audit.test.js` | 2026-11-28 只读安全检查那 6 条的回归测试（限流、跨站写请求、冷静期、提示注入和改数据要确认） |
@@ -145,7 +211,7 @@ npm run loadtest       # 压力测试：自己起一个服务器，并发打主�
 | `GET /api/users/:id/plan`、`/reminders`、`/advice`、`/pr-check` | 路线、提醒、判断、永驻体检，网页显示的就是这几个接口的结果。`/plan` 是助手 `get_plan` 工具的那几项（含 `goal`：离长期目标还差什么 `gaps: [{ key, title, data, mine, state, href, node }]` 和永住的几条路的摘要），另加 `view`：网页“闯关”页用的 `{ today, stages, titles, level, xp, max, done, total, clear, next, dayInJapan, legalDone, goal, nodes: [{ id, stage, title, state, note, due, dueFmt, dueText, dueDays, xp, legal, doneOn }] }`（日期和“还有几天”都按日本时间在服务器上算好）。`/reminders` 每条是 `{ date, text, tag, src, dateText, days }`：`date` 是日本时间的日历日，`YYYY-MM-DD` 的文字（不是时刻，不要按时区换算），`dateText` 是同一天写成“2026年12月1日”，`days` 是离今天（日本时间）几天，过了是负数；`src` 是事件期限的依据 `{ law, title, url, more? }`（法条、官方页面，`more` 是另外要看的页面），其他提醒为 `null`。`/advice` 每条 `{ title, text, href, action }`（`href`、`action` 是后面那个链接去哪一页、链接文字）。`/pr-check` 另有 `whenText`（最早时点写成“2029年4月1日”）和 `reached`（今天已经到了） |
 | `GET /api/users/:id/options/:topic?条件` | 按这个人的情况排的选方案（驾照那一题看有没有中国驾照），其余和 `GET /api/options/:topic` 一样 |
 | `GET /api/users/:id/city` | 同城的示例信息 `{ jobs: [{ title, type, place, fit, fitText }], house, used, life }`，招聘按这个人的在留资格标出能不能做（`fit`：ok、warn、bad） |
-| `POST /api/users/:id/chat` | 和助手对话，body `{ "message": "..." }`，只发新的一句。返回 `{ text, category, notice, toolCalls, draft, pending }`（`notice`：全站快到花费上限、换了便宜模型时的一句说明，平时为 `null`）；`draft` 是助手准备的咨询草稿或 `null`，助手自己不能发送咨询；`pending` 是等用户确认的改动 `[{ tool, input, text }]`（见下面“助手和服务商写的文字”），`toolCalls` 里对应的那一条带 `pending: true`。对话记录存在服务器上（`chat_history` 表，每个账号一行），每轮结束后按整轮裁剪（和 `trimHistory` 一样：最多 20 条、40000 字节，开头总是用户的话）再存；网页端不保存、不带回，所以没法伪造助手说过的话或工具的结果。存着的记录每次用之前再查一遍：形状不对、或者任何一段文字（用户的话、助手的话、工具参数、工具结果）里有疑似敏感号码，整段丢掉重新开始，不转给模型。为了兼容旧页面，`history` 是空数组照常收（旧页面清空历史后重试时就是这样），有内容的返回 422（说明以 `history` 开头，旧页面据此清空后重试），其他多余字段也是 422。同一个账号上一条还在回答时返回 409，提问太频繁（按账号、按来源地址、全站，见“限流”）返回 429（带 `retry-after`）；这个账号今天的花费额度、全站今天或这个月的花费上限到了，也返回 429（中文说明，`retry-after` 到日本时间第二天 0 点或下个月 1 日），不记次数、不调模型 |
+| `POST /api/users/:id/chat` | 和助手对话，body `{ "message": "..." }`，只发新的一句。返回 `{ text, category, notice, toolCalls, draft, pending }`（`notice`：全站快到花费上限、换了便宜模型时的一句说明，平时为 `null`）；`draft` 是助手准备的咨询草稿或 `null`，助手自己不能发送咨询；`pending` 是等用户确认的改动 `[{ tool, input, text }]`（见下面“助手和服务商写的文字”），`toolCalls` 里对应的那一条带 `pending: true`。对话记录存在服务器上（`chat_history` 表，每个账号一行），每轮结束后按整轮裁剪（和 `trimHistory` 一样：最多 20 条、40000 字节，开头总是用户的话）再存；网页端不保存、不带回，所以没法伪造助手说过的话或工具的结果。存着的记录每次用之前再查一遍：形状不对、或者任何一段文字（用户的话、助手的话、工具参数、工具结果）里有疑似敏感号码，整段丢掉重新开始，不转给模型。为了兼容旧页面，`history` 是空数组照常收（旧页面清空历史后重试时就是这样），有内容的返回 422（说明以 `history` 开头，旧页面据此清空后重试），其他多余字段也是 422。同一个账号上一条还在回答时返回 409（占位是库里的租约，几台应用机之间也算；回答的进程崩了的话，总时限加 60 秒后放开），提问太频繁（按账号、按来源地址、全站，见“限流”）返回 429（带 `retry-after`）；这个账号今天的花费额度、全站今天或这个月的花费上限到了，也返回 429（中文说明，`retry-after` 到日本时间第二天 0 点或下个月 1 日），不记次数、不调模型 |
 | `POST /api/users/:id/chat/confirm` | 用户确认助手准备的改动，body `{ "tool", "input" }`（就是 `pending` 里的一条），`tool` 只能是 `update_profile`、`mark_done`、`add_trip`、`add_event`、`record_payment`（文书准备打开时另有 `save_form_values`、`save_form_drafts`），和助手直接执行时走同一段代码、同样的校验；成功返回 `{ ok: true, text }`，参数不对 422 |
 | `GET /api/users/:id/chat`、`DELETE /api/users/:id/chat` | 对话记录：GET 返回 `{ messages: [{ role, text, category? }] }`，只有用户的话（去掉网页加的“正在看的任务”）和助手的回答（类别单独给出），不含工具调用；DELETE 清空（留痕只记“清空过一次”，没有账号编号和内容），返回 204。删除账号时一并删掉，内容不写进留痕 |
 | `GET`、`POST /api/users/:id/inquiries` | 发给服务商的咨询。必须带 `consent: true` 和 `providerIds`（最多三家）。这是唯一能把咨询发出去的途径。同样的摘要已经发给其中一家、对方还没关掉的，整个请求 409；太频繁 429（见“限流”） |
@@ -219,6 +285,7 @@ npm run loadtest       # 压力测试：自己起一个服务器，并发打主�
   - 事件：每个账号 1 小时 30 条、24 小时 100 条，最多存 200 条（满了 409，助手的 `add_event` 也一样）。
   - 发到还没验证过的邮箱的验证码（绑定邮箱、入驻申请；这两种谁都能填任意地址）：除了下面按邮箱、来源地址、账号的限流，全站合计 1 小时 300 封（`NEW_ADDR_CODES_PER_HOUR`）。有人换着来源地址拿本站往任意地址发信时，最多让这一小时里新的绑定和申请等一等；找回、领取令牌只发给已经登记的邮箱，不算在内。
 - 别的网站不能替访问者发写请求（`test/security-audit.test.js`）：`/api/` 的 POST、PUT、PATCH、DELETE 带请求体时，`Content-Type` 必须是 `application/json`，否则 415（别的网站的页面不经预检能发出的只有表单和 `text/plain`）；浏览器带的 `Sec-Fetch-Site` 是 `cross-site` 或 `same-site` 的一律 403。例外是两个退订地址（邮件客户端的一键退订发的是表单）。用户的接口本来就要带 `Authorization` 头（不用 cookie），这一条主要护住不用登录的接口（新建账号、找回、入驻申请的验证码）。
+- 文字里的空字符（U+0000）一律不收（`test/text-nul.test.js`）：请求体里任何一个键或值带它答 422“内容里不能有空字符（U+0000）”，`/api/` 的查询参数里有 `%00` 答 400。PostgreSQL 的 text 存不了它（以前答 500、日志里一整段调用栈，不登录也能触发），SQLite 会悄悄截掉后面的字；现在两种存储答得一样、不写库。store-pg 另把数据库的这个错误（22021）换成同样的 422 兜底。
 - 邮箱绑定和找回（`test/auth-email.test.js`，2026-11-27 复查后补的规则在 `test/hardening.test.js`）：
   - 绑定必须先用验证码证明邮箱是自己的，并明确同意（`consent: true`）；一个账号一个邮箱，一个邮箱一个账号。邮箱转成小写、去掉首尾空白后按原文存在单独的表里（发信要用），最长 254 个字符。写法（`src/validate.js` 的 `normalizeEmail`）：@ 前面是英文字母、数字和 `. _ + - ' ! # $ & * / = ? ^ { | } ~` 及反引号，最长 64 个字符，不能以点或横线开头，点可以连着写、可以紧挨着 @（日本手机运营商发过 `a..b@docomo.ne.jp`、`abc.@ezweb.ne.jp` 这样的地址）；不接受 `%`、引号、空格、尖括号、换行；@ 后面至少两段，最后一段是两个以上的字母（`a@1.2`、`a@b.c` 不收）。中文域名不支持。
   - 验证码：6 位数字，库里只存 `sha256(challengeId:验证码)`，10 分钟失效，只能用一次，错 5 次作废（次数记在这一个验证码上）。绑定：同一个账号重新发送后，自己的旧验证码作废；别的账号对同一个邮箱索取不影响你的。找回：重新发送不作废旧的（找回不用登录，谁都能对着一个邮箱点发送；新的一发就作废旧的话，知道邮箱的人就能让本人的验证码一直失效），各自有效到过期，用掉一个后同一邮箱其余的一并作废。绑定用的验证码只能由发起的那个账号用，不能拿去找回，反过来也不行。
@@ -307,7 +374,7 @@ npm run loadtest       # 压力测试：自己起一个服务器，并发打主�
 
 ## 助手调用模型
 
-`src/assistant.js` 用 Node 自带的 `fetch` 直接调 Messages API（零依赖，不用 SDK），`anthropic-version` 是 `2023-06-01`。按现在模型的规定（违反了接口返回 400），测试在 `test/eval-harness.test.js`：
+`src/assistant.js` 用 Node 自带的 `fetch` 直接调 Messages API（不用 SDK），`anthropic-version` 是 `2023-06-01`。按现在模型的规定（违反了接口返回 400），测试在 `test/eval-harness.test.js`：
 
 - 默认模型 `claude-sonnet-5-5`（`MODEL` 可改）。它的思考是自适应的、默认开着，不能关（`thinking: {type: "disabled"}` 是 400），所以请求里不写 `thinking`，只用 `output_config.effort` 控制深浅：默认 `medium`（不写时模型按 `high`，对聊天助手又慢又贵），`EFFORT` 可改。上线前用 eval 对比 `low` 和 `medium` 的通过率、费用和耗时再定。
 - 不发 `temperature`、`top_p`、`top_k`，不发 `tool_choice`（强制调用工具 `any`、`tool` 是 400），发出去的 `messages` 最后一条一定是用户（不能预填助手的话）。`checkRequest` 在发出之前再查一遍，写错了不发。
@@ -351,7 +418,7 @@ ANTHROPIC_API_KEY=... npm run eval
 npm run e2e
 ```
 
-`e2e/run.js` 在空闲端口上起一个服务器（临时目录里的新数据库），跑 `e2e/browser.js`，跑完关掉并删掉数据库。数据库的位置用 `E2E_DB` 传给 `e2e/browser.js`，只有一处用到：把刚找回的登录改成 25 小时前的，模拟过了冷静期（服务器的时钟不动）；对着 `npm start` 跑时要另外设 `E2E_DB` 为那个服务器的 `DB_FILE`。网页端的行为只有这里在检查，`npm test` 不跑它（`npm test` 只查接口返回网页要的东西、网页文件里没有规则逻辑），所以改了 `web/` 之后和发布之前都要跑。playwright 不在默认的模块路径上时用 `PLAYWRIGHT_PATH` 指过去。也可以对着已经起好的服务器手动跑：
+`e2e/run.js` 在空闲端口上起一个服务器（临时目录里的新数据库；设了 `DATABASE_URL` 时是 PostgreSQL 里新建的临时 schema），跑 `e2e/browser.js`，跑完关掉并删掉数据库。数据库的位置用 `E2E_DB`（SQLite 的库文件）或 `E2E_PG_SCHEMA`（PostgreSQL 的 schema）传给 `e2e/browser.js`，只有两处用到：模拟另一台设备改过文书准备，和把刚找回的登录改成 25 小时前的，模拟过了冷静期（服务器的时钟不动）；对着 `npm start` 跑时要另外设 `E2E_DB` 为那个服务器的 `DB_FILE`。网页端的行为只有这里在检查，`npm test` 不跑它（`npm test` 只查接口返回网页要的东西、网页文件里没有规则逻辑），所以改了 `web/` 之后和发布之前都要跑。playwright 不在默认的模块路径上时用 `PLAYWRIGHT_PATH` 指过去。也可以对着已经起好的服务器手动跑：
 
 ```
 PORT=18787 DB_FILE=/tmp/zairyu-e2e.db ADMIN_TOKEN=test-admin ADMIN_TOKENS=e2e:e2e-reviewer-token-0123456789 npm start &

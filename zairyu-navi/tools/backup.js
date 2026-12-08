@@ -1,4 +1,5 @@
-// 数据库备份（npm run backup）和备份的核对（npm run backup:verify）。零依赖，用 Node 自带的 node:sqlite。
+// 数据库备份（npm run backup）和备份的核对（npm run backup:verify）。只管 SQLite 的库文件（Node 自带的 node:sqlite）。
+// 设了 DATABASE_URL（库在 PostgreSQL）时不用这个工具：备份用托管 PG 的自动快照和时间点恢复（docs/ops.md 第 11 节“PostgreSQL”），直接运行会报一行原因退出。
 //
 // npm run backup：用 SQLite 的 VACUUM INTO 在线备份（服务器照常运行，备份的是某一刻完整一致的库），
 //   写到 BACKUP_DIR 下的 zairyu-YYYYMMDD-HHMMSSZ.db（UTC 时间，文件权限 600），先写临时名、核对 integrity_check 通过后再改名，
@@ -48,7 +49,7 @@ function checkFile(file) {
     const ic = db.prepare('PRAGMA integrity_check').all().map((r) => Object.values(r)[0]);
     if (!(ic.length === 1 && ic[0] === 'ok')) problems.push('integrity_check 没过：' + ic.slice(0, 3).join('；').slice(0, 200));
     const have = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','index')").all().map((r) => r.name));
-    const ref = createStore(':memory:'); const want = ref.schemaNames(); ref.close();
+    const ref = createStore(':memory:', { backend: 'sqlite' }); const want = ref.schemaNames(); ref.close();
     const missing = want.filter((n) => !have.has(n));
     if (missing.length) problems.push('缺少表或索引：' + missing.join('、'));
     for (const t of ['users', 'user_emails', 'events', 'inquiries', 'providers', 'outbox']) if (have.has(t)) counts[t] = db.prepare('SELECT COUNT(*) AS n FROM ' + t).get().n;
@@ -97,7 +98,7 @@ async function verify(cfg, file) {
   try {
     const copy = path.join(tmpDir, 'restore.db');
     fs.copyFileSync(file, copy);
-    const st = createStore(copy);
+    const st = createStore(copy, { backend: 'sqlite' }); // 恢复演练只在 SQLite 的副本上做（设了 DATABASE_URL 也不碰 PostgreSQL）
     try { const r = await st.readiness(); restore = r.ok; if (!r.ok) chk.problems.push('恢复演练：就绪检查没过（' + r.failed.join('、') + '）'); } finally { await st.close(); }
   } catch (e) { chk.problems.push('恢复演练：打不开（' + String(e.message).slice(0, 120) + '）'); } finally { fs.rmSync(tmpDir, { recursive: true, force: true }); }
   return { file, ok: chk.problems.length === 0, restore, problems: chk.problems, counts: chk.counts };
@@ -109,6 +110,7 @@ if (require.main === module) {
   process.umask(0o077); // 备份里有邮箱等个人信息：目录和文件只给运行它的用户
   const args = process.argv.slice(2);
   (async () => { try {
+    if (process.env.DATABASE_URL) throw new Error('设了 DATABASE_URL：库在 PostgreSQL，本工具只备份 SQLite 的库文件。PostgreSQL 用托管服务的自动快照和时间点恢复（保留 14 天、大阪的副本 14 天；设置、恢复和演练见 docs/ops.md 第 11 节“PostgreSQL”）');
     const cfg = backupConfig(process.env);
     if (args[0] === '--verify') {
       const r = await verify(cfg, args[1]);

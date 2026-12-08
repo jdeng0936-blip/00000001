@@ -1,10 +1,11 @@
-// 在留导航 第一期后端：路线、提醒、选方案、对接咨询。零依赖（Node 22 自带模块）。
+// 在留导航 第一期后端：路线、提醒、选方案、对接咨询。本文件只用 Node 22 自带的模块；数据库经 src/store.js（SQLite，或设了 DATABASE_URL 时的 PostgreSQL）。
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const createEngine = require('./engine');
 const { engineFor: engineOfUser } = require('./state');
 const { createStore, CODE_TTL_MS, PROOF_TTL_MS, KB_GAP_DAYS } = require('./store');
+const { TEXT_NUL_MSG } = require('./store-common');
 
 const { EVENTS_MAX, finishProfilePatch, validateProfilePatch, validateInquiry, validateApplication, assertNoClaims, checkLicense, assertListingText, feeModelOf, LICENSE_RULES, isDate, assertNoSensitive, sensitiveLabel, normalizeEmail, maskEmail, HttpError } = require('./validate');
 const assistant = require('./assistant');
@@ -193,6 +194,14 @@ function acceptsGzip(h) {
   });
 }
 
+// 请求体里（任意深度的键和值）有没有空字符 U+0000
+function hasNul(v) {
+  if (typeof v === 'string') return v.includes('\0');
+  if (Array.isArray(v)) return v.some(hasNul);
+  if (v && typeof v === 'object') return Object.keys(v).some((k) => k.includes('\0') || hasNul(v[k]));
+  return false;
+}
+
 // ---- 请求日志 ----
 // 一行一个 JSON：时间、请求编号、方法、路由的模板（/api/users/:id/plan，不是真实地址）、状态码、耗时。
 // 不写请求体、查询参数（退订链接的令牌在查询参数里）、令牌、邮箱；来源地址只在 TRUST_PROXY=1 时写，并且截短（IPv4 去掉最后一段，IPv6 只留前 3 段）。
@@ -378,6 +387,13 @@ function createApp(opts) {
     if (!['apply', 'legacy'].includes(src) && !(allowDirectConfirm && src === 'direct')) return '经入驻申请审核的行政书士才能确认文书准备';
     return null;
   };
+  // store 拒绝写核对、确认时（同一个事务里再查的结果）按此刻的状态说明原因：咨询没了 404，结束了 409，否则是 fallback（已经确认过）
+  const formRefused = async (p, q, fallback) => {
+    const now2 = await store.inquiryFormOf(p.id, q.id);
+    if (!now2) throw new HttpError(404, '这条咨询没有附文书准备');
+    if (now2.status === 'closed') throw new HttpError(409, '这条咨询已经结束');
+    throw new HttpError(409, fallback);
+  };
   const providerForm = async (p, q, seg, m, body) => {
     if (!formsOn) throw new HttpError(404, '没有这个接口');
     const f = await store.inquiryFormOf(p.id, q.id);
@@ -390,7 +406,10 @@ function createApp(opts) {
       if (cur.confirmedAt) throw new HttpError(409, '已经确认过；要修改请先撤销确认');
       await limit(rules(wl.provReview, 'prov-review', p.id), '保存得太频繁');
       const r = forms.validateReview(f.snapshot, cur, body);
-      return await view(await store.saveFormReview(q.id, p.id, r));
+      // 上面的检查和写入之间隔着几次 await（删号、结束咨询、另一个标签页的确认都可能插进来）：store 在写的同一个事务里再查一次，不行返回 null，按原因答
+      const saved = await store.saveFormReview(q.id, p.id, r);
+      if (!saved) await formRefused(p, q, '已经确认过；要修改请先撤销确认');
+      return await view(saved);
     }
     if (seg[5] === 'confirm' && !seg[6] && m === 'POST') {
       if (!body || typeof body !== 'object' || body.attest !== true || Object.keys(body).length !== 1) throw new HttpError(422, '确认时要声明：' + CONFIRM_ATTEST + '（body 为 { attest: true }）');
@@ -398,7 +417,7 @@ function createApp(opts) {
       if (q.status === 'closed') throw new HttpError(409, '这条咨询已经结束');
       const miss = forms.reviewMissing(f.snapshot, cur);
       if (!await store.getFormReview(q.id) || miss.length) throw new HttpError(422, '还有没核对的栏目：' + (miss.join('、') || '全部'));
-      if (!await store.confirmFormReview(q.id, { providerId: p.id, name: p.name, licenseNo: p.licenseNo, licenseBody: (await store.providerMeta(p.id) || {}).licenseBody || '' })) throw new HttpError(409, '已经确认过');
+      if (!await store.confirmFormReview(q.id, { providerId: p.id, name: p.name, licenseNo: p.licenseNo, licenseBody: (await store.providerMeta(p.id) || {}).licenseBody || '' })) await formRefused(p, q, '已经确认过');
       return await view(await store.getFormReview(q.id));
     }
     if (seg[5] === 'confirm' && !seg[6] && m === 'DELETE') {
@@ -482,14 +501,26 @@ function createApp(opts) {
   let lastBilling = -Infinity;
   const providerTick = async () => { const r = {}; if (clock() - lastBilling >= HOUR) { lastBilling = clock(); r.billing = await billing.runOnce(); } r.notify = await notifier.runOnce(); return r; };
   let closed = false;
-  const kick = () => setImmediate(() => { if (!closed) deliver(); });
-  // 定期清理和保存期限（src/jobs.js 的 maintain）不在网页请求里做：npm start 每分钟一轮（JOBS_IN_WEB=1 时），或 cron 跑 npm run jobs
+  // 请求里排了邮件（验证码等）时，响应发出去之后马上发一次（不让响应等发信）。kicks：排下了、还没开始的几次
+  let kicks = 0;
+  const kick = () => { kicks++; setImmediate(() => { kicks--; if (!closed) deliver(); }); };
+  // settle：等请求里排下的“马上发一次”做完，不另起一轮，最多等 timeoutMs。测试在读发件箱之前用：
+  // 响应先回去，PostgreSQL 上发一轮要几次往返，不等的话测试读到的可能还是“排队中”（SQLite 上几乎是同步做完的）
+  const settle = async (timeoutMs) => {
+    const end = Date.now() + (timeoutMs || 5000);
+    while (kicks > 0 && Date.now() < end) await new Promise((ok) => setImmediate(ok));
+    await Promise.race([delivering, new Promise((ok) => setTimeout(ok, Math.max(0, end - Date.now())).unref())]);
+  };
+  // 定期清理和保存期限（src/jobs.js 的 maintain）不在网页请求里做：npm start 每分钟一轮（JOBS_IN_WEB=1 时），或 cron 跑 npm run jobs；PostgreSQL 时是 pg-boss 的 zn-maintain（src/queue.js）
 
   const user = async (id, req) => {
     const tok = /^Bearer (.+)$/.exec(req.headers.authorization || '');
     // 没有令牌和令牌不对都返回同样的 401，不透露这个 id 是否存在。
     if (!tok || !await store.checkToken(id, tok[1])) throw new HttpError(401, '需要登录');
-    return await store.getUser(id);
+    // 查令牌和读账号是两次往返：中间账号被删掉了（另一台机器上的删号）也答 401，和删号之后再来的请求一样
+    const u = await store.getUser(id);
+    if (!u) throw new HttpError(401, '需要登录');
+    return u;
   };
 
   // 申请人看到的申请（邮箱打码）；管理员看到的再加上核对记录和去哪里核对
@@ -543,8 +574,9 @@ function createApp(opts) {
       if (usageLog) usageLog({ t: new Date(clock()).toISOString(), msg: 'chat.usage', model: dec.model, downgraded: !!dec.downgraded, ok: !!ok, requests: usage.requests, inputTokens: usage.input_tokens, outputTokens: usage.output_tokens, cacheWriteTokens: usage.cache_creation_input_tokens, cacheReadTokens: usage.cache_read_input_tokens, usd });
     } catch (e) { console.error('助手的用量没有记上：' + String(e && e.message).slice(0, 200)); }
   };
-  // 助手的对话一个账号同一时间只答一条（历史存在服务器上，两条一起答会互相覆盖）
-  const chatting = new Set();
+  // 助手的对话一个账号同一时间只答一条（历史存在服务器上，两条一起答会互相覆盖）。占位是库里的租约（store.claimChat，几台应用机之间也互斥），
+  // 过了总时限再加 60 秒作废：进程崩了没放开的，之后的请求可以接手
+  const chatLeaseMs = (opts.chatDeadlineMs || assistant.CHAT_DEADLINE_MS) + 60 * 1000;
   async function route(req, url, body) {
     const seg = url.pathname.split('/').filter(Boolean); // ['api', ...]
     const m = req.method;
@@ -648,11 +680,12 @@ function createApp(opts) {
         const code = codeOf(body);
         await limit(rules(limits.verIp, 'ver-ip', limIp(req)), '验证码试得太频繁');
         const c = await store.verifyChallenge(body.challengeId, 'recover', code);
-        // 验证码对了，还要这个邮箱此刻仍然绑在那个账号上（发码之后解除了绑定、删了账号的不算）
-        if (!c || !c.userId || await store.userByEmail(c.email) !== c.userId) throw new HttpError(422, BAD_CODE);
+        if (!c || !c.userId) throw new HttpError(422, BAD_CODE);
         const mail = TEXTS.newDevice(clock());
-        // 新令牌只返回这一次；原来设备的令牌不动
-        const token = await store.createSessionWithMail(c.userId, 'recover', { userId: c.userId, kind: 'notice', to: c.email, subject: mail.subject, body: mail.text });
+        // 新令牌只返回这一次；原来设备的令牌不动。验证码对了，还要这个邮箱此刻仍然绑在那个账号上（发码之后解除了绑定、换了邮箱、删了账号的不算）：
+        // 查和发令牌在 store.createSessionWithMail 的同一个事务里（传 c.email），不是的话返回 null
+        const token = await store.createSessionWithMail(c.userId, 'recover', { userId: c.userId, kind: 'notice', to: c.email, subject: mail.subject, body: mail.text }, c.email);
+        if (!token) throw new HttpError(422, BAD_CODE);
         kick();
         return { id: c.userId, token };
       }
@@ -776,7 +809,8 @@ function createApp(opts) {
         if (billing.config.chargeBlocked) throw new HttpError(409, NO_REG_NO);
         const inv = billing.firstInvoice(a.category);
         const r = await store.approveApplication(a.id, who, check, inv, (x) => { const mm = TEXTS.applyApproved(a.ref, appUrlOf() + '/provider.html', x, billing.config.issueDays, billing.firstPaid(a.category, x.periodEnd), billing.config.graceDays); return { subject: mm.subject, body: mm.text }; }, b.reviewKey);
-        if (!r) { const now2 = await store.getApplication(a.id); throw new HttpError(409, now2.status !== 'pending' ? '这份申请不在审核中' : now2.reviewKey !== b.reviewKey ? CHANGED : '申请的联系邮箱已经是别家服务商的联系邮箱'); }
+        // 批准本身在事务里再查一次（申请那一行 FOR UPDATE）。两位管理员同时批准时，晚到的那位和事先检查拦下的答复一样（同样的说明）
+        if (!r) { const now2 = await store.getApplication(a.id); throw new HttpError(409, now2.status !== 'pending' ? '这份申请不在审核中（' + now2.status + '）' : now2.reviewKey !== b.reviewKey ? CHANGED : '申请的联系邮箱已经是别家服务商的联系邮箱'); }
         kick();
         return r; // 没有令牌：令牌由服务商自己用联系邮箱领取
       }
@@ -789,7 +823,7 @@ function createApp(opts) {
         if (a.status !== 'pending') throw new HttpError(409, '这份申请不在审核中（' + a.status + '）');
         sameVersion(a, b);
         const mm = seg[4] === 'reject' ? TEXTS.applyRejected(a.ref, msg.trim()) : TEXTS.applyChanges(a.ref, msg.trim());
-        if (!await store.decideApplication(a.id, seg[4] === 'reject' ? 'rejected' : 'changes_requested', who, msg.trim(), { to: a.email, subject: mm.subject, body: mm.text }, b.reviewKey)) throw new HttpError(409, (await store.getApplication(a.id)).status !== 'pending' ? '这份申请不在审核中' : CHANGED);
+        if (!await store.decideApplication(a.id, seg[4] === 'reject' ? 'rejected' : 'changes_requested', who, msg.trim(), { to: a.email, subject: mm.subject, body: mm.text }, b.reviewKey)) { const now2 = await store.getApplication(a.id); throw new HttpError(409, now2.status !== 'pending' ? '这份申请不在审核中（' + now2.status + '）' : CHANGED); }
         kick();
         return adminView(await store.getApplication(a.id));
       }
@@ -880,7 +914,9 @@ function createApp(opts) {
           assertNoSensitive(t, '回复');
           assertNoClaims(t, '回复'); // 服务商条款第 5 条：回复里也不能写“包过”“保证获批”这类话（“不能保证”这种提醒可以写）
           if (q.status === 'closed') throw new HttpError(409, '这条咨询已经结束');
-          await store.addReply(q.id, t.trim()); return [201, { ok: true }];
+          // 事先查过一次；同时点了“结束”的（另一台设备、另一台机器）由 store.addReply 在同一个事务里再拦一次
+          if (!await store.addReply(q.id, t.trim())) throw new HttpError(409, '这条咨询已经结束');
+          return [201, { ok: true }];
         }
         if (seg[4] === 'status' && m === 'PUT') {
           if (!['viewed', 'closed'].includes(body && body.status)) throw new HttpError(422, 'status 须为 viewed 或 closed');
@@ -1151,11 +1187,11 @@ function createApp(opts) {
         const before = u.done || {}, R = (await engineFor(u)).compute();
         const added = Object.keys(done).filter((k) => !before[k]), removed = Object.keys(before).filter((k) => before[k] && !done[k]);
         Object.assign(u.profile, profile); u.done = done;
-        const v = await store.saveUser(u, 'state.sync', null, expected);
+        // 参考（ref）不算任务：网页端不会把它标完成，旧页面带来了也不记完成日期。完成日期和概况在同一个事务里写（store.saveUser 的 doneLog）
+        const today = jstTodayIso();
+        const set = added.filter((k) => !(R[k] && R[k].state === 'ref')).map((k) => ({ nodeId: k, dueOn: R[k] && R[k].due ? R[k].due.toISOString().slice(0, 10) : null, doneOn: today }));
+        const v = await store.saveUser(u, 'state.sync', null, expected, { set, unset: removed });
         if (v == null) return await conflict(u);
-        // 参考（ref）不算任务：网页端不会把它标完成，旧页面带来了也不记完成日期
-        for (const k of added) if (!(R[k] && R[k].state === 'ref')) await store.logDone(u.id, k, R[k] && R[k].due ? R[k].due.toISOString().slice(0, 10) : null, jstTodayIso());
-        for (const k of removed) await store.unlogDone(u.id, k);
         return { ok: true, version: v };
       }
       if (sub === 'profile' && m === 'PATCH') {
@@ -1180,15 +1216,15 @@ function createApp(opts) {
           if (st.state === 'ref') throw new HttpError(409, '这是遇到时看的参考，不用标记完成');
           doneOn = doneOnOf(u, body && body.on);
           if (u.done[seg[4]] && body && body.on != null) {
-            const lg = await store.getDoneLog(u.id, seg[4]);
-            await store.logDone(u.id, seg[4], lg ? lg.dueOn : null, doneOn);
+            // 只改日期（期限沿用原来记的）；另一台设备刚好取消了完成的不再写回（store.redateDone 在同一个事务里看 users.done）
+            await store.redateDone(u.id, seg[4], doneOn);
             return (await engineFor(u)).plan();
           }
           u.done[seg[4]] = true;
         } else delete u.done[seg[4]];
-        await store.saveUser(u, 'task.done', { id: seg[4], on });
-        if (on) { if (!await store.getDoneLog(u.id, seg[4]) || (body && body.on != null)) await store.logDone(u.id, seg[4], st.due ? st.due.toISOString().slice(0, 10) : null, doneOn); }
-        else await store.unlogDone(u.id, seg[4]);
+        // 完成日期和“已完成”在同一个事务里写：没带 on 时已经有的完成日期不动（keep），带了 on 的按它改
+        await store.saveUser(u, 'task.done', { id: seg[4], on }, null,
+          on ? { set: [{ nodeId: seg[4], dueOn: st.due ? st.due.toISOString().slice(0, 10) : null, doneOn, keep: !(body && body.on != null) }] } : { unset: [seg[4]] });
         return (await engineFor(u)).plan();
       }
       // view：网页“闯关”页用的进度和每个任务的状态、期限（get_plan 工具的结果不带它）
@@ -1236,9 +1272,10 @@ function createApp(opts) {
         // 文书准备打开时另拦在留卡号（用户可能照着表格念出来）
         const fl = formsOn && forms.findFormSensitive(b.message);
         if (fl) throw new HttpError(422, '消息里疑似含有' + fl + '。文书准备不收集' + fl + '，' + forms.PAPER_TEXT + '，请删掉后再发');
-        // 上一句还在回答时直接 409，不算次数。查和占在同一步里（中间没有 await）：下面查限流、查花费都要 await，先占上，同一个账号同时来的第二句也是 409
-        if (chatting.has(u.id)) throw new HttpError(409, '上一条还在回答，请等它答完再问');
-        chatting.add(u.id);
+        // 上一句还在回答时直接 409，不算次数。查和占是同一条语句（store.claimChat）：下面查限流、查花费都要 await，先占上，同一个账号同时来的第二句
+        // （同一台机器或另一台机器）也是 409
+        const holder = crypto.randomUUID();
+        if (!await store.claimChat(u.id, holder, chatLeaseMs)) throw new HttpError(409, '上一条还在回答，请等它答完再问');
         try {
           // 账号、来源地址、全站三组一起记：有一条满了就哪一组都不记（全站满了时反复重试不会耗掉自己的次数）。
           // 先看账号和来源地址，都没满再看全站的（全站的满了说明有人在大量调用，记一行错误日志给运维）
@@ -1251,9 +1288,10 @@ function createApp(opts) {
             if (clock() - lastChatAlarm >= HOUR) { lastChatAlarm = clock(); console.error('助手全站限额已用完（CHAT_DAILY_MAX=' + chatDailyMax + '）'); }
             throw new HttpError(429, '助手今天的回答次数已经到了上限，请明天再试。期限和手续可以先看“闯关”和“提醒”页', { 'retry-after': String(allWait) });
           }
-          // 按金额的上限（src/aicost.js）：这个账号今天、全站今天和这个月已经记下的花费。超了就停（不记次数），快到全站上限时换便宜模型（设了 AI_DOWNGRADE_MODEL 的话）
-          const jd = aicost.jstDays(clock()), baseModel = assistant.llmConfig(process.env).model;
-          const dec = aicost.decide(aiCost, await store.aiSpend(jd.day, jd.monthStart, u.id), baseModel, clock());
+          // 按金额的上限（src/aicost.js）：这个账号今天、全站今天和这个月已经记下的花费，加上别的正在答的句子预留的花费（全站的两项）。超了就停（不记次数），
+          // 快到全站上限时换便宜模型（设了 AI_DOWNGRADE_MODEL 的话）。判断和给这一句预留在 store.admitChat 里一步做完（几台机器同时来也一个一个判断）
+          const jd = aicost.jstDays(clock()), baseModel = assistant.llmConfig(process.env).model, at = clock();
+          const dec = await store.admitChat(u.id, holder, jd.day, jd.monthStart, (spend) => aicost.decide(aiCost, spend, baseModel, at), aicost.reserveMicroOf(aiCost));
           if (!dec.ok) {
             if (dec.scope !== 'user' && clock() - lastCostAlarm >= HOUR) { lastCostAlarm = clock(); console.error('助手全站花费上限已到（' + (dec.scope === 'day' ? 'AI_DAILY_USD=' + aiCost.dailyUsd : 'AI_MONTHLY_USD=' + aiCost.monthlyUsd) + '）'); }
             throw new HttpError(429, dec.message, { 'retry-after': String(dec.retryAfter) });
@@ -1288,7 +1326,10 @@ function createApp(opts) {
           // notice：换成便宜模型时的一句说明（网页端显示在回答下面）
           return Object.assign({ text: r.text, category: r.category, notice: dec.downgraded ? aicost.DOWNGRADE_NOTICE : null, toolCalls: r.toolCalls.map((t) => Object.assign({ name: t.name, ok: t.ok }, t.pending ? { pending: true } : {}, t.hidden ? { hidden: true } : {})), draft: r.draft, pending: r.pending || [] },
             formsOn ? { formDraft: r.formDraft || null, hidden: !!r.hidden } : {});
-        } finally { chatting.delete(u.id); }
+        } finally {
+          // 放开租约（预留一起去掉）。放不掉（库连不上）也不影响这次的答复：租约到时间自己作废
+          try { await store.releaseChat(u.id, holder); } catch (e) { console.error('助手的租约没有放开：' + String(e && e.message).slice(0, 200)); }
+        }
       }
       // 用户确认助手准备的改动：body { tool, input }，tool 只能是改数据的那四个工具，和助手直接执行时走同一段代码（同样的校验）。
       // 只是替用户做他自己在页面上也能做的事，所以不需要别的凭据；返回 { ok, text }（做了什么）
@@ -1342,6 +1383,8 @@ function createApp(opts) {
       // 解析地址也放在 try 里：像 "//" 这样解析不了的请求返回 400，而不是让进程退出
       let url;
       try { url = new URL(req.url, 'http://localhost'); } catch (e) { throw new HttpError(400, '请求地址无效'); }
+      // 查询参数里的空字符（%00）：和请求体一样不收（有的会原样进数据库的查询，PostgreSQL 会报错）
+      if (url.pathname.startsWith('/api/') && url.search.includes('%00') && [...url.searchParams].some(([k, v]) => k.includes('\0') || v.includes('\0'))) throw new HttpError(400, '地址里不能有空字符（%00）');
       if (!url.pathname.startsWith('/api/')) {
         if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, '不支持这个方法');
         const f = path.join(webDir, url.pathname === '/' ? 'index.html' : path.normalize(url.pathname).replace(/^([/\\]|\.\.)+/, ''));
@@ -1385,6 +1428,8 @@ function createApp(opts) {
         if (raw && !unsub && !/^application\/json\s*(;|$)/i.test(String(req.headers['content-type'] || ''))) throw new HttpError(415, '请求体须为 JSON（Content-Type: application/json）');
         if (raw && !unsub) { try { body = JSON.parse(raw); } catch (e) { throw new HttpError(400, '请求体须为 JSON'); } }
         if (body !== null && (typeof body !== 'object' || Array.isArray(body))) throw new HttpError(400, '请求体须为 JSON 对象');
+        // 文字里的空字符（U+0000）：PostgreSQL 的 text 存不了（会变成 500），SQLite 会悄悄截掉后面的字。在这里一律 422，两种存储答得一样
+        if (body !== null && hasNul(body)) throw new HttpError(422, TEXT_NUL_MSG);
       }
       await ready; // 建好时开始的老服务商迁移（见 ready）
       const r = await route(req, url, body);
@@ -1393,6 +1438,10 @@ function createApp(opts) {
       send(200, r);
     } catch (e) {
       if (e instanceof HttpError) return send(e.status, { error: e.message }, e.headers);
+      // 账号在这个请求中途被删掉（store 的 goneError：PostgreSQL 的外键、SQLite 的同一方法里的检查）：和删号之后再来的请求一样答“需要登录”
+      if (e && e.code === 'gone' && e.status === 404) return send(401, { error: '需要登录' });
+      // 兜底：没经过上面的检查、却带着空字符写进 PostgreSQL 的文字（store-pg 把数据库的 22021 换成这个）
+      if (e && e.code === 'bad_text' && e.status === 422) return send(422, { error: TEXT_NUL_MSG });
       console.error(e); send(500, { error: '服务器内部错误' });
     }
   }
@@ -1470,12 +1519,12 @@ function createApp(opts) {
     })();
     return shutting;
   };
-  // deliver：现在就把发件箱里到时间的邮件发一轮（定时重试和测试用）；purge：清理过期的验证码等；maintain：purge 加上按保存期限删除（每分钟由 npm start 调，或 npm run jobs）
+  // deliver：现在就把发件箱里到时间的邮件发一轮（定时重试和测试用）；settle：等请求里排下的那一次发完（测试用，见上）；purge：清理过期的验证码等；maintain：purge 加上按保存期限删除（每分钟由 npm start 调，或 npm run jobs）
   // remind(at)：跑一轮提醒（at 可以把“现在”定在某个时刻，测试用），只排进发件箱；发出去还要调 deliver()
   // billing、notifier：展示费和新咨询通知；providerTick：每分钟由 npm start 调（通知每次都看，展示费最多每小时一轮）
   // shutdown：停机收尾（见上）；isDraining：是不是正在收尾；ready：建好时开始的老服务商迁移做完（请求都先等它）
   // 以上 deliver、purge、maintain、remind、providerTick 都返回 Promise（store 是异步的接口）
-  return { server, store, sender, deliver, shutdown, isDraining: () => draining, purge: () => store.purgeExpired(), maintain: (o) => maintain(store, o), termsVersion, scheduler, remind: (at) => scheduler.runOnce(at), billing, notifier, providerTick, ready };
+  return { server, store, sender, deliver, settle, shutdown, isDraining: () => draining, purge: () => store.purgeExpired(), maintain: (o) => maintain(store, o), termsVersion, scheduler, remind: (at) => scheduler.runOnce(at), billing, notifier, providerTick, ready };
 }
 
 module.exports = { createApp, validateProfilePatch, TERMS_VERSION, PROVIDER_TERMS_VERSION, reminderConfig, adminTokens, opsConfig, routeOf, truncateIp, EMAIL_LIMITS, WRITE_LIMITS, SECURITY_HEADERS, limIpOf, chatDailyMaxOf };
@@ -1503,7 +1552,7 @@ if (require.main === module) {
   // 库文件（有邮箱等个人信息）只给运行服务器的用户读写
   process.umask(0o077);
   app = createApp({ dbFile: process.env.DB_FILE || path.join(__dirname, '..', 'zairyu.db'), sender, appUrl: rem.appUrl, billing: bc, notify: nc, log: ops.logRequests ? (o) => process.stdout.write(JSON.stringify(o) + '\n') : null });
-  app.server.listen(port, () => console.log('在留导航 后端已启动： http://localhost:' + port + ' （邮件：' + sender.name + '；提醒邮件：' + (rem.enabled ? '每 ' + rem.intervalMin + ' 分钟检查一次，日本时间 ' + rem.hour + ' 点以后发' : '定时任务没开') + (jobs.inWeb ? '' : '；定时任务在单独的进程里跑（JOBS_IN_WEB=0）') + '）'));
+  app.server.listen(port, () => console.log('在留导航 后端已启动： http://localhost:' + port + ' （数据库：' + (app.store.backend === 'pg' ? 'PostgreSQL' : 'SQLite') + '；邮件：' + sender.name + '；提醒邮件：' + (rem.enabled ? '每 ' + rem.intervalMin + ' 分钟检查一次，日本时间 ' + rem.hour + ' 点以后发' : '定时任务没开') + (app.store.backend === 'pg' ? (jobs.inWeb ? '；定时任务：pg-boss，本进程也领任务' : '；定时任务：pg-boss，由 npm run jobs 领任务（JOBS_IN_WEB=0）') : (jobs.inWeb ? '' : '；定时任务在单独的进程里跑（JOBS_IN_WEB=0）')) + '）'));
   // 每分钟（JOBS_IN_WEB=1，默认）：重试没发出去的邮件，清理过期的验证码和限流记录，按保存期限分批删除
   // 服务商：新咨询通知每分钟看一次，展示费（开账单、付款提醒、过了宽限期不再展示）每小时一轮；日志只有数量和错误说明
   // JOBS_IN_WEB=0：这些都不在网页进程里跑，由 cron 每分钟跑 npm run jobs（见 docs/ops.md）
@@ -1511,12 +1560,21 @@ if (require.main === module) {
   const tidy = async () => { try { const r = await app.maintain(); const t = retentionText(r.retention); if (t) console.log('保存期限：删掉 ' + t); } catch (e) { console.error('清理出错：' + scrub(e).slice(0, 200)); } };
   // 一个接一个做（和改异步之前的顺序一样）：服务商的任务排好的邮件在同一分钟里发出去
   const minute = async () => { await providers(); app.deliver(); await tidy(); };
-  const timers = jobs.inWeb ? [setTimeout(providers, 5000), setInterval(minute, 60 * 1000)] : [];
+  // PostgreSQL（设了 DATABASE_URL）时不用进程里的定时器，交给 pg-boss（src/queue.js）：JOBS_IN_WEB=1 时这个进程也是工作者，0 时不是
+  const usePg = app.store.backend === 'pg';
+  const timers = jobs.inWeb && !usePg ? [setTimeout(providers, 5000), setInterval(minute, 60 * 1000)] : [];
   timers.forEach((t) => t.unref());
-  let remTimer = null;
+  let remTimer = null, runner = null;
+  if (jobs.inWeb && usePg) {
+    const { startJobRunner } = require('./queue');
+    const { taskSet } = require('./jobs');
+    // 连不上库时多试几次（最多约 4 分钟）；还不行就退出，让容器重启（库都连不上时网页也不就绪）
+    app.ready.then(() => startJobRunner({ rem, tasks: taskSet({ store: app.store, sender, scheduler: app.scheduler, billing: app.billing, notifier: app.notifier, rem }), instanceName: 'zairyu-navi-web', attempts: 8 }))
+      .then((r) => { runner = r; if (stopping) r.stop(); }, (e) => { console.error('定时任务（pg-boss）起不来：' + scrub(e).slice(0, 200)); process.exit(1); });
+  }
   // 提醒邮件（REMINDERS_ENABLED=1 才开）：启动后先看一次，之后每隔 REMINDER_INTERVAL_MIN 分钟看一次；日本时间 REMINDER_HOUR 点之前不发，到点补跑一次。
-  // 一天里看多少次都只发一次（去重在 reminder_sends 表）。日志只有数量。
-  if (rem.enabled) {
+  // 一天里看多少次都只发一次（去重在 reminder_sends 表）。日志只有数量。PostgreSQL 时是 pg-boss 的 zn-remind 队列（不论 JOBS_IN_WEB）。
+  if (rem.enabled && !usePg) {
     // 轮到的时候还没到 REMINDER_HOUR 点，定时器会另外等到那个点再跑一次（src/scheduler.js 的 startReminderTimer）
     remTimer = startReminderTimer(rem, async () => {
       try { const r = await app.remind(); if (r.mails || r.errors) console.log('提醒邮件：新排了 ' + r.mails + ' 封（' + r.items + ' 条）' + (r.errors ? '，' + r.errors + ' 个账号处理出错' : '')); app.deliver(); } catch (e) { console.error('提醒邮件：这一轮出错：' + scrub(e).slice(0, 200)); }
@@ -1530,7 +1588,8 @@ if (require.main === module) {
     stopping = true;
     console.log(JSON.stringify({ t: new Date().toISOString(), msg: 'shutdown', signal: sig }));
     timers.forEach((t) => clearTimeout(t)); if (remTimer) remTimer.stop();
-    app.shutdown({ timeoutMs: ops.shutdownTimeoutMs }).then((r) => {
+    // pg-boss：不再领新任务，手上的那一轮做完（最多 SHUTDOWN_TIMEOUT_MS），再关数据库
+    (runner ? runner.stop({ timeoutMs: ops.shutdownTimeoutMs }) : Promise.resolve()).then(() => app.shutdown({ timeoutMs: ops.shutdownTimeoutMs })).then((r) => {
       console.log(JSON.stringify({ t: new Date().toISOString(), msg: 'stopped', forced: r.forced }));
       process.exit(0);
     }, (e) => { console.error('停机时出错：' + scrub(e).slice(0, 200)); process.exit(1); });

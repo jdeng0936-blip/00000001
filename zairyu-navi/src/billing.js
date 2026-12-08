@@ -1,4 +1,4 @@
-// 服务商展示费：开账单、付款提醒、过了宽限期自动不展示。零依赖。
+// 服务商展示费：开账单、付款提醒、过了宽限期自动不展示。本文件只用 Node 自带的模块（数据库经 src/store.js）。
 // 规则（docs/TODO.md 第 7 条，负责人的决定都按建议的默认做法）：
 // - 按自然月（日本时间）收固定的展示费，分士业和其他两档，金额只按价目表（BILLING_PLANS）取，不看任何请求里的 amount；
 //   不按咨询数、成交数收费；除了所有服务商都一样的 30 天免费期，没有给个别服务商调价、打折、免费期的口子。账单行里存下开票时的金额和价目表版本。
@@ -273,6 +273,8 @@ if (require.main === module) {
   const notifier = createNotifier({ store, config: nc, appUrl: rem.appUrl });
   const scheduler = createScheduler({ store, appUrl: rem.appUrl });
   (async () => {
+    // PostgreSQL 在第一次用的时候才连：连不上（地址、密码、网络）时在这里说清楚原因后退出，不打印调用栈
+    try { await store.ready(); } catch (e) { console.error('展示费：数据库打不开：' + String(e && e.message ? e.message : e).slice(0, 200)); process.exit(1); }
     let r, n, d;
     try { r = await billing.runOnce(); n = await notifier.runOnce(); } catch (e) { console.error('展示费：这一轮出错：' + String(e && e.message ? e.message : e).slice(0, 200)); process.exit(1); }
     try { d = await deliverOutbox(store, sender, { prepare: prepareFor({ billing, notifier, scheduler }) }); } catch (e) { console.error('展示费：发送时出错：' + String(e && e.message ? e.message : e).slice(0, 200)); process.exit(1); }

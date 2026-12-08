@@ -147,7 +147,8 @@ test('合并函数：积分条件（cond）按整体比较，长期打算按字�
   assert.deepEqual(merge(base, { profile: Object.assign({}, base.profile, { cond: { pAge: '30', pEdu: '10' } }), done: {} }, theirs).profile.cond, { pAge: '30', pEdu: '20' });
 });
 
-test('旧的库文件（users 表没有 version 列）：打开时补上，旧账号从 0 起，照常保存', async () => {
+test('旧的库文件（users 表没有 version 列）：打开时补上，旧账号从 0 起，照常保存', async (t) => {
+  if (require('./db-helper').onPg()) { t.skip('只适用于 SQLite：旧的库文件打开时补表、补列；PostgreSQL 没有旧库，表结构按编号迁移（test/store-pg.test.js 的迁移几条）'); return; }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zairyu-ver-')), file = path.join(dir, 'old.db');
   try {
     const db = new DatabaseSync(file);

@@ -335,7 +335,8 @@ async function execTool(name, input, ctx, opts) {
     Object.assign(u, fresh);
   }
   const eng = () => engineOfUser(ctx.store, u, ctx.now); // 返回 Promise
-  const persist = async (action, detail) => { if (ctx.store) return await ctx.store.saveUser(u, action, detail); return null; };
+  // doneLog：和概况一起在同一个事务里改的完成日期（见 store.saveUser）
+  const persist = async (action, detail, doneLog) => { if (ctx.store) return await ctx.store.saveUser(u, action, detail, null, doneLog); return null; };
   if (name === 'update_profile') { Object.assign(u.profile, profilePatchOf(input, u, ctx)); await persist('profile.update', { via: 'assistant', keys: Object.keys(input) }); return { profile: (await eng()).profileText() }; }
   if (name === 'get_plan') return (await eng()).plan();
   if (name === 'mark_done') {
@@ -348,8 +349,8 @@ async function execTool(name, input, ctx, opts) {
     if (st.state === 'ref') throw new Error('这是遇到时看的参考，不用标记完成');
     const had = !!u.done[input.id];
     u.done[input.id] = true;
-    // 标记完成的日期（今天）和当时的期限：存成功之后才记
-    if (await persist('task.done', { via: 'assistant', id: input.id }) != null && !had && ctx.store.logDone) await ctx.store.logDone(u.id, input.id, st.due ? e.iso(st.due) : null, e.iso(e.today()));
+    // 标记完成的日期（今天）和当时的期限：和“已完成”在同一个事务里记（存没成就都不写）
+    await persist('task.done', { via: 'assistant', id: input.id }, had ? null : { set: [{ nodeId: input.id, dueOn: st.due ? e.iso(st.due) : null, doneOn: e.iso(e.today()) }] });
     const p = (await eng()).plan(); return { done: input.id, next: p.next };
   }
   if (name === 'add_trip') { const trips = (u.profile.trips || []).concat([[input.out, input.back]]); Object.assign(u.profile, validateProfilePatch({ trips })); await persist('profile.update', { via: 'assistant', keys: ['trips'] }); return { trips: u.profile.trips.length }; }

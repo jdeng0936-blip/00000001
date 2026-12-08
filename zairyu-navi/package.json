@@ -10,6 +10,7 @@
     "start": "node src/server.js",
     "test": "node --test test/*.test.js",
     "e2e": "node e2e/run.js",
+    "e2e:pg": "node tools/pg-dev.js run -- node e2e/run.js",
     "remind": "node src/scheduler.js",
     "jobs": "node src/jobs.js",
     "billing": "node src/billing.js",
@@ -20,7 +21,8 @@
     "loadtest": "node tools/loadtest.js",
     "test:pg": "node tools/pg-dev.js test",
     "pg:dev": "node tools/pg-dev.js",
-    "db:migrate": "node tools/db-migrate.js"
+    "db:migrate": "node tools/db-migrate.js",
+    "db:from-sqlite": "node tools/migrate-sqlite-to-pg.js"
   },
   "dependencies": {
     "pg": "8.23.1",

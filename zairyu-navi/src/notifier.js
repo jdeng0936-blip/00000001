@@ -1,4 +1,4 @@
-// 新咨询通知：服务商收到新咨询后，给联系邮箱发一封摘要邮件。零依赖。
+// 新咨询通知：服务商收到新咨询后，给联系邮箱发一封摘要邮件。本文件只用 Node 自带的模块（数据库经 src/store.js）。
 // - store.addInquiry 在同一个事务里记下 provider_notices.pending_since（服务商开着通知、有联系邮箱、没退信时）；已经记着的不动。
 // - runOnce：第一条新咨询之后过了 PROVIDER_NOTIFY_DELAY_MIN 分钟、离上一封过了 PROVIDER_NOTIFY_INTERVAL_MIN 分钟的，各排一封，这段时间的合成一封。
 // - 邮件里只有“有 N 条新咨询（类别）”、工作台链接和关闭通知的链接；没有咨询内容、节点、用户的任何信息。outbox 的 user_id 留空，和用户删账号互不影响。

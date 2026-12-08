@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { DatabaseSync } = require('node:sqlite');
+const { openRaw } = require('./db-helper');
 const { createStore } = require('../src/store');
 
 test('删除账号：中途失败时整体回滚，不留下删了一半的账号', async () => {
@@ -16,8 +16,12 @@ test('删除账号：中途失败时整体回滚，不留下删了一半的账�
     const qid = await store.addInquiry(u.id, { providerId: p.id, category: 'gyosei', summary: '想咨询在留更新的手续。' });
     await store.addReply(qid, '可以办理。');
     // 用另一个连接加一个触发器，让“删 users 这一步”失败（前面的几步已经执行过）
-    const other = new DatabaseSync(file);
-    other.exec("CREATE TRIGGER block_delete BEFORE DELETE ON users BEGIN SELECT RAISE(ABORT, '模拟失败'); END;"); other.close();
+    const other = await openRaw(file);
+    if (other.kind === 'pg') {
+      await other.exec("CREATE FUNCTION block_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION '模拟失败'; END $$");
+      await other.exec('CREATE TRIGGER block_delete BEFORE DELETE ON users FOR EACH ROW EXECUTE FUNCTION block_delete()');
+    } else await other.exec("CREATE TRIGGER block_delete BEFORE DELETE ON users BEGIN SELECT RAISE(ABORT, '模拟失败'); END;");
+    await other.close();
     await assert.rejects(async () => await store.deleteUser(u.id), /模拟失败/);
     assert.ok(await store.getUser(u.id), '账号还在');
     assert.equal((await store.listEvents(u.id)).length, 1, '事件没有被删掉一半');
@@ -26,7 +30,7 @@ test('删除账号：中途失败时整体回滚，不留下删了一半的账�
     assert.ok((await store.auditRows()).some((a) => a.userId === u.id), '留痕也没有被改');
     assert.ok(!(await store.auditRows()).some((a) => a.action === 'user.delete'), '没删成就不记删除');
     // 去掉触发器后可以正常删，库还能继续用（事务没有卡住）
-    const again = new DatabaseSync(file); again.exec('DROP TRIGGER block_delete'); again.close();
+    const again = await openRaw(file); await again.exec(again.kind === 'pg' ? 'DROP TRIGGER block_delete ON users' : 'DROP TRIGGER block_delete'); await again.close();
     await store.deleteUser(u.id);
     assert.equal(await store.getUser(u.id), undefined);
     assert.equal((await store.listEvents(u.id)).length, 0); assert.equal((await store.listInquiriesFor(p.id)).length, 0);
@@ -55,6 +59,7 @@ test('删除账号：每张带 user_id 的表都清空（以后加的表自动�
       await store.addExamPlan(x.id, { examId: 'jlpt', sessionId: '2026-12', target: 'N2', dates: { exam: { date: '2026-12-06', src: 'user' } } });
       await store.addExamResult(x.id, { examId: 'jlpt', takenOn: '2026-07-05', level: 'N2', score: 120, passed: 'yes', note: '证书在文件夹里' });
       await store.recordAiUsage(x.id, '2026-12-08', 'claude-sonnet-5-5', { requests: 1, input_tokens: 10 }, 20);
+      assert.equal(await store.claimChat(x.id, 'h-' + x.id, 60000), true);
     }
     // 带 user_id 列的表（留痕 audit 除外：删除时 user_id 改成空，下面单独查）
     const count = async () => {
@@ -64,7 +69,7 @@ test('删除账号：每张带 user_id 的表都清空（以后加的表自动�
     };
     const before = await count();
     const tables = Object.keys(before);
-    for (const t of ['chat_history', 'events', 'inquiries', 'sessions', 'user_emails', 'email_challenges', 'outbox', 'reminder_sends', 'form_drafts', 'form_pending', 'done_log', 'ledger_items', 'exam_plans', 'exam_results', 'ai_user_spend']) assert.ok(tables.includes(t), t);
+    for (const t of ['chat_history', 'events', 'inquiries', 'sessions', 'user_emails', 'email_challenges', 'outbox', 'reminder_sends', 'form_drafts', 'form_pending', 'done_log', 'ledger_items', 'exam_plans', 'exam_results', 'ai_user_spend', 'chat_leases']) assert.ok(tables.includes(t), t);
     assert.ok(!tables.includes('audit'));
     for (const t of tables) assert.ok(before[t] > 0, t + ' 要先有这个账号的行，才查得出删没删');
     await store.deleteUser(u.id);

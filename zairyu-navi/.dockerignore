@@ -17,6 +17,8 @@ eval
 docs
 tools
 !tools/backup.js
+!tools/db-migrate.js
+!tools/migrate-sqlite-to-pg.js
 README.md
 Dockerfile
 compose.yaml

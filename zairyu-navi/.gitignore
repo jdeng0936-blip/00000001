@@ -5,3 +5,4 @@ node_modules/
 *.sqlite
 .env
 .DS_Store
+deploy/db-ca.pem

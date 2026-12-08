@@ -19,7 +19,8 @@ const tmpDb = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'zn-p0-')), 
 const NEW_INDEXES = ['events_user', 'audit_user', 'audit_action', 'audit_at', 'outbox_user', 'outbox_to', 'outbox_created', 'rate_at', 'inquiries_user', 'inquiries_provider', 'replies_inquiry',
   'challenges_user', 'challenges_email', 'challenges_code', 'challenges_expires', 'form_pending_user', 'form_pending_created', 'reminder_due', 'papp_status', 'chat_updated', 'chat_oldest', 'ai_user_spend_day'];
 
-test('索引：旧库（没有新索引、chat_history 没有新列）打开时补上；就绪检查通过；旧的对话行按最后保存的时间记', async () => {
+test('索引：旧库（没有新索引、chat_history 没有新列）打开时补上；就绪检查通过；旧的对话行按最后保存的时间记', async (t) => {
+  if (require('./db-helper').onPg()) { t.skip('只适用于 SQLite：旧的库文件打开时补表、补列；PostgreSQL 没有旧库，表结构按编号迁移（test/store-pg.test.js 的迁移几条）'); return; }
   const file = tmpDb();
   let s = createStore(file);
   const u = await s.createUser('v');
@@ -48,8 +49,67 @@ test('索引：旧库（没有新索引、chat_history 没有新列）打开时�
   } finally { await s.close(); }
 });
 
-test('索引：删除账号、定期清理、保存期限、按账号和服务商查的热点语句都走索引（EXPLAIN QUERY PLAN 没有整表扫描）', () => {
+// PostgreSQL 上同一批语句（src/store-pg.js 里实际用的写法：$1 占位；SQLite 按 rowid 排序、按批删的几句换成 seq 和主键）
+const HOT_PG = [
+  // 删除账号（deleteUser）
+  'SELECT id FROM inquiries WHERE user_id=$1 ORDER BY seq',
+  'DELETE FROM replies WHERE inquiry_id=$1',
+  'DELETE FROM form_reviews WHERE inquiry_id=$1',
+  "UPDATE audit SET detail=NULL WHERE action IN ('inquiry.reply','form.review.save','form.review.confirm','form.review.unconfirm') AND detail=$1",
+  'UPDATE audit SET user_id=NULL, detail=NULL WHERE user_id=$1',
+  'DELETE FROM form_drafts WHERE user_id=$1', 'DELETE FROM form_pending WHERE user_id=$1', 'DELETE FROM inquiries WHERE user_id=$1', 'DELETE FROM events WHERE user_id=$1',
+  'DELETE FROM done_log WHERE user_id=$1', 'DELETE FROM ledger_items WHERE user_id=$1', 'DELETE FROM exam_plans WHERE user_id=$1', 'DELETE FROM exam_results WHERE user_id=$1',
+  'DELETE FROM chat_history WHERE user_id=$1', 'DELETE FROM ai_user_spend WHERE user_id=$1', 'DELETE FROM sessions WHERE user_id=$1',
+  'DELETE FROM email_challenges WHERE user_id=$1', 'DELETE FROM email_challenges WHERE email=$1', 'DELETE FROM outbox WHERE user_id=$1', 'DELETE FROM outbox WHERE to_addr=$1',
+  'DELETE FROM user_emails WHERE user_id=$1', 'DELETE FROM reminder_sends WHERE user_id=$1', 'DELETE FROM users WHERE id=$1',
+  // 日常读写
+  'SELECT id, type, date, note, done_on AS "doneOn" FROM events WHERE user_id=$1 ORDER BY date, seq',
+  'SELECT text, created_at AS "createdAt" FROM replies WHERE inquiry_id=$1 ORDER BY created_at, seq',
+  'SELECT COUNT(*) AS n FROM inquiries WHERE provider_id=$1 AND created_at>=$2 AND created_at<=$3',
+  'SELECT id FROM email_challenges WHERE code_hash=$1 AND purpose=$2 AND user_id=$3 AND email=$4 AND used_at IS NULL AND expires_at>$5',
+  "SELECT id FROM outbox WHERE user_id=$1 AND kind='reminder' AND status='queued' ORDER BY seq",
+  "SELECT id FROM outbox WHERE status='queued' AND next_try_at<=$1 ORDER BY next_try_at, created_at, seq LIMIT 1 FOR UPDATE SKIP LOCKED",
+  'SELECT COUNT(*) AS n, MIN(at) AS first FROM rate_events WHERE bucket=$1 AND at>$2',
+  'SELECT * FROM exam_plans WHERE user_id=$1 ORDER BY created_at, id', 'SELECT * FROM exam_results WHERE user_id=$1',
+  'SELECT SUM(cost_micro) AS n FROM ai_usage WHERE day>=$1 AND day<=$2', 'SELECT cost_micro AS n FROM ai_user_spend WHERE user_id=$1 AND day=$2',
+  // 定期清理（purgeExpired）
+  'DELETE FROM email_challenges WHERE expires_at<$1', 'DELETE FROM rate_events WHERE at<$1',
+  "UPDATE outbox SET body='' WHERE kind='code' AND status<>'queued' AND body<>'' AND created_at<$1",
+  "UPDATE outbox SET body='', to_addr='', headers=NULL WHERE status<>'queued' AND to_addr<>'' AND created_at<$1",
+  'DELETE FROM form_pending WHERE created_at<$1',
+  "DELETE FROM provider_applications WHERE status IN ('rejected','withdrawn') AND updated_at<$1",
+  'DELETE FROM kb_gaps WHERE day<$1',
+  // 保存期限（applyRetention）
+  'DELETE FROM audit WHERE id IN (SELECT id FROM audit WHERE at<$1 LIMIT $2)',
+  "DELETE FROM outbox WHERE id IN (SELECT id FROM outbox WHERE created_at<$1 AND status<>'queued' LIMIT $2)",
+  'DELETE FROM reminder_sends WHERE (user_id, rkey, due, stage) IN (SELECT user_id, rkey, due, stage FROM reminder_sends WHERE due<$1 LIMIT $2)',
+  'DELETE FROM chat_history WHERE user_id IN (SELECT user_id FROM chat_history WHERE updated_at<$1 LIMIT $2)',
+  'SELECT user_id, messages, round_times FROM chat_history WHERE oldest_at<$1 LIMIT $2 FOR UPDATE SKIP LOCKED',
+  'DELETE FROM ai_user_spend WHERE (user_id, day) IN (SELECT user_id, day FROM ai_user_spend WHERE day<$1 LIMIT $2)',
+  'DELETE FROM ai_usage WHERE (day, model) IN (SELECT day, model FROM ai_usage WHERE day<$1 LIMIT $2)',
+  'SELECT id FROM inquiries WHERE last_at<$1 LIMIT $2 FOR UPDATE SKIP LOCKED', 'DELETE FROM inquiries WHERE id=$1'
+];
+
+test('索引：删除账号、定期清理、保存期限、按账号和服务商查的热点语句都走索引（EXPLAIN QUERY PLAN 没有整表扫描）', async () => {
   const file = tmpDb();
+  if (require('./db-helper').onPg()) {
+    // PostgreSQL：同一批语句（store-pg 的写法），EXPLAIN (GENERIC_PLAN) 看参数未定时的计划。空表上规划器本来就会选整表扫描，
+    // 所以先 enable_seqscan=off：有能用的索引就一定走索引，计划里还出现 Seq Scan 就是没有能用的索引
+    const { openRaw } = require('./db-helper');
+    const st = createStore(file); await st.readiness(); await st.close();
+    const db = await openRaw(file);
+    try {
+      await db.exec('SET enable_seqscan = off');
+      for (const sql of HOT_PG) {
+        const plan = (await db.client.query('EXPLAIN (GENERIC_PLAN, FORMAT JSON) ' + sql)).rows[0]['QUERY PLAN'][0].Plan;
+        const nodes = [];
+        (function walk(n) { nodes.push(n['Node Type'] + (n['Relation Name'] ? ' ' + n['Relation Name'] : '') + (n['Index Name'] ? ' ' + n['Index Name'] : '')); for (const c of n.Plans || []) walk(c); })(plan);
+        assert.ok(!nodes.some((d) => /^Seq Scan/.test(d)), '整表扫描：' + sql + ' → ' + nodes.join(' | '));
+        assert.ok(nodes.some((d) => /^(Index Scan|Index Only Scan|Bitmap Index Scan)/.test(d)), '没走索引：' + sql + ' → ' + nodes.join(' | '));
+      }
+    } finally { await db.close(); }
+    return;
+  }
   createStore(file).close();
   const db = new DatabaseSync(file);
   const HOT = [
@@ -91,6 +151,7 @@ test('索引：删除账号、定期清理、保存期限、按账号和服务�
     'DELETE FROM ai_usage WHERE rowid IN (SELECT rowid FROM ai_usage WHERE day<? LIMIT ?)',
     'SELECT id FROM inquiries WHERE last_at<? LIMIT ?', 'DELETE FROM inquiries WHERE id=?'
   ];
+  assert.equal(HOT.length, HOT_PG.length, '两边是同一批语句');
   try {
     for (const sql of HOT) {
       const plan = db.prepare('EXPLAIN QUERY PLAN ' + sql).all().map((r) => r.detail);
@@ -123,8 +184,8 @@ test('定时任务的进程：JOBS_IN_WEB 只收 1 或 0；为 0 时不能再开
   assert.deepEqual(jobsConfig({ JOBS_IN_WEB: '0' }), { inWeb: false });
   assert.throws(() => jobsConfig({ JOBS_IN_WEB: 'yes' }), /JOBS_IN_WEB 须是 1 或 0/);
   assert.throws(() => jobsConfig({ JOBS_IN_WEB: '0', REMINDERS_ENABLED: '1' }), /REMINDERS_ENABLED 要设 0/);
-  // 服务器启动时检查，写错不启动
-  const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'server.js')], { env: Object.assign({}, process.env, { JOBS_IN_WEB: '0', REMINDERS_ENABLED: '1', DB_FILE: tmpDb(), PORT: '0', LOG_REQUESTS: '0' }), encoding: 'utf8', timeout: 20000 });
+  // 服务器启动时检查，写错不启动（SQLite 时；PostgreSQL 时提醒是 pg-boss 的队列，可以这样设，见 test/pg-jobs.test.js）
+  const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'server.js')], { env: Object.assign({}, process.env, { JOBS_IN_WEB: '0', REMINDERS_ENABLED: '1', DB_FILE: tmpDb(), PORT: '0', LOG_REQUESTS: '0', DATABASE_URL: '' }), encoding: 'utf8', timeout: 20000 });
   assert.equal(r.status, 1); assert.match(r.stderr, /定时任务的设置不对，没有启动/);
 });
 
@@ -132,7 +193,8 @@ test('npm run jobs：跑一轮新咨询通知、展示费、清理和保存期�
   const file = tmpDb();
   const s = createStore(file, { clock: () => Date.parse('2024-01-01T00:00:00Z') });
   await s.audit('old.action'); await s.close(); // 13 个月以前的一条操作记录
-  const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'jobs.js')], { env: Object.assign({}, process.env, { DB_FILE: file }), encoding: 'utf8', timeout: 30000 });
+  // --once：SQLite 时本来就只跑一轮；PostgreSQL（npm run test:pg）时不加的话是常驻的 pg-boss 工作者
+  const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'jobs.js'), '--once'], { env: Object.assign({}, process.env, { DB_FILE: file }), encoding: 'utf8', timeout: 30000 });
   assert.equal(r.status, 0, r.stderr);
   const line = JSON.parse(r.stdout.trim().split('\n').pop());
   assert.equal(line.msg, 'jobs'); assert.ok(line.retention.audit >= 1, '旧的操作记录按 13 个月删掉了');
@@ -175,31 +237,34 @@ test('保存期限：咨询在最后一次动静（发出、回复、改状态�
   let s = createStore(file, { clock: () => t });
   const u = await s.createUser('v'), v = await s.createUser('v');
   const q = (who, sum) => s.addInquiry(who.id, { providerId: 'p1', category: 'gyosei', summary: sum });
-  const left = () => { const x = new DatabaseSync(file); try { return x.prepare('SELECT summary FROM inquiries ORDER BY summary').all().map((r) => r.summary); } finally { x.close(); } };
+  const { onPg, openRaw } = require('./db-helper');
+  const pg = onPg();
+  const sql = async (q) => { const x = await openRaw(file); try { return await x.all(q); } finally { await x.close(); } };
+  const left = async () => (await sql('SELECT summary FROM inquiries ORDER BY summary')).map((r) => r.summary);
   const a = await q(u, '咨询一'), b = await q(u, '咨询二'), c = await q(v, '咨询三'), d = await q(v, '咨询四');
   t += 30 * DAY; await s.addReply(b, '回复二');
   t += 30 * DAY; await s.setInquiryStatus(c, 'closed');
   t += 30 * DAY; await s.saveFormReview(d, 'p1', { fields: {}, judgment: {}, note: '' });
   await s.close();
-  // 做成“这次改动之前的库”：没有 last_at 列和它的索引；打开时补上，按发出、回复、核对里最晚的算
-  let db = new DatabaseSync(file);
-  db.exec('DROP INDEX inquiries_last'); db.exec('ALTER TABLE inquiries DROP COLUMN last_at'); db.close();
+  // 做成“这次改动之前的库”：没有 last_at 列和它的索引；打开时补上，按发出、回复、核对里最晚的算。
+  // PostgreSQL 没有旧库（表结构按编号迁移，一开始就有 last_at），这一步只在 SQLite 上做
+  if (!pg) { const db = new DatabaseSync(file); db.exec('DROP INDEX inquiries_last'); db.exec('ALTER TABLE inquiries DROP COLUMN last_at'); db.close(); }
   s = createStore(file, { clock: () => t });
   try {
     assert.deepEqual(await s.readiness(), { ok: true, failed: [] });
-    db = new DatabaseSync(file);
-    const last = Object.fromEntries(db.prepare('SELECT id, last_at FROM inquiries').all().map((r) => [r.id, r.last_at]));
-    db.close();
+    const last = Object.fromEntries((await sql('SELECT id, last_at FROM inquiries')).map((r) => [r.id, r.last_at]));
     assert.equal(last[a], '2026-01-10T00:00:00.000Z'); assert.equal(last[b], '2026-02-09T00:00:00.000Z', '最后一条回复');
     assert.equal(last[d], '2026-04-10T00:00:00.000Z', '核对记录');
+    if (pg) assert.equal(last[c], '2026-03-11T00:00:00.000Z', '改状态的时间（PostgreSQL 没有旧库，改状态时就记下了）');
     // 24 个月还没到：都不删
     t = Date.parse('2028-01-09T00:00:00Z');
     assert.equal((await s.applyRetention()).inquiries, 0);
-    // 过了 a 的 24 个月：删 a 和 c（c 改状态是在补列之前，旧库里没有记下时间，按发出的时间算）；b 有回复、d 有核对，晚一些
+    // 过了 a 的 24 个月：删 a 和 c（c 改状态是在补列之前，旧库里没有记下时间，按发出的时间算）；b 有回复、d 有核对，晚一些。
+    // PostgreSQL 没有“补列之前”：c 按改状态的时间算，也晚一些，这一轮只删 a
     t = Date.parse('2028-01-11T00:00:00Z');
     let r = await s.applyRetention();
-    assert.equal(r.inquiries, 2);
-    assert.deepEqual(left(), ['咨询二', '咨询四']);
+    assert.equal(r.inquiries, pg ? 1 : 2);
+    assert.deepEqual(await left(), pg ? ['咨询三', '咨询二', '咨询四'] : ['咨询二', '咨询四']);
     assert.equal(RETENTION.inquiryMonths, 24);
     assert.match(fs.readFileSync(path.join(__dirname, '..', 'web', 'privacy.html'), 'utf8'), /咨询和回复（[^）]*）在最后一次往来（[^）]*）之后 2 年删除/, '隐私政策第 6 条写明');
     // 分批：每批 1 行、一次 1 批
@@ -207,11 +272,9 @@ test('保存期限：咨询在最后一次动静（发出、回复、改状态�
     r = await s.applyRetention({ batch: 1, maxBatches: 1 });
     assert.equal(r.inquiries, 1);
     r = await s.applyRetention({ batch: 1 });
-    assert.equal(r.inquiries, 1);
-    assert.deepEqual(left(), []);
-    db = new DatabaseSync(file);
-    for (const tb of ['inquiries', 'replies', 'form_reviews']) assert.equal(db.prepare('SELECT COUNT(*) AS n FROM ' + tb).get().n, 0, tb + ' 删干净了');
-    db.close();
+    assert.equal(r.inquiries, pg ? 2 : 1);
+    assert.deepEqual(await left(), []);
+    for (const tb of ['inquiries', 'replies', 'form_reviews']) assert.equal((await sql('SELECT COUNT(*) AS n FROM ' + tb))[0].n, 0, tb + ' 删干净了');
     // 新的咨询：回复、改状态、核对都把期限往后推
     t = Date.parse('2030-01-01T00:00:00Z');
     const e = await q(u, '咨询五');
@@ -257,11 +320,13 @@ test('保存期限：助手对话 12 个月，按轮删；最后一次对话超�
 
 test('AI 花费的设置：默认值、写错不启动、价目表里没有的模型不启动、换用的模型要不同', () => {
   const d = aicost.aiCostConfig({}, 'claude-sonnet-5-5');
-  assert.deepEqual(d, { dailyUsd: 300, monthlyUsd: 6000, userDailyUsd: 1, downgradeModel: null, downgradeAt: 0.8 });
+  assert.deepEqual(d, { dailyUsd: 300, monthlyUsd: 6000, userDailyUsd: 1, downgradeModel: null, downgradeAt: 0.8, reserveUsd: 0.5 });
+  assert.equal(aicost.aiCostConfig({ AI_RESERVE_USD: '0.2' }, 'claude-sonnet-5-5').reserveUsd, 0.2);
+  assert.equal(aicost.reserveMicroOf(d), 500000); assert.equal(aicost.reserveMicroOf({ dailyUsd: 1 }), 500000, '没写 reserveUsd 的设置用默认值');
   for (const [env, re] of [[{ AI_DAILY_USD: 'abc' }, /AI_DAILY_USD 须是/], [{ AI_DAILY_USD: '0' }, /AI_DAILY_USD 须是/], [{ AI_USER_DAILY_USD: '-1' }, /AI_USER_DAILY_USD 须是/],
     [{ AI_DAILY_USD: '100', AI_MONTHLY_USD: '50' }, /不能小于/], [{ AI_DAILY_USD: '1', AI_USER_DAILY_USD: '2' }, /不能大于/],
     [{ AI_DOWNGRADE_MODEL: 'claude-unknown-9' }, /不在价目表里/], [{ AI_DOWNGRADE_MODEL: 'claude-sonnet-5-5' }, /一样/],
-    [{ AI_DOWNGRADE_AT: '0.5' }, /没有设 AI_DOWNGRADE_MODEL/], [{ AI_DOWNGRADE_MODEL: 'claude-haiku-5-5', AI_DOWNGRADE_AT: '2' }, /0.1 到 1/]]) {
+    [{ AI_DOWNGRADE_AT: '0.5' }, /没有设 AI_DOWNGRADE_MODEL/], [{ AI_RESERVE_USD: '0' }, /AI_RESERVE_USD 须是/], [{ AI_DAILY_USD: '1', AI_USER_DAILY_USD: '0.5', AI_RESERVE_USD: '2' }, /AI_RESERVE_USD 不能大于/], [{ AI_DOWNGRADE_MODEL: 'claude-haiku-5-5', AI_DOWNGRADE_AT: '2' }, /0.1 到 1/]]) {
     assert.throws(() => aicost.aiCostConfig(env, 'claude-sonnet-5-5'), re, JSON.stringify(env));
   }
   assert.throws(() => aicost.aiCostConfig({}, 'claude-unknown-9'), /不在价目表里/);

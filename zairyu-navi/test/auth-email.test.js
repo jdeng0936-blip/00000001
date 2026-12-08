@@ -17,6 +17,7 @@ async function start(opts) {
   const call = async (method, path, body, token, headers) => {
     const r = await fetch(base + path, { method, headers: Object.assign(body ? { 'content-type': 'application/json' } : {}, token ? { authorization: 'Bearer ' + token } : {}, headers || {}), body: body ? JSON.stringify(body) : undefined });
     const text = await r.text();
+    await app.settle(); // 这个请求排下的邮件（验证码等）先发完再往下读发件箱（PostgreSQL 上发一轮要几次往返，见 src/server.js 的 settle）
     return { status: r.status, body: text ? JSON.parse(text) : null, headers: r.headers };
   };
   const newUser = async () => (await call('POST', '/api/users', { accept: app.termsVersion })).body;
@@ -481,23 +482,23 @@ test('留痕：绑定、找回、退出、解除、删除都有记录，但不�
 
 test('验证码表里只有哈希；限流表里没有来源地址和邮箱的原文', async () => {
   const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
-  const { DatabaseSync } = require('node:sqlite');
+  const { openRaw } = require('./db-helper');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zairyu-auth-')), file = path.join(dir, 't.db');
   const s = await start({ dbFile: file, trustProxy: true });
   try {
     const u = await s.newUser();
     await s.call('POST', `/api/users/${u.id}/email`, { email: 'li@example.com', consent: true }, u.token, { 'x-forwarded-for': '198.51.100.77' });
     const code = s.codeIn(await s.lastMail('li@example.com'));
-    const db = new DatabaseSync(file);
-    const ch = db.prepare('SELECT * FROM email_challenges').all();
+    const db = await openRaw(file);
+    const ch = await db.all('SELECT * FROM email_challenges');
     assert.equal(ch.length, 1); assert.match(ch[0].code_hash, /^[0-9a-f]{64}$/);
     assert.ok(!JSON.stringify(ch).includes(code), '验证码表里没有验证码原文');
-    const rate = JSON.stringify(db.prepare('SELECT * FROM rate_events').all());
+    const rate = JSON.stringify(await db.all('SELECT * FROM rate_events'));
     assert.ok(rate.length > 10);
     for (const bad of ['198.51.100.77', 'li@example.com', u.id]) assert.ok(!rate.includes(bad), '限流表里不应当有 ' + bad);
-    const ses = JSON.stringify(db.prepare('SELECT * FROM sessions').all().concat(db.prepare('SELECT token_hash FROM users').all()));
+    const ses = JSON.stringify((await db.all('SELECT * FROM sessions')).concat(await db.all('SELECT token_hash FROM users')));
     assert.ok(!ses.includes(u.token));
-    db.close();
+    await db.close();
   } finally { await s.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -670,7 +671,8 @@ test('条款改版：老用户重新同意之前只能读取和删除自己的�
   } finally { await s.stop(); }
 });
 
-test('旧的数据库文件（没有新表）打开后可以直接用，原来的账号和令牌不变', async () => {
+test('旧的数据库文件（没有新表）打开后可以直接用，原来的账号和令牌不变', async (t) => {
+  if (require('./db-helper').onPg()) { t.skip('只适用于 SQLite：旧的库文件打开时补表、补列；PostgreSQL 没有旧库，表结构按编号迁移（test/store-pg.test.js 的迁移几条）'); return; }
   const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
   const { DatabaseSync } = require('node:sqlite');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zairyu-old-')), file = path.join(dir, 'old.db');

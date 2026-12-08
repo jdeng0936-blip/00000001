@@ -18,7 +18,8 @@ const PROFILE = { status: 'work', entry: '2026-11-18', addr: '2026-11-20', exp: 
 
 async function open(dir, qid) {
   if (!/^[A-Za-z0-9_-]+$/.test(qid)) throw new Error('题号不对：' + qid);
-  const store = createStore(path.join(dir, qid + '.db'));
+  // 每道题一个本地的 SQLite 文件（设了 DATABASE_URL 也一样：题目的临时数据不写进 PostgreSQL）
+  const store = createStore(path.join(dir, qid + '.db'), { backend: 'sqlite' });
   const idFile = path.join(dir, qid + '.id');
   let user = fs.existsSync(idFile) ? await store.getUser(fs.readFileSync(idFile, 'utf8').trim()) : null;
   if (!user) {

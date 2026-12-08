@@ -1,0 +1,170 @@
+# 在留导航（zairyu-navi/）的 CI：改到 zairyu-navi/ 下的文件（或这个文件）时跑。
+# - test：存储 {sqlite, pg} × 时区 {UTC, Asia/Tokyo}。sqlite 跑 npm test（默认存储）；pg 跑 npm run test:pg（用下面的 PostgreSQL 16 服务容器，
+#   每个库一个 zt_ 开头的 schema，跑完删掉）。两种都再跑一遍 FORMS_ENABLED=0 的 test/server-forms.test.js。
+# - e2e：同样的 2 × 2，npm run e2e（Playwright 的 chromium；Playwright 不进 package.json，在这里全局装、用 PLAYWRIGHT_PATH 指过去）。
+# - checks：npm run eval:dry、npm audit --omit=dev（有 high 或 critical 就失败）。
+# Node 版本和 Dockerfile 一样（22.23.5）。依赖按 package-lock.json 用 npm ci 装。
+# 第三方 action 固定到完整的提交号（2026-12-08 用 git ls-remote 查的 tag 指向的提交，后面注释写着版本）；升级时一并改提交号和注释。
+# checkout 一律 persist-credentials: false（令牌不留在工作目录里），npm ci 一律 --ignore-scripts。
+# PostgreSQL 服务容器是官方镜像的默认 max_connections=100（服务容器改不了启动参数）。本机的 tools/pg-dev.js 临时库默认也是 100，
+# 测试连接用多了（开了 store 不关）在本机的 npm run test:pg 就会报 too many clients，不会等到这里才发现。
+name: zairyu-navi
+
+on:
+  push:
+    paths:
+      - "zairyu-navi/**"
+      - ".github/workflows/zairyu-navi.yml"
+  pull_request:
+    paths:
+      - "zairyu-navi/**"
+      - ".github/workflows/zairyu-navi.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zairyu-navi-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: zairyu-navi
+
+env:
+  NODE_VERSION: "22.23.5"
+  PLAYWRIGHT_VERSION: "1.63.0"
+  # 只给 CI 的服务容器用：容器只在这个 job 的网络里，免密码（trust），不是真的库
+  PG_URL: postgres://postgres@localhost:5432/zairyu
+
+jobs:
+  test:
+    name: test (${{ matrix.store }}, ${{ matrix.tz }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        store: [sqlite, pg]
+        tz: [UTC, Asia/Tokyo]
+    services:
+      postgres:
+        image: postgres:16.15-bookworm
+        env:
+          POSTGRES_DB: zairyu
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d zairyu"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      TZ: ${{ matrix.tz }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # 不把 GITHUB_TOKEN 留在 .git/config 里：后面要跑 npm ci、装 Playwright 这些外来的代码
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: zairyu-navi/package-lock.json
+      # --ignore-scripts：依赖都没有安装脚本（锁文件里没有 hasInstallScript），不给它们在装的时候跑代码的机会
+      - run: npm ci --ignore-scripts
+      - name: npm test（SQLite；PostgreSQL 的那几半用服务容器）
+        if: matrix.store == 'sqlite'
+        run: npm test
+        env:
+          # store-parity、store-pg、pg-concurrency、pg-jobs、migrate-sqlite-to-pg 的 PostgreSQL 一半用它（test/pg-helper.js）。
+          # 不设 DATABASE_URL：设了的话给了库文件的 createStore 都会去 PostgreSQL
+          PG_TEST_URL: ${{ env.PG_URL }}
+      - name: npm run test:pg（全部测试在 PostgreSQL 上）
+        if: matrix.store == 'pg'
+        run: npm run test:pg
+        env:
+          DATABASE_URL: ${{ env.PG_URL }}
+      - name: 文书准备关着时（FORMS_ENABLED=0）
+        if: matrix.store == 'sqlite'
+        run: node --test test/server-forms.test.js
+        env:
+          FORMS_ENABLED: "0"
+      - name: 文书准备关着时（FORMS_ENABLED=0，PostgreSQL）
+        if: matrix.store == 'pg'
+        run: node tools/pg-dev.js test test/server-forms.test.js
+        env:
+          FORMS_ENABLED: "0"
+          DATABASE_URL: ${{ env.PG_URL }}
+
+  e2e:
+    name: e2e (${{ matrix.store }}, ${{ matrix.tz }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        store: [sqlite, pg]
+        tz: [UTC, Asia/Tokyo]
+    services:
+      postgres:
+        image: postgres:16.15-bookworm
+        env:
+          POSTGRES_DB: zairyu
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d zairyu"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      TZ: ${{ matrix.tz }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # 不把 GITHUB_TOKEN 留在 .git/config 里：后面要跑 npm ci、装 Playwright 这些外来的代码
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: zairyu-navi/package-lock.json
+      # --ignore-scripts：依赖都没有安装脚本（锁文件里没有 hasInstallScript），不给它们在装的时候跑代码的机会
+      - run: npm ci --ignore-scripts
+      # Playwright 只用于端到端：不进 package.json（运行时依赖只有 pg、pg-boss），全局装固定版本和它的 chromium
+      - name: 装 Playwright 和 chromium
+        run: |
+          npm install -g "playwright@${PLAYWRIGHT_VERSION}"
+          npx -y "playwright@${PLAYWRIGHT_VERSION}" install --with-deps chromium
+          echo "PLAYWRIGHT_PATH=$(npm root -g)/playwright" >> "$GITHUB_ENV"
+      - name: npm run e2e（SQLite）
+        if: matrix.store == 'sqlite'
+        run: npm run e2e
+      - name: npm run e2e（PostgreSQL，临时 schema）
+        if: matrix.store == 'pg'
+        run: npm run e2e
+        env:
+          DATABASE_URL: ${{ env.PG_URL }}
+
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # 不把 GITHUB_TOKEN 留在 .git/config 里：后面要跑 npm ci、装 Playwright 这些外来的代码
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: zairyu-navi/package-lock.json
+      # --ignore-scripts：依赖都没有安装脚本（锁文件里没有 hasInstallScript），不给它们在装的时候跑代码的机会
+      - run: npm ci --ignore-scripts
+      - name: 题集试跑（不调模型）
+        run: npm run eval:dry
+      - name: 运行时依赖的漏洞（high 以上失败）
+        run: npm audit --omit=dev --audit-level=high

@@ -7,7 +7,7 @@ const net = require('node:net');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
-const { DatabaseSync } = require('node:sqlite');
+const { onPg, openRaw } = require('./db-helper');
 const { createApp, routeOf, truncateIp, opsConfig } = require('../src/server');
 const { createStore } = require('../src/store');
 const { startReminderTimer } = require('../src/scheduler');
@@ -173,6 +173,30 @@ test('读接口：1KB 以上的 GET 返回按 Accept-Encoding 压缩；POST 的�
 // ---- 存活和就绪 ----
 test('存活检查和就绪检查分开：/api/health 不碰数据库；/api/ready 看表齐不齐、库能不能写', async () => {
   const dir = tmp(), file = path.join(dir, 'r.db');
+  if (onPg()) {
+    // PostgreSQL：另一个连接锁着就绪检查要写的表（EXCLUSIVE 挡住写，不挡读）→ 503 writable。读表结构查的是系统表，表锁挡不住，
+    // 所以不会像 SQLite 的整库排他锁那样连 readable 也不过。少了一张表 → migrations；PostgreSQL 不会在重新打开时补表（迁移按编号，见 test/store-pg.test.js）
+    const store = createStore(file);
+    const s = await start({ store });
+    const other = await openRaw(store);
+    try {
+      let r = await fetch(s.base + '/api/ready');
+      assert.equal(r.status, 200); assert.deepEqual(await r.json(), { ok: true, failed: [] });
+      assert.equal(await store.auditCount(), 0, '就绪检查什么都不留下');
+      await other.exec('BEGIN'); await other.exec('LOCK TABLE rate_events IN EXCLUSIVE MODE');
+      r = await fetch(s.base + '/api/ready');
+      assert.equal(r.status, 503); assert.deepEqual(await r.json(), { ok: false, failed: ['writable'] }, '写不进去；读表结构不受表锁影响');
+      assert.equal((await fetch(s.base + '/api/health')).status, 200, '存活检查不看数据库');
+      await other.exec('ROLLBACK');
+      assert.equal((await fetch(s.base + '/api/ready')).status, 200, '锁放开后又就绪');
+      assert.equal(await store.countRows('audit', 'x'), 0);
+      assert.equal((await other.get('SELECT COUNT(*) AS n FROM rate_events')).n, 0, '写探测的那一行回滚了');
+      await other.exec('DROP TABLE chat_history');
+      r = await fetch(s.base + '/api/ready');
+      assert.equal(r.status, 503); assert.deepEqual((await r.json()).failed, ['migrations']);
+    } finally { await other.close(); await s.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+    return;
+  }
   const store = createStore(file, { busyTimeoutMs: 50 });
   const s = await start({ store });
   try {
@@ -180,6 +204,7 @@ test('存活检查和就绪检查分开：/api/health 不碰数据库；/api/rea
     assert.equal(r.status, 200); assert.deepEqual(await r.json(), { ok: true, failed: [] });
     assert.equal(await store.auditCount(), 0, '就绪检查什么都不留下');
     // 另一个连接一直占着写锁：库写不进去 → 503 writable；存活检查照样 200
+    const { DatabaseSync } = require('node:sqlite');
     const other = new DatabaseSync(file);
     other.exec('BEGIN EXCLUSIVE');
     r = await fetch(s.base + '/api/ready');
@@ -204,6 +229,17 @@ test('就绪检查：没有 users.version 列（旧库没补列）算没迁移�
   const dir = tmp(), file = path.join(dir, 'old.db');
   try {
     createStore(file).close();
+    if (onPg()) {
+      // PostgreSQL 没有“旧库没补列”：表结构按编号迁移，库里记着做到了哪一号。少做了一号（schema_migrations 不是最新）就算没迁移完
+      const st1 = createStore(file); await st1.readiness();
+      const raw = await openRaw(st1);
+      try {
+        await raw.run('DELETE FROM schema_migrations WHERE version=(SELECT MAX(version) FROM schema_migrations)');
+        assert.deepEqual(await st1.readiness(), { ok: false, failed: ['migrations'] });
+      } finally { await raw.close(); await st1.close(); }
+      return;
+    }
+    const { DatabaseSync } = require('node:sqlite');
     const raw = new DatabaseSync(file); raw.exec('ALTER TABLE users DROP COLUMN version'); raw.close();
     // 直接用只读连接看：没有 version 列
     const ro = new DatabaseSync(file, { readOnly: true }); assert.ok(!ro.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'version')); ro.close();
@@ -367,7 +403,8 @@ test('提醒的定时器可以停：stop() 之后不再跑，定时器都清掉'
 });
 
 // ---- 备份 ----
-test('备份：在线备份成带时间的文件（600 权限），核对通过，只留最新的 N 份；删掉的数据不在备份里', async () => {
+test('备份：在线备份成带时间的文件（600 权限），核对通过，只留最新的 N 份；删掉的数据不在备份里', async (t) => {
+  if (onPg()) { t.skip('只适用于 SQLite：npm run backup 只备份 SQLite 的库文件；PostgreSQL 用托管服务的快照和时间点恢复（docs/ops.md“备份”），设了 DATABASE_URL 时 npm run backup 报一行原因退出（下面另有一条）'); return; }
   const dir = tmp(), dbFile = path.join(dir, 'live.db'), bdir = path.join(dir, 'backups');
   try {
     const s = await start({ dbFile });
@@ -404,7 +441,8 @@ test('备份：在线备份成带时间的文件（600 权限），核对通过�
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('备份最长保留 14 天：不管 BACKUP_KEEP，文件名上的时间早于 14 天以前的也删掉；--prune 不做备份只删', async () => {
+test('备份最长保留 14 天：不管 BACKUP_KEEP，文件名上的时间早于 14 天以前的也删掉；--prune 不做备份只删', async (t) => {
+  if (onPg()) { t.skip('只适用于 SQLite：备份文件只在 SQLite 部署时有（PostgreSQL 的快照保留期在托管服务上设，docs/ops.md“备份”）'); return; }
   const { spawnSync } = require('node:child_process');
   const dir = tmp(), dbFile = path.join(dir, 'live.db'), bdir = path.join(dir, 'backups');
   try {
@@ -439,6 +477,20 @@ test('备份最长保留 14 天：不管 BACKUP_KEEP，文件名上的时间早�
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('设了 DATABASE_URL（库在 PostgreSQL）时 npm run backup 不做 SQLite 的备份：报一行原因退出，说明里没有地址和密码', () => {
+  const { spawnSync } = require('node:child_process');
+  const dir = tmp();
+  try {
+    for (const args of [[], ['--verify'], ['--prune']]) {
+      const r = spawnSync(process.execPath, [path.join(ROOT, 'tools', 'backup.js'), ...args], { env: Object.assign({}, process.env, { DATABASE_URL: 'postgres://zn:s3cret-pw@db.example.com/zairyu', DB_FILE: path.join(dir, 'a.db'), BACKUP_DIR: path.join(dir, 'b') }), encoding: 'utf8', timeout: 20000 });
+      assert.equal(r.status, 1, args.join(' '));
+      assert.match(r.stderr, /DATABASE_URL/); assert.match(r.stderr, /托管服务的自动快照和时间点恢复/);
+      assert.doesNotMatch(r.stderr, /s3cret-pw|db\.example\.com/); assert.doesNotMatch(r.stderr, /\n\s+at /);
+      assert.ok(!fs.existsSync(path.join(dir, 'b')), '没有建备份目录');
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('备份的设置：BACKUP_KEEP 有范围；备份目录不能就是库所在的目录；库不存在时报错', () => {
   assert.equal(backupConfig({ DB_FILE: '/x/y/z.db' }).dir, path.resolve('/x/y/backups'));
   assert.equal(backupConfig({ DB_FILE: '/x/y/z.db' }).keep, 7);
@@ -449,15 +501,23 @@ test('备份的设置：BACKUP_KEEP 有范围；备份目录不能就是库所�
 });
 
 // ---- 部署文件 ----
-test('部署文件：Dockerfile 用非 root 用户、带 HEALTHCHECK、不装运行时依赖；compose 只读根目录、库在卷上、停机时限比收尾时限长', () => {
+test('部署文件：Dockerfile 用非 root 用户、带 HEALTHCHECK、按锁文件只装运行时依赖（pg、pg-boss）；compose 只读根目录、库在卷上、停机时限比收尾时限长', () => {
   const df = fs.readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8');
   assert.match(df, /^FROM node:22\.\d+\.\d+-bookworm-slim$/m, '固定到具体版本的 tag');
   assert.match(df, /^USER node$/m); assert.match(df, /^HEALTHCHECK /m); assert.match(df, /\/api\/health/);
   assert.match(df, /DB_FILE=\/data\/zairyu\.db/); assert.match(df, /^VOLUME \["\/data"/m);
-  assert.doesNotMatch(df, /^RUN .*npm (install|ci)/m, '没有运行时依赖');
+  // 运行时依赖只有 pg 和 pg-boss（负责人 2026-12-08 决定），版本写死；镜像里按锁文件装、不装开发用的包
+  assert.match(df, /^COPY package\.json package-lock\.json \.\/$/m, '锁文件要进镜像');
+  assert.match(df, /^RUN npm ci --omit=dev\b/m, '按锁文件只装运行时依赖');
+  assert.doesNotMatch(df, /^RUN .*npm install/m, '不用 npm install（会改锁文件）');
   assert.match(df, /^CMD \["node", "src\/server\.js"\]$/m, '直接跑 node，SIGTERM 到得了');
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.dependencies, undefined); assert.equal(pkg.devDependencies, undefined);
+  assert.deepEqual(pkg.dependencies, { pg: '8.23.1', 'pg-boss': '12.39.0' }, '只有这两个运行时依赖，版本写死（不带 ^ ~）');
+  assert.equal(pkg.devDependencies, undefined, '没有开发用的依赖');
+  const lock = JSON.parse(fs.readFileSync(path.join(ROOT, 'package-lock.json'), 'utf8'));
+  assert.equal(lock.packages[''].dependencies.pg, '8.23.1'); assert.equal(lock.packages['node_modules/pg'].version, '8.23.1');
+  assert.equal(lock.packages['node_modules/pg-boss'].version, '12.39.0');
+  assert.ok(!Object.keys(lock.packages).some((k) => /node_modules\/pg-boss\/node_modules\/pg$/.test(k)), 'pg-boss 用的 pg 和我们的是同一份');
   const di = fs.readFileSync(path.join(ROOT, '.dockerignore'), 'utf8');
   for (const x of ['*.db', '.env', '.git', 'node_modules']) assert.ok(di.split('\n').includes(x), '.dockerignore 里要有 ' + x);
   const cy = fs.readFileSync(path.join(ROOT, 'compose.yaml'), 'utf8');
@@ -469,7 +529,13 @@ test('部署文件：Dockerfile 用非 root 用户、带 HEALTHCHECK、不装运
   // 请求日志保存 90 天（隐私政策第 2 条）：json-file 只按大小轮换，没有按时间删；两个容器都交给主机的 journald，由 deploy/journald-zairyu.conf 按时间删
   assert.doesNotMatch(cy.replace(/^\s*#.*$/mg, ''), /json-file|max-size|max-file/, '不用只按大小轮换的 json-file');
   assert.match(cy, /x-logging: &logging\n\s+driver: journald\n/); assert.match(cy, /cache-disabled: "true"/);
-  assert.equal((cy.match(/^    logging: \*logging$/mg) || []).length, 2, 'app 和 caddy 都用');
+  const services = cy.split(/^services:$/m)[1].split(/^volumes:$/m)[0].match(/^  [a-z]+:$/mg);
+  assert.deepEqual(services.map((x) => x.trim()), ['app:', 'worker:', 'postgres:', 'caddy:']);
+  assert.equal((cy.match(/^    logging: \*logging$/mg) || []).length, services.length, '每个容器都用（app、worker、postgres、caddy）');
+  // 可选的两个：定时任务进程和本机开发用的 PostgreSQL 16（profile），固定到具体的 tag，密码不写在文件里
+  assert.match(cy, /^  worker:\n    profiles: \["worker"\]$/m); assert.match(cy, /command: \["node", "src\/jobs\.js"\]/);
+  assert.match(cy, /^  postgres:\n    profiles: \["pg"\]$/m); assert.match(cy, /image: postgres:16\.\d+-bookworm/); assert.match(cy, /pg_isready/);
+  assert.match(cy, /POSTGRES_PASSWORD: \$\{PG_DEV_PASSWORD:-\}/); assert.doesNotMatch(cy, /^\s+- "5432:5432"/m, '本机的 PostgreSQL 不对外开端口');
   const jd = fs.readFileSync(path.join(ROOT, 'deploy', 'journald-zairyu.conf'), 'utf8');
   assert.match(jd, /^\[Journal\]$/m); assert.match(jd, /^Storage=persistent$/m);
   const keep = +/^MaxRetentionSec=(\d+)day$/m.exec(jd)[1], file = +/^MaxFileSec=(\d+)day$/m.exec(jd)[1];
@@ -483,4 +549,27 @@ test('部署文件：Dockerfile 用非 root 用户、带 HEALTHCHECK、不装运
   const ex = fs.readFileSync(path.join(ROOT, 'deploy', 'env.example'), 'utf8');
   assert.doesNotMatch(ex, /sk-ant-[A-Za-z0-9]/, '示例里没有真的密钥');
   for (const k of ['ADMIN_TOKENS', 'ANTHROPIC_API_KEY', 'MAIL_SENDER', 'APP_URL', 'SITE_DOMAIN']) assert.match(ex, new RegExp('^#? ?' + k + '=', 'm'), 'env.example 里要有 ' + k);
+});
+
+// 审查 2026-12-08：DATABASE_URL 的 sslrootcert 指的 CA 文件，compose 要真的挂进 app 和 worker（以前没挂，照 env.example 配会 ENOENT 起不来）；
+// 镜像不再用 --no-warnings 关掉全部警告（pg 的 SSL 安全提示要看得到）；CI 的 checkout 不留令牌、npm ci 不跑依赖的安装脚本
+test('部署文件：CA 文件挂进 app 和 worker、和 env.example 的 sslrootcert 是同一个路径；镜像只关 ExperimentalWarning；CI 不留令牌', () => {
+  const cy = fs.readFileSync(path.join(ROOT, 'compose.yaml'), 'utf8');
+  const block = (name) => cy.split(new RegExp('^  ' + name + ':$', 'm'))[1].split(/^  [a-z]+:$/m)[0];
+  for (const svc of ['app', 'worker']) assert.match(block(svc), /^\s+- \$\{DB_CA_FILE:-\/dev\/null\}:\/run\/secrets\/db-ca\.pem:ro$/m, svc + ' 要只读挂 CA 文件');
+  const ex = fs.readFileSync(path.join(ROOT, 'deploy', 'env.example'), 'utf8');
+  const roots = [...ex.matchAll(/sslrootcert=([A-Za-z0-9_./-]+)/g)].map((m) => m[1]);
+  assert.ok(roots.length >= 1); for (const r of roots) assert.equal(r, '/run/secrets/db-ca.pem');
+  assert.match(ex, /^# DB_CA_FILE=\.\/deploy\/db-ca\.pem$/m);
+  assert.ok(fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8').split('\n').includes('deploy/db-ca.pem'));
+  const df = fs.readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8');
+  assert.doesNotMatch(df.replace(/^#.*$/mg, ''), /--no-warnings/); assert.match(df, /NODE_OPTIONS=--disable-warning=ExperimentalWarning/);
+  const wf = path.join(ROOT, '..', '.github', 'workflows', 'zairyu-navi.yml');
+  if (!fs.existsSync(wf)) return;
+  const y = fs.readFileSync(wf, 'utf8');
+  const checkouts = y.match(/uses: actions\/checkout@[0-9a-f]{40}.*\n\s+with:\n(\s+#.*\n)*\s+persist-credentials: false/g) || [];
+  assert.equal(checkouts.length, (y.match(/uses: actions\/checkout@/g) || []).length, '每个 checkout 都 persist-credentials: false');
+  assert.ok(checkouts.length >= 3);
+  assert.doesNotMatch(y, /run: npm ci\s*$/m, 'npm ci 都带 --ignore-scripts');
+  for (const m of y.match(/uses: [^\s]+/g)) assert.match(m, /@[0-9a-f]{40}$/, '第三方 action 固定到提交号：' + m);
 });

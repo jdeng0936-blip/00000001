@@ -24,6 +24,7 @@ async function start(opts) {
   const call = async (method, p, body, token) => {
     const r = await fetch(base + p, { method, headers: Object.assign(body ? { 'content-type': 'application/json' } : {}, token ? { authorization: 'Bearer ' + token } : {}), body: body ? JSON.stringify(body) : undefined });
     const text = await r.text();
+    await app.settle(); // 这个请求排下的邮件（验证码等）先发完再往下读发件箱（PostgreSQL 上发一轮要几次往返，见 src/server.js 的 settle）
     return { status: r.status, body: text ? JSON.parse(text) : null, headers: r.headers };
   };
   const mailsTo = async (to) => await app.store.listOutbox({ to });
@@ -241,7 +242,8 @@ test('确认和验证码在库里只有哈希；留痕只记 email.confirm 和�
     const r = await s.call('POST', `/api/users/${u.id}/email/old`, { action: 'change' }, u.token);
     const code = await s.codeTo('li.hua@example.com');
     const proof = (await s.call('POST', `/api/users/${u.id}/email/old/verify`, { action: 'change', challengeId: r.body.challengeId, code }, u.token)).body.proof;
-    const raw = fs.readFileSync(file).toString('latin1') + (fs.existsSync(file + '-wal') ? fs.readFileSync(file + '-wal').toString('latin1') : '');
+    // SQLite 查库文件的字节；PostgreSQL 查每张表的每一行（见 test/db-helper.js 的 dbText）
+    const raw = await require('./db-helper').dbText(file);
     assert.ok(!raw.includes(proof), '库文件里没有确认的原文');
     const rows = await s.app.store.auditRows(), dump = JSON.stringify(rows);
     for (const bad of ['li.hua', 'example.com', proof, code, r.body.challengeId, u.token]) assert.ok(!dump.includes(bad), bad);

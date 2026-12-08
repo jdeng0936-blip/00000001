@@ -1,4 +1,4 @@
-// 发邮件：发件方式（sender）、邮件的文字、把发件箱里排队的邮件发出去。零依赖。
+// 发邮件：发件方式（sender）、邮件的文字、把发件箱里排队的邮件发出去。本文件只用 Node 自带的模块。
 // 所有邮件都先写进 outbox 表，再由 deliverOutbox 交给 sender。除了 console 这种本地方式，任何地方都不把邮件正文和收件地址写进日志。
 // MAIL_SENDER 选发件方式：
 //   outbox（默认）不联网，邮件留在 outbox 表里，测试和本地开发从那里读；
@@ -38,7 +38,8 @@ function buildMessage(m, from, nowMs) {
   const head = [
     'From: ' + fromHeader(from), 'To: ' + mailbox(m.to), 'Subject: ' + encodeHeader(m.subject),
     'Date: ' + new Date(nowMs == null ? Date.now() : nowMs).toUTCString().replace('GMT', '+0000'),
-    'Message-ID: <' + crypto.randomUUID() + '@' + (addrOf(from).split('@')[1] || 'localhost') + '>',
+    // 发件箱里的邮件用它的编号（m.id）：同一封重发时 Message-ID 不变，收件方和发信商可以按它去重（发件箱是“至少发一次”，见 deliverOutbox）
+    'Message-ID: <' + (m.id && /^[0-9a-f-]{36}$/.test(m.id) ? m.id : crypto.randomUUID()) + '@' + (addrOf(from).split('@')[1] || 'localhost') + '>',
     'MIME-Version: 1.0', 'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64'
   ];
   for (const k of Object.keys(m.headers || {})) { if (!/^[A-Za-z0-9-]+$/.test(k)) throw new Error('邮件头的名称无效'); head.push(k + ': ' + oneLine(m.headers[k], '邮件头')); }
@@ -57,7 +58,8 @@ function httpSender(cfg) {
     async send(m) {
       const r = await fetch(cfg.url, {
         method: 'POST', signal: AbortSignal.timeout(cfg.timeoutMs),
-        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + cfg.key },
+        // Idempotency-Key：发件箱那一封的编号，重发同一封时不变（发信商支持的话按它去重）
+        headers: Object.assign({ 'content-type': 'application/json', authorization: 'Bearer ' + cfg.key }, m.id ? { 'idempotency-key': String(m.id) } : {}),
         body: JSON.stringify({ from: cfg.from, to: m.to, subject: m.subject, text: m.text, headers: m.headers || {} })
       });
       const text = await r.text().catch(() => '');
@@ -236,6 +238,9 @@ const scrub = (e) => String(e && e.message ? e.message : e).replace(/[^\s<>"(),;
 
 // 把发件箱里到时间的邮件交给 sender。发不出去的按退避重试（次数和间隔在 store.markFailed）。
 // 一封一封地占下再发（store.claimNext）：占的时间只要比发一封最慢的情况长就够，一轮发多久都不会让另一个进程把同一封再发一遍。
+// 几台应用机和单独的 npm run jobs 同时发（1a 第 ④ 项）：claimNext 在 PostgreSQL 上是 FOR UPDATE SKIP LOCKED 的一条语句，同一封只有一个进程占到。
+// 这是“至少发一次”：发出去了、还没来得及 markSent 进程就崩了的，占的时间过了会再发一遍。重发的同一封带同样的编号
+// （Message-ID 和 http 发件方式的 Idempotency-Key 都用发件箱的编号），发信商和收件方可以按它去重；晚到的 markFailed 不会把别人已经发出的改回排队。
 // 用 outbox、console 这两种本地方式时邮件原样留着；真实发信时验证码邮件发完就清掉正文和收件地址。
 // opts.prepare(row)：发之前再看一眼（提醒邮件用；可以返回 Promise）。返回 null 表示不该发了，这封记为 dropped；返回 { subject, text, headers } 则按它发。
 async function deliverOutbox(store, sender, opts) {
@@ -250,12 +255,12 @@ async function deliverOutbox(store, sender, opts) {
     try {
       // 占位行不是邮件（见 store.enqueuePad）：不发，做完同样的读写就删掉
       if (row.kind === 'pad') { await null; await store.finishPad(row.id); continue; }
-      let m = { to: row.to, subject: row.subject, text: row.body, headers: row.headers || undefined };
+      let m = { id: row.id, to: row.to, subject: row.subject, text: row.body, headers: row.headers || undefined };
       if (prepare) {
         const p = await prepare(row); // 可以是异步的（billing、notifier、scheduler 的 prepare 都要读库）
         if (p === null) { await store.dropMail(row.id, '发之前已不需要'); dropped++; continue; }
         if (p) {
-          m = { to: row.to, subject: p.subject, text: p.text, headers: p.headers || undefined };
+          m = { id: row.id, to: row.to, subject: p.subject, text: p.text, headers: p.headers || undefined };
           if (p.subject !== row.subject || p.text !== row.body) await store.updateMail(row.id, { subject: p.subject, body: p.text, headers: p.headers });
         }
       }

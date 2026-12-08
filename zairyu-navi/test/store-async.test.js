@@ -4,7 +4,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { createStore } = require('../src/store');
+const { createStore, storeKind } = require('../src/store');
+// 下面两条只对 SQLite 成立（事务回调必须同步、事务开着时没有别的调用）：PostgreSQL 的事务在自己的连接上，回调可以 await，
+// 别的请求同时走别的连接（npm run test:pg 时跳过；PG 上并发时的上限和锁见 test/store-parity.test.js）
+const SQLITE_ONLY = storeKind(':memory:', {}, process.env) === 'pg' ? '只适用于 SQLite：事务回调必须同步、事务开着时没有别的调用（PostgreSQL 的事务在自己的连接上，规则见 src/store-pg.js 开头）' : false;
 const { createApp, TERMS_VERSION: V } = require('../src/server');
 const { EVENTS_MAX } = require('../src/validate');
 
@@ -33,7 +36,7 @@ test('store 的接口全部返回 Promise（出错也是被拒绝的 Promise，�
   assert.ok(c && typeof c.then === 'function'); await c;
 });
 
-test('事务回调必须同步：回调是 async（里面有 await）时拒绝并回滚，await 之前写的也不留下', async () => {
+test('事务回调必须同步：回调是 async（里面有 await）时拒绝并回滚，await 之前写的也不留下', { skip: SQLITE_ONLY }, async () => {
   const st = createStore(':memory:', { testTx: true });
   const u = await st.createUser('v');
   const never = new Promise(() => {}); // 永远不结束：回调 await 之后的部分不会再跑
@@ -61,7 +64,7 @@ test('事务回调必须同步：回调是 async（里面有 await）时拒绝�
 
 // 这条证明“两个重叠的请求不会在同一个事务里交错”：所有请求都只能经对外的接口碰库（每次调用记一笔 call），
 // 而事务从 begin 到 commit 之间一次 call 都不会有（回调是同步的，JS 在这段时间里不会去跑别的请求）。
-test('两个重叠的请求不会在同一个事务里交错：并发的请求下，每个事务从开始到提交之间没有别的接口调用；先数再写的上限不被并发突破', async () => {
+test('两个重叠的请求不会在同一个事务里交错：并发的请求下，每个事务从开始到提交之间没有别的接口调用；先数再写的上限不被并发突破', { skip: SQLITE_ONLY }, async () => {
   const trace = [];
   const store = createStore(':memory:', { trace: (ev, k) => trace.push(k ? ev + ':' + k : ev) });
   const app = createApp({ store, now: '2026-12-07T03:00:00Z', emailLimits: { reqEmail: [{ max: 1000, windowMs: 3600000 }], reqEmailAll: [{ max: 1000, windowMs: 3600000 }], reqIp: [{ max: 1000, windowMs: 3600000 }] } });
@@ -150,7 +153,9 @@ test('扫源码：store.js 里每个 tx 回调都没有 await、不是 async；s
   assert.deepEqual(bad, [], '事务回调里有 await 或是 async：' + bad.join('、'));
   // 调用方：src、tools、eval、e2e、test 里都不调 .tx(（test 里另开连接模拟“别的进程占着库”时写 BEGIN EXCLUSIVE，不算）
   // tools/sqlite-constructs.js 只是在清单里写着 BEGIN 这几个字（找 SQLite 专用写法用）
-  const files = ['src', 'tools', 'eval', 'e2e', 'test'].flatMap(jsIn).filter((f) => !['src/store.js', 'test/store-async.test.js', 'tools/sqlite-constructs.js'].includes(f));
+  // src/store-pg.js 是 PostgreSQL 版的 store（事务在连接池的一个连接上，回调可以 await，规则见那个文件开头），src/pg/migrate.js 是它的迁移
+  // tools/migrate-sqlite-to-pg.js 是换库那一次的搬库工具：停掉应用以后在一个 PostgreSQL 事务里整库搬（不经过 store、和请求无关）
+  const files = ['src', 'tools', 'eval', 'e2e', 'test'].flatMap(jsIn).filter((f) => !['src/store.js', 'src/store-pg.js', 'src/pg/migrate.js', 'test/store-async.test.js', 'tools/sqlite-constructs.js', 'tools/migrate-sqlite-to-pg.js'].includes(f));
   for (const f of files) {
     const t = read(f);
     assert.ok(!/\.tx\(/.test(t), f + ' 里还在调 .tx(（事务要放进 store.js 的有名字的方法）');

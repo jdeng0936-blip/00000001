@@ -34,6 +34,7 @@ async function start(opts) {
   const call = async (method, p, body, token, headers) => {
     const r = await fetch(base + p, { method, headers: Object.assign(body ? { 'content-type': 'application/json' } : {}, token ? { authorization: 'Bearer ' + token } : {}, headers || {}), body: body ? JSON.stringify(body) : undefined });
     const text = await r.text();
+    await app.settle(); // 这个请求排下的邮件（验证码等）先发完再往下读发件箱（PostgreSQL 上发一轮要几次往返，见 src/server.js 的 settle）
     let json = null; try { json = text ? JSON.parse(text) : null; } catch (e) { /* 不是 JSON */ }
     return { status: r.status, body: json, headers: r.headers };
   };
@@ -340,6 +341,23 @@ test('发件箱一封一封地占：一轮发了十几分钟，另一个进程�
 // ---- 另一个进程正占着库 ----
 test('另一个进程正在写库时打开数据库：等它写完，不报“database is locked”', async () => {
   const dir = tmp(), file = path.join(dir, 'a.db');
+  if (require('./db-helper').onPg()) {
+    // PostgreSQL：另一个连接开着事务、排他地锁着 audit 表 1.5 秒（写了一行还没提交）；这边打开库、建账号（要写 audit）等它提交，不报锁超时
+    const { openRaw } = require('./db-helper');
+    const first = createStore(file); await first.readiness(); await first.close();
+    const other = await openRaw(file);
+    try {
+      await other.exec('BEGIN'); await other.exec('LOCK TABLE audit IN ACCESS EXCLUSIVE MODE'); await other.run("INSERT INTO audit (at, action) VALUES ('x', 'held')");
+      const release = new Promise((ok) => setTimeout(() => other.exec('COMMIT').then(ok, ok), 1500));
+      const t0 = Date.now();
+      const st = createStore(file);
+      assert.ok((await st.createUser('v')).id);
+      assert.ok(Date.now() - t0 >= 500, '是等到对方写完才写进去的');
+      assert.equal((await st.auditRows()).filter((r) => r.action === 'held').length, 1);
+      await st.close(); await release;
+    } finally { await other.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+    return;
+  }
   createStore(file).close();
   // 子进程占住整个库 1.5 秒
   const child = spawn(process.execPath, ['-e', `
@@ -364,8 +382,11 @@ test('npm run remind：数据库打不开时说清楚原因后退出，不打印
   const dir = tmp();
   try {
     const env = Object.assign({}, process.env, { DB_FILE: path.join(dir, 'no-such-dir', 'a.db'), MAIL_SENDER: 'outbox' }); delete env.NODE_OPTIONS;
+    // PostgreSQL 时库由 DATABASE_URL 定（DB_FILE 不用）：换成一个连不上的地址（带密码，说明里不能出现）
+    if (require('./db-helper').onPg()) Object.assign(env, { DATABASE_URL: 'postgres://zn:s3cret-pw@127.0.0.1:1/none', PG_CONNECT_TIMEOUT_MS: '3000' });
     const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'scheduler.js')], { env, encoding: 'utf8', timeout: 20000 });
     assert.equal(r.status, 1); assert.match(r.stderr, /^提醒邮件：数据库打不开：/); assert.doesNotMatch(r.stderr, /\n\s+at /, '没有调用栈');
+    assert.doesNotMatch(r.stderr, /s3cret-pw/, '说明里没有密码');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   // 处理某个账号时库正忙（另一个进程占着，等了也没等到）：再试，最多三次
   const st = createStore(), u = await st.createUser('v');
@@ -519,8 +540,9 @@ test('解除邮箱、删除账号之后，库文件的字节里找不到邮箱�
   const dir = tmp(), file = path.join(dir, 'a.db');
   const s = await start({ dbFile: file });
   try {
-    const raw = () => fs.readFileSync(file).toString('latin1');
-    const has = (text) => raw().includes(Buffer.from(text, 'utf8').toString('latin1'));
+    // SQLite 查库文件的字节（删掉的数据也不能留在空闲页里）；PostgreSQL 查这个库每张表的每一行（数据文件的字节见 test/db-helper.js 的说明）
+    const { dbText, inText } = require('./db-helper');
+    const has = async (text) => inText(await dbText(file), text);
     const u = await s.newUser({ status: 'work', addr: '2026-11-20', entry: '2026-11-18', exp: '2028-11-20', ins: true });
     const keep = await s.newUser(); assert.equal((await s.bind(keep, 'keep-me@example.com')).status, 200);
     assert.equal((await s.bind(u, 'first-addr@example.com', { remindOptIn: true })).status, 200);
@@ -528,17 +550,17 @@ test('解除邮箱、删除账号之后，库文件的字节里找不到邮箱�
     await s.app.remind(); await s.app.deliver();
     // 存在服务器上的助手对话记录
     await s.app.store.saveChat(u.id, [{ role: 'user', content: '助手对话里的话QWXZ' }, { role: 'assistant', content: '助手的回答QWXZ' }]);
-    assert.ok(has('first-addr@example.com') && has(u.id) && has('搬到练马区的备注XYZZY') && has('住民登记：定下住所后14天内到区役所办理') && has('助手对话里的话QWXZ'), '删除之前都在文件里');
+    assert.ok(await has('first-addr@example.com') && await has(u.id) && await has('搬到练马区的备注XYZZY') && await has('住民登记：定下住所后14天内到区役所办理') && await has('助手对话里的话QWXZ'), '删除之前都在文件里');
     // 解除邮箱：地址立即从文件里消失（最后一封告知发出之后）
     assert.equal((await s.unbind(u)).status, 204);
     await s.app.deliver();
-    assert.equal(has('first-addr@example.com'), false, '解除后库文件里没有这个地址');
+    assert.equal(await has('first-addr@example.com'), false, '解除后库文件里没有这个地址');
     // 删除账号
     assert.equal((await s.bind(u, 'second-addr@example.com')).status, 200);
     assert.equal((await s.call('DELETE', `/api/users/${u.id}`, null, u.token)).status, 204);
-    assert.equal(has('second-addr@example.com'), false); assert.equal(has(u.id), false, '账号编号'); assert.equal(has('搬到练马区的备注XYZZY'), false, '事件备注');
-    assert.equal(has('助手对话里的话QWXZ') || has('助手的回答QWXZ'), false, '助手的对话记录');
-    assert.ok(has('keep-me@example.com'), '别人的数据还在');
+    assert.equal(await has('second-addr@example.com'), false); assert.equal(await has(u.id), false, '账号编号'); assert.equal(await has('搬到练马区的备注XYZZY'), false, '事件备注');
+    assert.equal(await has('助手对话里的话QWXZ') || await has('助手的回答QWXZ'), false, '助手的对话记录');
+    assert.ok(await has('keep-me@example.com'), '别人的数据还在');
   } finally { await s.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

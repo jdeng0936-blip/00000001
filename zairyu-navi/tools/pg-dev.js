@@ -36,6 +36,16 @@ function runAs(bin, args) {
   return r.stdout;
 }
 
+// 临时库的 max_connections：默认 100，和 PostgreSQL 的默认值、CI 的服务容器（postgres 镜像）一样，
+// 本机的 npm run test:pg 连接用多了（例如测试开了 store 不关）在这里就会报 too many clients，不会等到 CI 才发现。PG_DEV_MAX_CONNECTIONS 可以改
+function maxConnectionsOf(env) {
+  const v = env.PG_DEV_MAX_CONNECTIONS;
+  if (v == null || v === '') return 100;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 20 || n > 2000) throw new Error('PG_DEV_MAX_CONNECTIONS 须是 20 到 2000 的整数');
+  return n;
+}
+
 // 起一个临时库。返回 { url, dir, port, stop() }（stop 停掉并删掉目录，可以调多次）
 async function startCluster(o) {
   o = o || {};
@@ -52,10 +62,10 @@ async function startCluster(o) {
   };
   try {
     runAs(path.join(bin, 'initdb'), ['-D', data, '-U', 'postgres', '--auth=trust', '--encoding=UTF8', '--locale=C.UTF-8', '-N']);
-    // 测试时连接多（node --test 并行跑文件，每个文件里有好几个库）；临时库不要持久化的保证，关掉 fsync 快一些
+    // 临时库不要持久化的保证，关掉 fsync 快一些
     fs.appendFileSync(path.join(data, 'postgresql.conf'), [
       '', '# tools/pg-dev.js', "listen_addresses = '127.0.0.1'", 'port = ' + port, "unix_socket_directories = '" + dir + "'",
-      'max_connections = ' + (o.maxConnections || 400), 'shared_buffers = 64MB', 'fsync = off', 'synchronous_commit = off', 'full_page_writes = off', "timezone = 'UTC'", ''
+      'max_connections = ' + (o.maxConnections || maxConnectionsOf(process.env)), 'shared_buffers = 64MB', 'fsync = off', 'synchronous_commit = off', 'full_page_writes = off', "timezone = 'UTC'", ''
     ].join('\n'));
     runAs(path.join(bin, 'pg_ctl'), ['-D', data, '-l', path.join(dir, 'server.log'), '-w', '-t', '60', 'start']);
     started = true;
@@ -96,7 +106,7 @@ function runChild(cmd, args, env) {
   });
 }
 
-module.exports = { startCluster, dropTestSchemas, pgBin };
+module.exports = { startCluster, dropTestSchemas, pgBin, maxConnectionsOf };
 
 if (require.main === module) {
   const { redactUrl } = require('../src/store-pg');
@@ -112,6 +122,8 @@ if (require.main === module) {
       if (db.external) await dropTestSchemas(db.url);
       const testFiles = files.length ? files : fs.readdirSync(path.join(ROOT, 'test')).filter((f) => f.endsWith('.test.js')).sort().map((f) => path.join('test', f));
       console.error('用 PostgreSQL 跑测试：' + redactUrl(db.url) + (db.external ? '（DATABASE_URL）' : '（临时库）'));
+      // 和 npm test 一样的 node --test（不加 --test-force-exit：哪条用例没关服务器或连接池、让进程退不出去，要在这里暴露出来）。
+      // PG_TEST_SCHEMAS=1：每个 createStore 用自己的 zt_ schema（见 src/store.js 的 createStore）
       const code = await runChild(process.execPath, ['--test', ...testFiles], Object.assign(env, { PG_TEST_SCHEMAS: '1', PG_POOL_MAX: env.PG_POOL_MAX || '4' }));
       if (db.external) { try { await dropTestSchemas(db.url); } catch (e) { /* 库已经不在了 */ } }
       cleanup(); process.exit(code);

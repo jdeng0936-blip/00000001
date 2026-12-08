@@ -282,12 +282,13 @@ test('eval：同时跑的题不超过 CONCURRENCY；某一题超时只记这一�
   const llm = async (body) => {
     if (body.messages[0].content === '题4') return new Promise(() => {}); // 永远不回
     inFlight++; peak = Math.max(peak, inFlight);
-    await new Promise((ok) => setTimeout(ok, 15));
+    // 每题的模型调用占 60 毫秒：每题开库（同步）在机器忙时要几十毫秒，太短的话几题碰不到一起（peak 只有 1）
+    await new Promise((ok) => setTimeout(ok, 60));
     inFlight--;
     return say('【A】好。');
   };
   const t0 = Date.now();
-  const out = await runEval({ questions: qs, version: 'v', llm, concurrency: 3, timeoutMs: 200 });
+  const out = await runEval({ questions: qs, version: 'v', llm, concurrency: 3, timeoutMs: 500 });
   assert.ok(peak <= 3 && peak >= 2, '最多同时 3 题：' + peak);
   assert.match(out.rows.find((r) => r.id === 'Q4').error, /超时/); assert.deepEqual(out.failingMustPass, ['Q4']);
   assert.equal(out.classCorrect, 8);

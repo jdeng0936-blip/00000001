@@ -11,6 +11,24 @@ const keepGoing = process.env.E2E_KEEP_GOING === '1';
 const failed = [];
 // E2E_ONLY=正则：只跑名字对得上的步骤（排查用；后面的步骤多半依赖前面的，单独跑不一定能过）。E2E_VERBOSE=1 时失败的说明整段打出来。
 const only = process.env.E2E_ONLY ? new RegExp(process.env.E2E_ONLY) : null;
+// 绕过接口直接改库（只有两处：模拟别的设备改过文书准备、模拟过了 24 小时）。npm run e2e 告诉我们库在哪：
+// SQLite 是 E2E_DB（库文件），PostgreSQL 是 DATABASE_URL 加 E2E_PG_SCHEMA（e2e/run.js 建的临时 schema）。语句用 ? 占位
+async function dbRun(sql, ...args) {
+  if (process.env.E2E_PG_SCHEMA) {
+    const pg = require('pg');
+    const c = new pg.Client({ connectionString: process.env.DATABASE_URL });
+    await c.connect();
+    try {
+      await c.query('SET search_path TO "' + process.env.E2E_PG_SCHEMA.replace(/[^a-z0-9_]/g, '') + '"');
+      let i = 0;
+      return (await c.query(sql.replace(/\?/g, () => '$' + (++i)), args)).rowCount;
+    } finally { await c.end(); }
+  }
+  if (!process.env.E2E_DB) throw new Error('要用 npm run e2e 跑（需要 E2E_DB 或 E2E_PG_SCHEMA）');
+  const { DatabaseSync } = require('node:sqlite');
+  const db = new DatabaseSync(process.env.E2E_DB);
+  try { db.exec('PRAGMA busy_timeout=5000'); return db.prepare(sql).run(...args).changes; } finally { db.close(); }
+}
 async function step(name, fn) {
   if (only && !only.test(name)) return;
   try { await fn(); console.log('通过：' + name); } catch (e) {
@@ -807,13 +825,11 @@ async function step(name, fn) {
 
   const S1 = '私は大阪の会社でソフトウェア開発の仕事を3年間続けています。';
   await step('文书准备：助手写的两个写法只显示思路、依据的事实和数字，不显示全文；挑一个、写意见、勾事实；另一台设备改过时读回最新内容并提示', async () => {
-    if (!process.env.E2E_DB) throw new Error('要用 npm run e2e 跑（需要 E2E_DB）');
     const F = formsLib.formOf('zairyu-renewal');
     const opt = (ja, zh, relies, ap) => ({ approach: ap, strengths: '事实清楚', risks: '没有写收入', points: ['工作连续'], sentences: [{ ja, zh, relies }] });
     let j = formsLib.applyDraft(F, {}, {}, { field: 'reason', facts: [{ text: '在大阪的公司做软件开发 3 年', from: 'chat' }, { text: '打算继续在同一家公司工作', from: 'chat' }], option: opt(S1, '我在大阪的公司做软件开发已经3年。', [0], '突出工作的连续性') }, new Date().toISOString());
     j = formsLib.applyDraft(F, { reason: j }, {}, { field: 'reason', option: opt('今後も同じ会社で開発の仕事を続ける予定です。', '今后也打算在同一家公司继续做开发。', [1], '突出今后的计划') }, new Date().toISOString());
-    { const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(process.env.E2E_DB); db.exec('PRAGMA busy_timeout=5000');
-      db.prepare('UPDATE form_drafts SET judgment=?, version=version+1 WHERE id=?').run(JSON.stringify({ reason: j }), formDid); db.close(); }
+    assert.equal(await dbRun('UPDATE form_drafts SET judgment=?, version=version+1 WHERE id=?', JSON.stringify({ reason: j }), formDid), 1);
     await p.evaluate((id) => FORMS.open(id), formDid);
     await p.waitForFunction(() => document.querySelectorAll('#fm-edit .fm-o').length === 2, null, { timeout: 5000 });
     const page = await p.innerText('#fm-edit');
@@ -823,13 +839,14 @@ async function step(name, fn) {
     await p.locator('#fm-edit .fm-o').nth(0).locator('button', { hasText: '按我的意见重写这个写法' }).click();
     assert.match(await p.inputValue('#ask-t'), /第1个写法（replaceN: 1）/); await p.evaluate(() => { document.getElementById('ask-t').value = ''; }); await p.click('#d-close');
     await p.check('input[name="fm-p-reason"][value="2"]'); await p.fill('#fm-c-reason', '更喜欢第二个');
-    await p.locator('#fm-edit button', { hasText: '保存选择' }).click();
+    // 先清掉上一步留下的“已保存”，下面等的才是这一次保存的提示（PostgreSQL 上保存慢一点时，不清的话会在保存完成之前就去读）
+    await p.evaluate(() => { document.getElementById('toast').textContent = ''; }); await p.locator('#fm-edit button', { hasText: '保存选择' }).click();
     await p.waitForFunction(() => /已保存/.test(document.getElementById('toast').textContent), null, { timeout: 5000 });
     let v = await json(`/api/users/${acct.id}/form-drafts/${formDid}`, { headers: h });
     assert.equal(v.judgment.reason.pick, 2); assert.equal(v.judgment.reason.comment, '更喜欢第二个');
     const facts = p.locator('#fm-edit .fm-j fieldset').nth(1).locator('input[type=checkbox]');
     await facts.nth(0).check(); await facts.nth(1).check();
-    await p.locator('#fm-edit button', { hasText: '保存勾选' }).click();
+    await p.evaluate(() => { document.getElementById('toast').textContent = ''; }); await p.locator('#fm-edit button', { hasText: '保存勾选' }).click();
     await p.waitForFunction(() => /已保存/.test(document.getElementById('toast').textContent), null, { timeout: 5000 });
     // 另一台设备先改了：这台再存时读回最新的内容并提示
     v = await json(`/api/users/${acct.id}/form-drafts/${formDid}`, { headers: h });
@@ -1053,9 +1070,7 @@ async function step(name, fn) {
     await p.waitForFunction(() => /没有操作成功：这台设备是刚用邮箱找回登录的，24 小时内不能让其他设备退出/.test(document.getElementById('acct-box').textContent), null, { timeout: 5000 });
     assert.equal((await fetch(`${base}/api/users/${old.id}`, { headers: { authorization: 'Bearer ' + old.token } })).status, 200, '原来的设备还在');
     // 模拟过了 24 小时：把这次找回的登录改成 25 小时前的（只改库里的时间，服务器的时钟不动）
-    if (!process.env.E2E_DB) throw new Error('要用 npm run e2e 跑（需要 E2E_DB）');
-    { const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(process.env.E2E_DB); db.exec('PRAGMA busy_timeout=5000');
-      db.prepare("UPDATE sessions SET created_at=? WHERE user_id=? AND via='recover'").run(new Date(Date.now() - 25 * 3600000).toISOString(), acct.id); db.close(); }
+    assert.ok(await dbRun("UPDATE sessions SET created_at=? WHERE user_id=? AND via='recover'", new Date(Date.now() - 25 * 3600000).toISOString(), acct.id) >= 1);
     // 让其他设备退出登录：原来的令牌失效，这台设备还在
     await p.reload(); await apiReady(p); await go('#route'); await p.evaluate(() => { document.getElementById('prof').open = true; });
     await p.waitForSelector('#ses-revoke', { timeout: 5000 });

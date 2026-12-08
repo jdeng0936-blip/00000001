@@ -13,32 +13,40 @@
 // 4. 有名字的方法可以收一个“生成邮件”之类的回调（mailFor、render）：它必须是纯函数，不碰 store。事务里调用对外的接口会直接抛错（见 api）。
 // 5. 里面的实现（impl）仍是同步的 node:sqlite；对外的方法在调用的那一刻同步执行完，再把结果包成 Promise，所以一个方法本身不会和别的请求交错。
 //    但调用方两次 await 之间可能插进别的请求：先查再写、必须一起成的，放进同一个方法（例如 addEvent 的 max、addInquiries 的重复检查）。
+// 6. 按账号写一行的方法（addEvent、logDone、upsertLedger、createFormDraft、addInquiry、createSession、bindEmail、带 userId 的 enqueueMail、claimReminder、
+//    claimChat、createProof、登录以后的 createChallenge、clearLedger 等）先查账号还在（mustUser；renewConsent 看 UPDATE 改到没有），不在就抛 goneError
+//    （404、code 'gone'，服务器答 401）：调用方查过令牌之后账号可能被删掉。
+//    和 PostgreSQL 的外键 ON DELETE CASCADE 对应，两种存储的返回和错误一样。saveChat、recordAiUsage 照旧是“账号不在就不写”。
+// 7. 几台应用机共用一个库时要靠库的那几处（1a 第 ④ 项）写在 src/store-pg.js 开头；本文件的同名方法行为一样（例如助手的租约 claimChat、
+//    花费的预留 admitChat、完成日期和“已完成”一起写的 saveUser doneLog）。SQLite 只用于单机，多台机器的测试只在 PostgreSQL 上有意义
+//    （test/pg-concurrency.test.js 两边都跑，SQLite 那边是两个 app 共用一个 store）。
 //
 // ==== 还在用的 SQLite 专用写法（写 store-pg 时逐条改；docs/TODO.md 第 20 条有同一份清单） ====
 // SQLITE-LIST-BEGIN
-// - INSERT OR IGNORE（4 处）：store.js:465 store.js:1023 store.js:1063 store.js:1078
-// - INSERT OR REPLACE（1 处）：store.js:769
-// - rowid（21 处）：store.js:345 store.js:364 store.js:596 store.js:630 store.js:666 store.js:670 store.js:671 store.js:883 store.js:887 store.js:919 store.js:925 store.js:1061 store.js:1066 store.js:1143
-//     store.js:1146 store.js:1184
-// - AUTOINCREMENT（2 处）：store.js:66 store.js:77
-// - .changes（39 处）：store.js:212 store.js:258 store.js:283 store.js:373 store.js:439 store.js:465 store.js:499 store.js:505 store.js:599 store.js:657 store.js:759 store.js:762 store.js:771 store.js:804
-//     store.js:805 store.js:821 store.js:825 store.js:839 store.js:843 store.js:844 store.js:932 store.js:933 store.js:937 store.js:938 store.js:948 store.js:950 store.js:1000 store.js:1025
-//     store.js:1047 store.js:1048 store.js:1052 store.js:1053 store.js:1063 store.js:1078 store.js:1161 store.js:1166 store.js:1181 store.js:1217 store.js:1222
-// - BEGIN IMMEDIATE / COMMIT / ROLLBACK（5 处）：store.js:330 store.js:332 store.js:334 store.js:1363 store.js:1364
-// - db.isTransaction（1 处）：store.js:1361
-// - PRAGMA（6 处）：store.js:55 store.js:56 store.js:166 store.js:168 backup.js:48 backup.js:69
-// - sqlite_master（3 处）：store.js:1358 store.js:1370 backup.js:50
-// - VACUUM INTO（1 处）：backup.js:70
-// - DatabaseSync（驱动）（5 处）：store.js:35 store.js:50 backup.js:19 backup.js:46 backup.js:67
+// - INSERT OR IGNORE（4 处）：store.js:500 store.js:1071 store.js:1111 store.js:1126
+// - INSERT OR REPLACE（1 处）：store.js:813
+// - rowid（21 处）：store.js:378 store.js:397 store.js:635 store.js:670 store.js:708 store.js:712 store.js:713 store.js:931 store.js:935 store.js:967 store.js:973 store.js:1109 store.js:1114 store.js:1193
+//     store.js:1196 store.js:1235
+// - AUTOINCREMENT（2 处）：store.js:76 store.js:87
+// - .changes（44 处）：store.js:226 store.js:269 store.js:281 store.js:314 store.js:406 store.js:473 store.js:500 store.js:536 store.js:542 store.js:638 store.js:699 store.js:802 store.js:805 store.js:815
+//     store.js:850 store.js:851 store.js:868 store.js:872 store.js:887 store.js:891 store.js:892 store.js:980 store.js:981 store.js:985 store.js:986 store.js:996 store.js:998 store.js:1048
+//     store.js:1073 store.js:1095 store.js:1096 store.js:1100 store.js:1101 store.js:1111 store.js:1126 store.js:1211 store.js:1216 store.js:1232 store.js:1265 store.js:1276 store.js:1282 store.js:1293
+//     store.js:1436 store.js:1452
+// - BEGIN IMMEDIATE / COMMIT / ROLLBACK（5 处）：store.js:362 store.js:364 store.js:366 store.js:1467 store.js:1468
+// - db.isTransaction（1 处）：store.js:1465
+// - PRAGMA（6 处）：store.js:65 store.js:66 store.js:176 store.js:178 backup.js:49 backup.js:70
+// - sqlite_master（3 处）：store.js:1462 store.js:1474 backup.js:51
+// - VACUUM INTO（1 处）：backup.js:71
+// - DatabaseSync（驱动）（5 处）：store.js:59 store.js:60 backup.js:20 backup.js:47 backup.js:68
 // （以上是 2026-12 的位置；改了 store.js 之后用 node tools/sqlite-constructs.js --write 重新生成。另外：全部语句用 ? 占位，pg 要改成 $1、$2…；布尔值存成 0/1 整数。）
 // SQLITE-LIST-END
-const { DatabaseSync } = require('node:sqlite');
 const crypto = require('node:crypto');
 // 常量、日期的算法和“库里的一行 → 接口返回的样子”和 store-pg 共用（src/store-common.js）
 const {
   EMPTY_PROFILE, MAX_ATTEMPTS, MAX_SESSIONS, BACKOFF_MIN, LEDGER_MAX, DAY, KB_GAP_DAYS, KB_GAP_KEEP_FROM, CODE_TTL_MS, PROOF_TTL_MS, UNAUTH_PURPOSES,
   addDays, jstToday, RETENTION, monthsBefore, isRoundStart, safeCode, isoOf, hash, newToken, same, jsonOr,
-  row, lrow, eprow, errow, reviewKeyOf, arow, irow, prow, pmeta, drow, rrow, draftSummary, aiUsageRow, ledgerVals, chatTimes, trimChat, listingOf, SYNC_METHODS, IN_TX_MSG
+  row, lrow, eprow, errow, reviewKeyOf, arow, irow, prow, pmeta, drow, rrow, draftSummary, aiUsageRow, ledgerVals, chatTimes, trimChat, listingOf, SYNC_METHODS, IN_TX_MSG,
+  goneError, CHAT_LEASE_MIN_MS
 } = require('./store-common');
 
 // opts.clock：返回毫秒时间的函数，测试里用它拨时间（验证码过期、限流窗口）。
@@ -47,6 +55,8 @@ const {
 function createSqliteStore(file, opts) {
   const clock = (opts && opts.clock) || (() => Date.now());
   const trace = (opts && typeof opts.trace === 'function') ? opts.trace : null;
+  // 用到 SQLite 时才加载 node:sqlite（用 PostgreSQL 的进程不加载它，也就不打印 SQLite 的实验性提示）
+  const { DatabaseSync } = require('node:sqlite');
   const db = new DatabaseSync(file || ':memory:');
   // 这两项要在建表之前设好。
   // busy_timeout：定时提醒可以由另一个进程跑（npm run remind），对方正在写的时候等一等，不直接报“数据库忙”（建表那一步也要读库，同样会撞上）。
@@ -186,6 +196,10 @@ function createSqliteStore(file, opts) {
   const lateSql = `
     CREATE INDEX IF NOT EXISTS chat_oldest ON chat_history (oldest_at);
     CREATE INDEX IF NOT EXISTS inquiries_last ON inquiries (last_at);
+    -- chat_leases（1a 第 ④ 项）：助手“同一个账号同一时间只答一句”的租约。holder 是这一句的随机编号，expires_at（毫秒）以后作废（进程崩了也会放开）；
+    -- reserve_micro：这一句先预留的花费（百万分之一美元），正在答的几句一起算进全站每天、每月的上限（admitChat）。答完删掉；删除账号时一并删除。
+    -- 和 PostgreSQL 的 src/pg/002_chat_leases.sql 同一张表（名字和先后一样，放在最后）。
+    CREATE TABLE IF NOT EXISTS chat_leases (user_id TEXT PRIMARY KEY, holder TEXT NOT NULL, reserve_micro INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL, created_at TEXT NOT NULL);
   `;
   db.exec(lateSql);
   const SCHEMA_NAMES = [...(schemaSql + lateSql).matchAll(/CREATE (?:UNIQUE )?(?:TABLE|INDEX) IF NOT EXISTS (\w+)/g)].map((m) => m[1]);
@@ -212,6 +226,11 @@ function createSqliteStore(file, opts) {
     return !!r && db.prepare('UPDATE email_challenges SET used_at=? WHERE id=? AND used_at IS NULL').run(now(), r.id).changes === 1;
   };
   const dropRate = (v) => db.prepare("DELETE FROM rate_events WHERE bucket LIKE '%:' || ? || '%'").run(hash(v));
+  // 按账号写一行之前先查账号还在（和 PostgreSQL 的外键 ON DELETE CASCADE 对应）：调用方两次 await 之间账号可能被删掉，
+  // 这里和写入在同一个方法里同步执行，删号之后不会再写进没有主人的行，两种存储都抛同一个 goneError
+  const mustUser = (userId) => { if (userId && !db.prepare('SELECT 1 FROM users WHERE id=?').get(userId)) throw goneError(); };
+  // 这个账号已经标完成的任务（users.done）
+  const doneOf = (userId) => { const r = db.prepare('SELECT done FROM users WHERE id=?').get(userId); return r ? jsonOr(r.done, {}) : null; };
   const repliesOf = (id) => db.prepare('SELECT text, created_at AS createdAt FROM replies WHERE inquiry_id=? ORDER BY created_at').all(id);
   // 咨询列表里的 form（表格名）和 review（确认时间和名称）；快照本身不放进列表
   const touchInquiry = (id) => db.prepare('UPDATE inquiries SET last_at=? WHERE id=?').run(now(), id);
@@ -245,20 +264,32 @@ function createSqliteStore(file, opts) {
       return true;
     },
     // 条款改版后重新同意：只更新版本和时间
+    // 账号不在（删号和这次请求同时发生）：什么都不写（留痕也不写），抛 goneError
     renewConsent(id, version) {
-      db.prepare('UPDATE users SET consent_version=?, consent_at=? WHERE id=?').run(version, now(), id);
+      if (db.prepare('UPDATE users SET consent_version=?, consent_at=? WHERE id=?').run(version, now(), id).changes !== 1) throw goneError();
       log(id, 'consent.renew', { consentVersion: version });
     },
     // 保存概况、进度等，version 加一，返回新的 version。
     // expected 是调用方读到的 version：传了就只在库里还是这个 version 时才保存（比较和保存是同一条语句），对不上返回 null、什么都不改。
-    saveUser(u, action, detail, expected) {
-      const vals = [JSON.stringify(u.profile), JSON.stringify(u.done), JSON.stringify(u.plan), JSON.stringify(u.auth), u.id];
-      const r = expected == null ? db.prepare('UPDATE users SET profile=?, done=?, plan=?, auth=?, version=version+1 WHERE id=?').run(...vals)
-        : db.prepare('UPDATE users SET profile=?, done=?, plan=?, auth=?, version=version+1 WHERE id=? AND version=?').run(...vals, expected);
-      if (r.changes !== 1) return null;
-      u.version = db.prepare('SELECT version FROM users WHERE id=?').get(u.id).version;
-      log(u.id, action, detail);
-      return u.version;
+    // doneLog（可选）：{ set: [{ nodeId, dueOn, doneOn, keep }], unset: [nodeId] }，保存成功时在同一个事务里改完成日期（done_log）；
+    //   keep：已经有这一行就不动（只补没有的）。保存没成（版本对不上）什么都不写。和概况一起成或一起不成，两台设备同时改也不会对不上。
+    saveUser(u, action, detail, expected, doneLog) {
+      return this.tx(() => {
+        const vals = [JSON.stringify(u.profile), JSON.stringify(u.done), JSON.stringify(u.plan), JSON.stringify(u.auth), u.id];
+        const r = expected == null ? db.prepare('UPDATE users SET profile=?, done=?, plan=?, auth=?, version=version+1 WHERE id=?').run(...vals)
+          : db.prepare('UPDATE users SET profile=?, done=?, plan=?, auth=?, version=version+1 WHERE id=? AND version=?').run(...vals, expected);
+        if (r.changes !== 1) return null;
+        u.version = db.prepare('SELECT version FROM users WHERE id=?').get(u.id).version;
+        log(u.id, action, detail);
+        if (doneLog) {
+          for (const x of doneLog.set || []) {
+            if (x.keep) db.prepare('INSERT INTO done_log (user_id, node_id, done_on, due_on) VALUES (?,?,?,?) ON CONFLICT (user_id, node_id) DO NOTHING').run(u.id, x.nodeId, x.doneOn, x.dueOn || null);
+            else this.logDone(u.id, x.nodeId, x.dueOn, x.doneOn);
+          }
+          for (const k of doneLog.unset || []) this.unlogDone(u.id, k);
+        }
+        return u.version;
+      });
     },
     // ---- 助手的对话历史 ----
     // 内容不进留痕；删除账号时一并删掉（deleteUser）。存进来的已经按整轮裁剪过。
@@ -302,6 +333,7 @@ function createSqliteStore(file, opts) {
         db.prepare('DELETE FROM exam_results WHERE user_id=?').run(id);
         db.prepare('DELETE FROM chat_history WHERE user_id=?').run(id);
         db.prepare('DELETE FROM ai_user_spend WHERE user_id=?').run(id);
+        db.prepare('DELETE FROM chat_leases WHERE user_id=?').run(id);
         // 邮箱、验证码、别的设备的登录、发给这个邮箱的邮件、按这个邮箱和账号记的限流次数，全部删掉
         const em = db.prepare('SELECT email FROM user_emails WHERE user_id=?').get(id);
         const addr = em ? em.email : '';
@@ -339,6 +371,7 @@ function createSqliteStore(file, opts) {
     // ---- 别的设备的登录 ----
     // 找回账号时发一个新令牌（只返回这一次，库里存哈希）。注册时的令牌不动，原来的设备不掉线。
     createSession(userId, via) {
+      mustUser(userId);
       const token = newToken();
       db.prepare('INSERT INTO sessions VALUES (?,?,?,?,?)').run(hash(token), userId, now(), null, via);
       // 一个账号最多留 MAX_SESSIONS 个找回登录，多出来的把最早的去掉
@@ -388,6 +421,7 @@ function createSqliteStore(file, opts) {
     // proof：账号上已经绑着邮箱时必须有，是原来的邮箱验证过“更换”之后拿到的确认（createProof），在同一个事务里用掉；
     //   没有、不对、过期、用过、不是这个账号或不是现在这个邮箱的，返回 false，什么都不改。
     bindEmail(userId, email, consentVersion, notice, proof) {
+      mustUser(userId);
       const owner = this.userByEmail(email);
       if (owner && owner !== userId) return false;
       return this.tx(() => {
@@ -462,6 +496,7 @@ function createSqliteStore(file, opts) {
     },
     // 占下“这条提醒、这个到期日、这一档”。占到了返回 true（只有这一次会是 true），已经有人占过返回 false。
     claimReminder(userId, rkey, due, stage, status) {
+      mustUser(userId);
       return db.prepare('INSERT OR IGNORE INTO reminder_sends (user_id,rkey,due,stage,status,outbox_id,created_at) VALUES (?,?,?,?,?,NULL,?)').run(userId, rkey, due, stage, status, now()).changes === 1;
     },
     // 把刚占下的几条记到同一封邮件名下
@@ -487,6 +522,8 @@ function createSqliteStore(file, opts) {
     // 要是新的一发就作废旧的，知道邮箱的人就能让本人手里的验证码一直失效。所以找回的验证码各自有效到过期或用掉（一个邮箱能同时有几个，由发送的限流管住）。
     createChallenge(c, ttlMs) {
       const id = crypto.randomUUID(), t = clock();
+      // 登录以后发的（绑定、验证原邮箱）：账号要还在（找回、服务商的那几种不登录，userId 可能是服务商，不查）
+      if (!UNAUTH_PURPOSES.has(c.purpose) && c.userId) mustUser(c.userId);
       if (!UNAUTH_PURPOSES.has(c.purpose) && c.userId) db.prepare('UPDATE email_challenges SET used_at=? WHERE used_at IS NULL AND purpose=? AND user_id=?').run(isoOf(t), c.purpose, c.userId);
       db.prepare('INSERT INTO email_challenges (id,purpose,user_id,email,code_hash,attempts,expires_at,used_at,created_at) VALUES (?,?,?,?,?,0,?,NULL,?)')
         .run(id, c.purpose, c.userId || null, c.email, hash(id + ':' + (c.code || newToken())), isoOf(t + ttlMs), isoOf(t));
@@ -513,6 +550,7 @@ function createSqliteStore(file, opts) {
     createProof(userId, email, action, ttlMs) {
       const token = newToken(), t = clock();
       return this.tx(() => {
+        mustUser(userId);
         db.prepare('UPDATE email_challenges SET used_at=? WHERE used_at IS NULL AND purpose=? AND user_id=?').run(isoOf(t), 'ok-' + action, userId);
         db.prepare('INSERT INTO email_challenges (id,purpose,user_id,email,code_hash,attempts,expires_at,used_at,created_at) VALUES (?,?,?,?,?,0,?,NULL,?)')
           .run(crypto.randomUUID(), 'ok-' + action, userId, email, hash('proof:' + token), isoOf(t + ttlMs), isoOf(t));
@@ -562,6 +600,7 @@ function createSqliteStore(file, opts) {
     rateKey(prefix, ...values) { return prefix + ':' + values.map((v) => hash(String(v))).join(':'); },
     // ---- 发件箱 ----
     enqueueMail(m) {
+      mustUser(m.userId);
       const id = crypto.randomUUID();
       db.prepare('INSERT INTO outbox (id,user_id,kind,to_addr,subject,body,headers,status,tries,next_try_at,last_error,created_at,sent_at) VALUES (?,?,?,?,?,?,?,?,0,?,NULL,?,NULL)')
         .run(id, m.userId || null, m.kind, m.to, m.subject, m.body, m.headers ? JSON.stringify(m.headers) : null, 'queued', now(), now());
@@ -616,8 +655,9 @@ function createSqliteStore(file, opts) {
     // 发之前按最新情况重写了标题和正文
     updateMail(id, m) { db.prepare('UPDATE outbox SET subject=?, body=?, headers=? WHERE id=?').run(m.subject, m.body, m.headers ? JSON.stringify(m.headers) : null, id); },
     // 发送失败：1 分钟、5 分钟、30 分钟、2 小时、12 小时后各重试一次，第 5 次重试还失败就记为 failed，不再发
+    // 只改还在排队的（status='queued'）：占的时间过了、另一个进程已经接手发出去（sent）或放弃了的，这边晚到的失败不再把它改回排队，不会多发一遍
     markFailed(id, err) {
-      const r = db.prepare('SELECT tries, kind FROM outbox WHERE id=?').get(id); if (!r) return;
+      const r = db.prepare('SELECT tries, kind, status FROM outbox WHERE id=?').get(id); if (!r || r.status !== 'queued') return;
       const tries = r.tries + 1, giveUp = tries > BACKOFF_MIN.length;
       db.prepare('UPDATE outbox SET status=?, tries=?, next_try_at=?, last_error=? WHERE id=?').run(giveUp ? 'failed' : 'queued', tries, giveUp ? null : isoOf(clock() + BACKOFF_MIN[tries - 1] * 60 * 1000), String(err).slice(0, 300), id);
       if (giveUp) db.prepare("UPDATE reminder_sends SET status='failed' WHERE outbox_id=?").run(id);
@@ -645,6 +685,8 @@ function createSqliteStore(file, opts) {
       db.prepare("DELETE FROM provider_applications WHERE status IN ('rejected','withdrawn') AND updated_at<?").run(isoOf(t - 90 * DAY));
       // “资料库暂无”的按天统计保存 400 天（按日本时间的日期）
       db.prepare('DELETE FROM kb_gaps WHERE day<?').run(KB_GAP_KEEP_FROM(t));
+      // 过期的助手租约（进程崩了没放开的）
+      db.prepare('DELETE FROM chat_leases WHERE expires_at<=?').run(t);
     },
     // 保存期限（RETENTION，见文件开头）。按批删：每批最多 batch 行、一个短事务，一次最多 maxBatches 批（删不完的下一轮接着删），
     // 不会一次锁住库很久。由定时任务（npm start 的每分钟一轮，或 npm run jobs）调；返回每种删了几行（不带内容）。
@@ -747,6 +789,7 @@ function createSqliteStore(file, opts) {
     // ---- 事件 ----
     // max：给了就在同一个方法里先数再写（满了抛 409），并发的请求也超不过
     addEvent(userId, ev, max) {
+      mustUser(userId);
       if (max && this.countEvents(userId) >= max) throw Object.assign(new Error('记录的事件已经有 ' + max + ' 条了，请先删掉不需要的再记'), { status: 409 });
       const id = crypto.randomUUID();
       db.prepare('INSERT INTO events (id, user_id, type, date, note, created_at) VALUES (?,?,?,?,?,?)').run(id, userId, ev.type, ev.date, ev.note || null, now());
@@ -766,6 +809,7 @@ function createSqliteStore(file, opts) {
     // ---- 任务完成的日期（done_log） ----
     // 留痕只记“标了或取消了哪个任务”，不记日期
     logDone(userId, nodeId, dueOn, doneOn) {
+      mustUser(userId);
       db.prepare('INSERT OR REPLACE INTO done_log (user_id, node_id, done_on, due_on) VALUES (?,?,?,?)').run(userId, nodeId, doneOn, dueOn || null);
     },
     unlogDone(userId, nodeId) { return db.prepare('DELETE FROM done_log WHERE user_id=? AND node_id=?').run(userId, nodeId).changes > 0; },
@@ -780,6 +824,7 @@ function createSqliteStore(file, opts) {
     // item：{ kind, period, via, due, dueSrc, paidOn, onTime, method, receipt, backfill }。已有同一期的就整行换掉。超过 LEDGER_MAX 期抛 409
     upsertLedger(userId, item) {
       return this.tx(() => {
+        mustUser(userId);
         const had = db.prepare('SELECT id, created_at FROM ledger_items WHERE user_id=? AND kind=? AND period=?').get(userId, item.kind, item.period);
         if (!had && this.countLedger(userId) >= LEDGER_MAX) throw Object.assign(new Error('缴费记录已经有 ' + LEDGER_MAX + ' 期了，请先删掉不需要的再记'), { status: 409 });
         ledgerWrite(userId, item, had);
@@ -790,6 +835,7 @@ function createSqliteStore(file, opts) {
     // 补记：一个事务里写好几期。已有的期 overwrite 为 false 时跳过。返回写了几期
     backfillLedger(userId, items, overwrite) {
       return this.tx(() => {
+        mustUser(userId);
         let n = 0;
         for (const item of items) {
           const had = db.prepare('SELECT id, created_at FROM ledger_items WHERE user_id=? AND kind=? AND period=?').get(userId, item.kind, item.period);
@@ -802,7 +848,7 @@ function createSqliteStore(file, opts) {
       });
     },
     deleteLedger(userId, kind, period) { const ok = db.prepare('DELETE FROM ledger_items WHERE user_id=? AND kind=? AND period=?').run(userId, kind, period).changes > 0; if (ok) log(userId, 'ledger.delete'); return ok; },
-    clearLedger(userId) { const n = db.prepare('DELETE FROM ledger_items WHERE user_id=?').run(userId).changes; log(userId, 'ledger.clear', { n }); return n; },
+    clearLedger(userId) { mustUser(userId); const n = db.prepare('DELETE FROM ledger_items WHERE user_id=?').run(userId).changes; log(userId, 'ledger.clear', { n }); return n; },
     // ---- 日语考试的计划和成绩（exam_plans、exam_results） ----
     // 留痕只记动作（exam.plan.save 等），不记考试名、日期、级别
     listExamPlans(userId) { return db.prepare('SELECT * FROM exam_plans WHERE user_id=? ORDER BY created_at, id').all(userId).map(eprow); },
@@ -810,6 +856,7 @@ function createSqliteStore(file, opts) {
     // p：{ examId, sessionId, target, dates }；超过 max 份抛 409
     addExamPlan(userId, p, max) {
       return this.tx(() => {
+        mustUser(userId);
         if (max && db.prepare('SELECT COUNT(*) AS n FROM exam_plans WHERE user_id=?').get(userId).n >= max) throw Object.assign(new Error('考试计划最多存 ' + max + ' 份，请先删掉不需要的'), { status: 409 });
         const id = crypto.randomUUID(), t = now();
         db.prepare('INSERT INTO exam_plans (id, user_id, exam_id, session_id, target, dates, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)').run(id, userId, p.examId, p.sessionId || null, p.target || null, JSON.stringify(p.dates || {}), t, t);
@@ -828,6 +875,7 @@ function createSqliteStore(file, opts) {
     // r：{ examId, takenOn, sessionId, level, score, passed, certOn, note }；超过 max 条抛 409
     addExamResult(userId, r, max) {
       return this.tx(() => {
+        mustUser(userId);
         if (max && db.prepare('SELECT COUNT(*) AS n FROM exam_results WHERE user_id=?').get(userId).n >= max) throw Object.assign(new Error('考试记录最多存 ' + max + ' 条，请先删掉不需要的'), { status: 409 });
         const id = crypto.randomUUID(), t = now();
         db.prepare('INSERT INTO exam_results (id, user_id, exam_id, taken_on, session_id, level, score, passed, cert_on, note, applied, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?)').run(id, userId, r.examId, r.takenOn || null, r.sessionId || null, r.level || null, r.score == null ? null : r.score, r.passed, r.certOn || null, r.note || null, t, t);
@@ -1107,6 +1155,7 @@ function createSqliteStore(file, opts) {
     addInquiry(userId, q) {
       const id = crypto.randomUUID(), t = now(); // 咨询的时间和“要通知”的起点用同一个时刻，通知统计的时间段才一定包含这一条
       this.tx(() => {
+        mustUser(userId);
         db.prepare('INSERT INTO inquiries (id,user_id,provider_id,node_id,category,summary,consent_at,status,created_at,form_draft_id,form_snapshot,last_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)').run(id, userId, q.providerId, q.nodeId || null, q.category, q.summary, t, 'sent', t, q.formDraftId || null, q.formSnapshot ? JSON.stringify(q.formSnapshot) : null, t);
         if (db.prepare('SELECT 1 FROM provider_contacts WHERE provider_id=? AND notify_on=1 AND bounced_at IS NULL').get(q.providerId)) {
           db.prepare('INSERT INTO provider_notices (provider_id,pending_since) VALUES (?,?) ON CONFLICT(provider_id) DO UPDATE SET pending_since=COALESCE(pending_since, excluded.pending_since)').run(q.providerId, t);
@@ -1131,6 +1180,7 @@ function createSqliteStore(file, opts) {
     // ---- 文书准备 ----
     // max：同 addEvent（满了抛 409）
     createFormDraft(userId, formId, checkedOn, vals, max) {
+      mustUser(userId);
       if (max && this.countFormDrafts(userId) >= max) throw Object.assign(new Error('文书准备最多存 ' + max + ' 份，请先删掉不需要的'), { status: 409 });
       const id = crypto.randomUUID(), t = now();
       db.prepare('INSERT INTO form_drafts (id,user_id,form_id,form_checked_on,vals,judgment,created_at,updated_at,version) VALUES (?,?,?,?,?,?,?,?,0)').run(id, userId, formId, checkedOn, JSON.stringify(vals || {}), '{}', t, t);
@@ -1169,6 +1219,7 @@ function createSqliteStore(file, opts) {
     },
     // 等用户确认的稿（见建表处的说明）
     addFormPending(userId, draftId, field, payload) {
+      mustUser(userId);
       const id = crypto.randomUUID();
       db.prepare('INSERT INTO form_pending (id,user_id,draft_id,field,payload,created_at) VALUES (?,?,?,?,?,?)').run(id, userId, draftId || null, field, JSON.stringify(payload), now());
       return id;
@@ -1204,32 +1255,46 @@ function createSqliteStore(file, opts) {
     },
     // 核对的留痕记在发咨询的用户名下（删除账号时一起清空详情）
     getFormReview(inquiryId) { const r = db.prepare('SELECT * FROM form_reviews WHERE inquiry_id=?').get(inquiryId); return r ? rrow(r) : null; },
+    // 保存核对。查和写在同一个方法里：咨询是这家服务商的、还在、没结束，而且核对还没确认过，才写；不行返回 null、什么都不写
+    // （服务器按原因答 404 或 409）。原来这些检查在调用方，和写入隔着几次 await：删号、结束咨询、另一个标签页的确认都可能插进来
     saveFormReview(inquiryId, providerId, r) {
-      db.prepare('INSERT INTO form_reviews (inquiry_id,provider_id,fields,judgment,note,updated_at) VALUES (?,?,?,?,?,?) ON CONFLICT(inquiry_id) DO UPDATE SET fields=excluded.fields, judgment=excluded.judgment, note=excluded.note, updated_at=excluded.updated_at')
-        .run(inquiryId, providerId, JSON.stringify(r.fields), JSON.stringify(r.judgment), r.note || null, now());
-      touchInquiry(inquiryId);
-      log(inqUser(inquiryId), 'form.review.save', { id: inquiryId });
-      return this.getFormReview(inquiryId);
+      return this.tx(() => {
+        const i = db.prepare('SELECT user_id, status FROM inquiries WHERE id=? AND provider_id=?').get(String(inquiryId), providerId);
+        if (!i || i.status === 'closed') return null;
+        if (db.prepare('INSERT INTO form_reviews (inquiry_id,provider_id,fields,judgment,note,updated_at) VALUES (?,?,?,?,?,?) ON CONFLICT(inquiry_id) DO UPDATE SET fields=excluded.fields, judgment=excluded.judgment, note=excluded.note, updated_at=excluded.updated_at WHERE form_reviews.confirmed_at IS NULL')
+          .run(String(inquiryId), providerId, JSON.stringify(r.fields), JSON.stringify(r.judgment), r.note || null, now()).changes !== 1) return null;
+        touchInquiry(String(inquiryId));
+        log(i.user_id, 'form.review.save', { id: String(inquiryId) });
+        return this.getFormReview(String(inquiryId));
+      });
     },
-    // by：确认那一刻的服务商资料副本 { providerId, name, licenseNo, licenseBody }。没确认过才写，返回是否写上
+    // by：确认那一刻的服务商资料副本 { providerId, name, licenseNo, licenseBody }。没确认过、咨询没结束才写，返回是否写上
     confirmFormReview(inquiryId, by) {
       const t = now();
+      const i = db.prepare('SELECT status FROM inquiries WHERE id=?').get(inquiryId);
+      if (!i || i.status === 'closed') return false;
       const ok = db.prepare('UPDATE form_reviews SET confirmed_at=?, confirmed_by=?, attested_at=?, updated_at=? WHERE inquiry_id=? AND confirmed_at IS NULL').run(t, JSON.stringify(by), t, t, inquiryId).changes === 1;
       if (ok) { touchInquiry(inquiryId); log(inqUser(inquiryId), 'form.review.confirm', { id: inquiryId }); }
       return ok;
     },
     unconfirmFormReview(inquiryId) {
+      if (!db.prepare('SELECT 1 FROM inquiries WHERE id=?').get(inquiryId)) return false;
       const ok = db.prepare('UPDATE form_reviews SET confirmed_at=NULL, confirmed_by=NULL, attested_at=NULL, updated_at=? WHERE inquiry_id=? AND confirmed_at IS NOT NULL').run(now(), inquiryId).changes === 1;
       if (ok) { touchInquiry(inquiryId); log(inqUser(inquiryId), 'form.review.unconfirm', { id: inquiryId }); }
       return ok;
     },
     // last_at：最后一次动静，咨询按它保存 24 个月（RETENTION.inquiryMonths）
-    setInquiryStatus(id, status) { db.prepare('UPDATE inquiries SET status=?, last_at=? WHERE id=?').run(status, now(), id); },
+    // 改状态。viewed 只从 sent 改（已经回复、已经结束的不退回“已读”）：查和改是同一条语句，几台机器同时点也一样
+    setInquiryStatus(id, status) { db.prepare('UPDATE inquiries SET status=?, last_at=? WHERE id=?' + (status === 'viewed' ? " AND status='sent'" : '')).run(status, now(), id); },
+    // 服务商回复：咨询已经结束的不收（返回 false，什么都不写），和改状态在同一个事务里（同时点“结束”和“回复”时不会把结束的咨询改回“已回复”）
     addReply(inquiryId, text) {
       const t = now();
-      db.prepare('INSERT INTO replies VALUES (?,?,?,?)').run(crypto.randomUUID(), inquiryId, text, t);
-      db.prepare("UPDATE inquiries SET status='replied', last_at=? WHERE id=?").run(t, inquiryId);
-      log(null, 'inquiry.reply', { id: inquiryId });
+      return this.tx(() => {
+        if (db.prepare("UPDATE inquiries SET status='replied', last_at=? WHERE id=? AND status<>'closed'").run(t, inquiryId).changes !== 1) return false;
+        db.prepare('INSERT INTO replies VALUES (?,?,?,?)').run(crypto.randomUUID(), inquiryId, text, t);
+        log(null, 'inquiry.reply', { id: inquiryId });
+        return true;
+      });
     },
     // ---- 有名字的事务方法：调用方原来自己开事务的几处（第 1a 阶段第 ② 项），都挪到这里 ----
     // 回调参数（mailFor、mail、render）必须是纯函数：只拼文字，不碰 store（见文件开头第 4 条）。
@@ -1238,8 +1303,12 @@ function createSqliteStore(file, opts) {
       return this.tx(() => { const id = this.createChallenge(c, ttlMs); if (mail) this.enqueueMail(mail); else this.enqueuePad(); return id; });
     },
     // 用邮箱找回登录：发新令牌，并在同一个事务里排一封“有新设备登录”的通知。mail：{ userId, kind, to, subject, body }
-    createSessionWithMail(userId, via, mail) {
-      return this.tx(() => { const token = this.createSession(userId, via); this.enqueueMail(mail); return token; });
+    // email（可选）：找回登录时要求这个邮箱此刻仍绑在这个账号上（发码之后解除了绑定、换了邮箱、删了账号的不发令牌），查和发在同一个事务里；不是的话返回 null
+    createSessionWithMail(userId, via, mail, email) {
+      return this.tx(() => {
+        if (email != null && this.userByEmail(email) !== userId) return null;
+        const token = this.createSession(userId, via); this.enqueueMail(mail); return token;
+      });
     },
     // 提交入驻申请并排一封“已收到”的邮件（同一个事务）。mailFor(ref) 返回 { subject, body }。
     // 事务里再查一次：这个邮箱已经有审核中或等修改的申请、或已经是服务商的联系邮箱时什么都不写，返回 { conflict: 'open' 或 'provider' }
@@ -1346,6 +1415,41 @@ function createSqliteStore(file, opts) {
       });
     },
     // 写一条不属于任何用户的留痕（只写编号和动作，不写邮箱、令牌、验证码）
+    // ---- 已经标完成的任务改“办完的日期”（PUT …/tasks/:id/done 带 on）：只在 users.done 里此刻仍是完成时改（另一台设备刚取消了的不再写回）。
+    // 期限（due_on）沿用原来记的；返回改了没有
+    redateDone(userId, nodeId, doneOn) {
+      return this.tx(() => {
+        const done = doneOf(userId);
+        if (!done || !done[nodeId]) return false;
+        db.prepare('INSERT INTO done_log (user_id, node_id, done_on, due_on) VALUES (?,?,?,NULL) ON CONFLICT (user_id, node_id) DO UPDATE SET done_on=excluded.done_on').run(userId, nodeId, doneOn);
+        return true;
+      });
+    },
+    // ---- 助手的租约和预留的花费（chat_leases，1a 第 ④ 项）。几台应用机共用一个库时也只有一句在答 ----
+    // 占下这个账号的“正在回答”：没有人占着、或者占着的已经过期（expires_at 到了）就占下，返回 true；有人占着且没过期返回 false。
+    // holder：这一句的随机编号（放开、预留花费都要对上它）；ttlMs：多久以后作废，要比一句话最长的回答时间（总时限）长。
+    claimChat(userId, holder, ttlMs) {
+      return this.tx(() => {
+        mustUser(userId);
+        const t = clock(), exp = t + Math.max(CHAT_LEASE_MIN_MS, ttlMs | 0);
+        return db.prepare('INSERT INTO chat_leases (user_id, holder, reserve_micro, expires_at, created_at) VALUES (?,?,0,?,?) ON CONFLICT (user_id) DO UPDATE SET holder=excluded.holder, reserve_micro=0, expires_at=excluded.expires_at, created_at=excluded.created_at WHERE chat_leases.expires_at<=?')
+          .run(userId, String(holder), exp, now(), t).changes === 1;
+      });
+    },
+    // 判断这一句能不能答，能的话预留花费（一步做完，几台应用机同时来也是一个一个判断）。
+    // decide(spend) 是纯函数（src/aicost.js 的 decide），spend：{ day, month, user, reserved }，reserved 是别的正在答的句子（没过期的租约）预留的花费合计；
+    // 返回 decide 的结果；结果是 ok 时把这一句的 reserve_micro 记成 reserveMicro（租约还是 holder 的才记）。
+    admitChat(userId, holder, day, monthStart, decide, reserveMicro) {
+      return this.tx(() => {
+        const t = clock();
+        const reserved = db.prepare('SELECT COALESCE(SUM(reserve_micro), 0) AS n FROM chat_leases WHERE expires_at>? AND NOT (user_id=? AND holder=?)').get(t, userId, String(holder)).n;
+        const dec = decide(Object.assign(this.aiSpend(day, monthStart, userId), { reserved }));
+        if (dec && dec.ok) db.prepare('UPDATE chat_leases SET reserve_micro=? WHERE user_id=? AND holder=?').run(Math.max(0, Math.round(reserveMicro || 0)), userId, String(holder));
+        return dec;
+      });
+    },
+    // 答完（或出错、被拒）放开：只删 holder 对得上的那一行（过期后已经被别的请求接手的不动）。返回删了没有
+    releaseChat(userId, holder) { return db.prepare('DELETE FROM chat_leases WHERE user_id=? AND holder=?').run(userId, String(holder)).changes === 1; },
     audit(action, detail) { log(null, action, detail); },
     // 留痕记录（测试和运维排查用，不经接口对外）
     auditRows() { return db.prepare('SELECT at, user_id AS userId, action, detail FROM audit ORDER BY id').all(); },
@@ -1374,6 +1478,9 @@ function createSqliteStore(file, opts) {
     },
     // 建表语句里的全部表和索引的名字（备份的核对用：备份里应当一个不少）
     schemaNames() { return SCHEMA_NAMES.slice(); },
+    // 等库打开好（命令行的定时任务先调它，打不开时说清楚原因后退出）。SQLite 在 createStore 时已经同步打开，打不开当场就抛错，这里什么都不做；
+    // store-pg 的同名方法等连上数据库、迁移做完
+    ready() {},
     close() { db.close(); }
   };
 

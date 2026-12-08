@@ -2,8 +2,15 @@
 # 用法（详见 docs/ops.md）：
 #   cp deploy/env.example deploy/.env && chmod 600 deploy/.env   # 填好
 #   docker compose up -d --build
-#   docker compose exec app node tools/backup.js                 # 备份（主机的 cron 每天跑）
-# 两个容器的日志都交给主机的 journald：请求日志里有截短的来源地址，隐私政策第 2 条写的是保存 90 天。
+#   docker compose exec app node tools/backup.js                 # 备份（SQLite 时；主机的 cron 每天跑）
+# 两个可选的部分（profile，不加 --profile 时不起）：
+#   --profile worker：单独的定时任务进程（worker，同一个镜像跑 node src/jobs.js）。PostgreSQL 时是常驻的 pg-boss 工作者，
+#                     这时 deploy/.env 里设 JOBS_IN_WEB=0（网页进程不再当工作者）；SQLite 时不用它（用主机的 cron，docs/ops.md“定时任务”）。
+#   --profile pg：本机开发用的 PostgreSQL 16（postgres），数据在卷 pgdata。正式环境用托管 PG（sslmode=verify-full，docs/ops.md“PostgreSQL”），不起这个。
+#                 这时 deploy/.env 里设 PG_DEV_PASSWORD（随机生成，并用 --env-file deploy/.env 启动）和
+#                 DATABASE_URL=postgres://zairyu:同一个密码@postgres:5432/zairyu?sslmode=disable（只在 compose 的内部网络里，不对外开端口）。
+#   例：docker compose --profile pg --profile worker up -d --build
+# 全部容器的日志都交给主机的 journald：请求日志里有截短的来源地址，隐私政策第 2 条写的是保存 90 天。
 # Docker 自己的 json-file 只能按大小轮换、没有按时间删，所以改用 journald，由主机上的 deploy/journald-zairyu.conf
 # （MaxRetentionSec=89day、MaxFileSec=1day，装法见 docs/ops.md“部署”第 1 步）按时间删。cache-disabled：不再另存一份本地缓存（那份也只按大小轮换）。
 x-logging: &logging
@@ -25,6 +32,11 @@ services:
       BACKUP_DIR: /backups
       TRUST_PROXY: "1"          # 前面只有一层 Caddy；来源地址取 X-Forwarded-For 的最后一段
       SHUTDOWN_TIMEOUT_MS: "25000"
+    # 本机的 postgres（--profile pg）起了就等它健康再起；没起（用 SQLite 或托管 PG）时不等
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
     # 根目录只读；SQLite 的临时文件和 Node 的临时文件写 /tmp
     read_only: true
     tmpfs:
@@ -32,6 +44,10 @@ services:
     volumes:
       - appdata:/data
       - backups:/backups
+      # 托管 PG 的 CA 文件（DATABASE_URL 里 sslrootcert=/run/secrets/db-ca.pem 指的就是它）：deploy/.env 里设 DB_CA_FILE=./deploy/db-ca.pem
+      # （放云厂商的根证书包，见 docs/ops.md“PostgreSQL”），并用 --env-file deploy/.env 启动。没设时挂一个空文件（/dev/null）：
+      # SQLite 和本机的 --profile pg 用不到它；DATABASE_URL 要它却没设时，应用启动时报一行“CA 文件是空的”退出，不会悄悄不校验
+      - ${DB_CA_FILE:-/dev/null}:/run/secrets/db-ca.pem:ro
     # 只给 Caddy 连，不对外开端口
     expose:
       - "8787"
@@ -42,6 +58,70 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    logging: *logging
+
+  # 单独的定时任务进程（--profile worker，只在 PostgreSQL 时用；SQLite 时 npm run jobs 跑一轮就退出，用主机的 cron）。PostgreSQL：常驻的 pg-boss 工作者（src/queue.js），可以起几个，每一轮只跑一次；
+  # SIGTERM 时做完手上的那一轮再退出。环境变量和 app 一样（所有进程的定时设置要一致：REMINDERS_ENABLED、REMINDER_INTERVAL_MIN、REMINDER_HOUR）。
+  worker:
+    profiles: ["worker"]
+    image: zairyu-navi:${APP_VERSION:-latest}
+    restart: unless-stopped
+    command: ["node", "src/jobs.js"]
+    env_file: deploy/.env
+    environment:
+      DB_FILE: /data/zairyu.db
+      SHUTDOWN_TIMEOUT_MS: "25000"
+    depends_on:
+      app:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+        required: false
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    volumes:
+      # 和 app 一样的 CA 文件（DB_CA_FILE）
+      - ${DB_CA_FILE:-/dev/null}:/run/secrets/db-ca.pem:ro
+    # 没有 HTTP：镜像里的存活检查（/api/health）不适用。工作者是否在跑看 pg-boss 的 instance 表的心跳（docs/ops.md“PostgreSQL”）
+    healthcheck:
+      disable: true
+    stop_grace_period: 35s
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *logging
+
+  # 本机开发用的 PostgreSQL 16（--profile pg）。不对外开端口，只在 compose 的内部网络里；密码从 deploy/.env 的 PG_DEV_PASSWORD 来（不写在这里）。
+  # 版本固定到具体的 tag（和 CI、tools/pg-dev.js 用的 16 一致）。正式环境不用它：托管 PG 带多可用区、时间点恢复和异地副本。
+  postgres:
+    profiles: ["pg"]
+    image: postgres:16.15-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: zairyu
+      POSTGRES_DB: zairyu
+      # 没设时官方镜像拒绝初始化（报一行原因退出）。不用 :? 写法：那样不开 pg 这个 profile 时 compose 也会报错
+      POSTGRES_PASSWORD: ${PG_DEV_PASSWORD:-}
+      # 时区和应用无关（应用自己按日本时间算日期，库里存 ISO 文字），设成 UTC 免得看日志时混淆
+      TZ: UTC
+      PGTZ: UTC
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    expose:
+      - "5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zairyu -d zairyu"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    stop_grace_period: 30s
+    # 官方镜像的入口要先改数据目录的属主再降成 postgres 用户，所以不能 cap_drop ALL / 只读根目录
+    security_opt:
+      - no-new-privileges:true
     logging: *logging
 
   caddy:
@@ -66,5 +146,6 @@ services:
 volumes:
   appdata:
   backups:
+  pgdata:
   caddy_data:
   caddy_config:

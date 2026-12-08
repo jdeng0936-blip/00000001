@@ -1,4 +1,4 @@
-// 列出还在用的 SQLite 专用写法（文件:行），给写 store-pg 的人逐条改（docs/tech-stack-options.md 第四节 1a 第 ③ 项）。零依赖。
+// 列出还在用的 SQLite 专用写法（文件:行），给写 store-pg 的人逐条改（docs/tech-stack-options.md 第四节 1a 第 ③ 项）。只用 Node 自带的模块。
 // 用法：node tools/sqlite-constructs.js            打印 Markdown 清单（docs/TODO.md 第 20 条贴的就是它）
 //       node tools/sqlite-constructs.js --comment  打印 src/store.js 开头那段注释的内容
 //       node tools/sqlite-constructs.js --write    把注释写回 src/store.js（SQLITE-LIST-BEGIN 和 SQLITE-LIST-END 之间）

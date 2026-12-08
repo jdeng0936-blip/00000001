@@ -23,6 +23,7 @@ async function start(opts, at) {
   const call = async (method, path, body, token, headers) => {
     const r = await fetch(base + path, { method, headers: Object.assign(body ? { 'content-type': 'application/json' } : {}, token ? { authorization: 'Bearer ' + token } : {}, headers || {}), body: body ? JSON.stringify(body) : undefined });
     const text = await r.text();
+    await app.settle(); // 这个请求排下的邮件（验证码等）先发完再往下读发件箱（PostgreSQL 上发一轮要几次往返，见 src/server.js 的 settle）
     let b = null; try { b = text ? JSON.parse(text) : null; } catch (e) { b = text; }
     return { status: r.status, body: b, headers: r.headers };
   };

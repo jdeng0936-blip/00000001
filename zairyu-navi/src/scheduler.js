@@ -1,4 +1,4 @@
-// 期限提醒邮件的定时任务。零依赖。
+// 期限提醒邮件的定时任务。本文件只用 Node 自带的模块（数据库经 src/store.js）。
 // 做的事：找出同意收提醒的账号，用规则引擎（src/engine.js，日期一律是日本时间的日历日）算出各自的提醒，
 // 到期前 7 天、前 1 天、当天各发一封；同一位用户同一轮里到期的几件事合成一封。
 // 不会重复发：每条提醒的每一档先在 reminder_sends 表里占一行（主键是 账号、提醒、到期日、档），占到了才发；
@@ -131,6 +131,8 @@ if (require.main === module) {
   try { store = createStore(process.env.DB_FILE || path.join(__dirname, '..', 'zairyu.db')); } catch (e) { console.error('提醒邮件：数据库打不开：' + String(e && e.message ? e.message : e).slice(0, 200)); process.exit(1); }
   const sch = createScheduler({ store, appUrl: cfg.appUrl });
   (async () => {
+    // PostgreSQL 在第一次用的时候才连：连不上（地址、密码、网络）时在这里说清楚原因后退出，不打印调用栈
+    try { await store.ready(); } catch (e) { console.error('提醒邮件：数据库打不开：' + String(e && e.message ? e.message : e).slice(0, 200)); process.exit(1); }
     const r = await sch.runOnce();
     let d;
     try { d = await deliverOutbox(store, sender, { prepare: (row) => sch.prepare(row) }); } catch (e) { console.error('提醒邮件：发送时出错：' + String(e && e.message ? e.message : e).slice(0, 200)); process.exit(1); }

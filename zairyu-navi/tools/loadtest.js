@@ -1,4 +1,4 @@
-// 简单的压力测试（npm run loadtest）。零依赖：Node 自带的 fetch、child_process。
+// 简单的压力测试（npm run loadtest）。只用 Node 自带的 fetch、child_process（设了 DATABASE_URL 时起的服务器用 PostgreSQL）。
 // 不给 BASE 时自己起一个 npm start 一样的服务器（子进程，/tmp 下的新库，空闲端口，不写请求日志），跑完关掉并删掉库；
 // 给了 BASE（例如 BASE=http://127.0.0.1:8787）就打那台已经起好的服务器（只打自己建的测试账号，不碰别的数据）。
 // 不调助手接口（不调用真实的模型），不发邮件。

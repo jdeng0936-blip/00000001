@@ -281,7 +281,8 @@ test('删除账号：草稿、等确认的稿、核对记录一起删掉', async
   } finally { s.stop(); }
 });
 
-test('旧库升级：没有文书准备的表和列的库，打开后补上，就绪检查通过', async () => {
+test('旧库升级：没有文书准备的表和列的库，打开后补上，就绪检查通过', async (t) => {
+  if (require('./db-helper').onPg()) { t.skip('只适用于 SQLite：旧的库文件打开时补表、补列；PostgreSQL 没有旧库，表结构按编号迁移（test/store-pg.test.js 的迁移几条）'); return; }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zn-forms-'));
   const file = path.join(dir, 'old.db');
   try {
@@ -401,4 +402,59 @@ test('回归：行政书士标为待补全（todo）的判断栏，用户这边�
     assert.ok(!v.raw.includes('ソフトウェア'), '待补全的文字不给用户');
     assert.doesNotMatch(v.body.sheet, /确认后的全文/); assert.match(v.body.sheet, /行政书士标为待补全.*收入还要补/);
   } finally { s.stop(); }
+});
+
+// 审查 2026-12-08：服务器先查（咨询还在、没结束、没确认过），隔几次 await 才写。另一个标签页的确认、结束咨询、删号插在中间时，
+// 以前照样写进去（确认之后的核对被改掉而确认的时间、声明还留着；删号以后留下一行带用户资料的核对）。现在 store 在写的同一个事务里再查，
+// 服务器按此刻的原因答 409 / 404。这里把 store 的 saveFormReview、confirmFormReview 包一层，在真正写之前做“插进来的那件事”。
+test('回归：保存核对、确认时插进来别的标签页的确认、结束咨询、删号：不写，答 409 / 404，确认之后的核对不被改', async () => {
+  const base = createStore();
+  let before = null;
+  const hook = (fn) => async (...a) => { if (before) { const f = before; before = null; await f(); } return fn(...a); };
+  const store = Object.defineProperty(Object.assign({}, base, { saveFormReview: hook(base.saveFormReview), confirmFormReview: hook(base.confirmFormReview) }), 'schema', { value: base.schema, enumerable: false });
+  const s = await start({ store });
+  try {
+    const setup = async (name) => {
+      const u = await s.newUser(), p = await s.newProvider(name);
+      const d = await seedDraft(store, u.id);
+      const r = await s.call('POST', `/api/users/${u.id}/inquiries`, { consent: true, category: 'gyosei', providerIds: [p.id], formDraftId: d.id, formDraftVersion: d.version }, u.token);
+      assert.equal(r.status, 201, JSON.stringify(r.body));
+      const iid = r.body.ids[0];
+      const W = (m, sub, body) => s.call(m, `/api/provider/inquiries/${iid}/form${sub}`, body, p.token);
+      const g = await W('GET', '');
+      const fields = Object.fromEntries(g.body.snapshot.fields.filter((x) => x.type !== 'sensitive').map((x) => [x.key, { status: 'confirmed' }]));
+      const judgment = Object.fromEntries(g.body.snapshot.judgment.map((x) => [x.key, { status: 'todo', note: '面谈时问' }]));
+      return { u, p, iid, W, fields, judgment };
+    };
+    // ① 另一个标签页先确认了：这次保存不写（以前改掉了已确认的内容，确认时间和声明还留着）
+    const a = await setup('并发确认测试事务所');
+    assert.equal((await a.W('PUT', '/review', { fields: a.fields, judgment: a.judgment })).status, 200);
+    before = async () => { assert.equal(await store.confirmFormReview(a.iid, { providerId: a.p.id, name: 'x', licenseNo: '1', licenseBody: '' }), true); };
+    const r1 = await a.W('PUT', '/review', { fields: a.fields, judgment: a.judgment, note: '确认之后又改' });
+    assert.deepEqual([r1.status, r1.body.error], [409, '已经确认过；要修改请先撤销确认']);
+    const rv = await store.getFormReview(a.iid);
+    assert.ok(rv.confirmedAt); assert.equal(rv.note, '', '确认过的核对没被改（备注还是空的）');
+    // ② 同时结束了咨询：保存和确认都不写，答“已经结束”
+    const b = await setup('并发结束测试事务所');
+    assert.equal((await b.W('PUT', '/review', { fields: b.fields, judgment: b.judgment })).status, 200);
+    before = () => store.setInquiryStatus(b.iid, 'closed');
+    const r2 = await b.W('PUT', '/review', { fields: b.fields, judgment: b.judgment, note: '结束之后' });
+    assert.deepEqual([r2.status, r2.body.error], [409, '这条咨询已经结束']);
+    assert.equal((await store.getFormReview(b.iid)).note, '');
+    const b2 = await setup('并发结束确认测试事务所');
+    assert.equal((await b2.W('PUT', '/review', { fields: b2.fields, judgment: b2.judgment })).status, 200);
+    before = () => store.setInquiryStatus(b2.iid, 'closed');
+    const r3 = await b2.W('POST', '/confirm', { attest: true });
+    assert.deepEqual([r3.status, r3.body.error], [409, '这条咨询已经结束']);
+    assert.equal((await store.getFormReview(b2.iid)).confirmedAt, null, '结束的咨询没被确认');
+    // ③ 同时删了号：不留下带用户资料的核对，答 404
+    const c = await setup('并发删号测试事务所');
+    before = () => store.deleteUser(c.u.id);
+    const r4 = await c.W('PUT', '/review', { fields: c.fields, judgment: c.judgment, note: '王小明 東京都…' });
+    assert.deepEqual([r4.status, r4.body.error], [404, '这条咨询没有附文书准备']);
+    assert.equal(await store.getFormReview(c.iid), null, '删号以后没有留下核对');
+    // store 本身：咨询不是这家的、不在了，返回 null
+    assert.equal(await store.saveFormReview(a.iid, 'other-provider', { fields: {}, judgment: {}, note: '' }), null);
+    assert.equal(await store.saveFormReview(c.iid, c.p.id, { fields: {}, judgment: {}, note: '' }), null);
+  } finally { await s.stop(); }
 });
