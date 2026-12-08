@@ -55,3 +55,45 @@
 - 没有 API key，提示缓存的命中率和省下的钱没测；只跑了 `eval:dry`。
 - 考试的费用和日期没对照官网核实，全部标“待核实”。
 - 压测只是 4 核机器上 10 秒的短跑，改异步前后每秒请求数和 p95 在误差内。
+
+---
+
+# 第二次人工审代码：方案 H 第二阶段 PostgreSQL（2026-12-08）
+
+范围：`b3717d9` 到本阶段最终提交。看改动：`git diff b3717d9 -- zairyu-navi .github`。合计 64 个文件，加 6,112 行、删 372 行；其中约 2,000 行是新测试，291 行是 `package-lock.json`。
+状态：本机 SQLite 和 PostgreSQL 两种库、日本时间和世界标准时间都全绿；GitHub Actions 9 个任务全部通过（提交 `9dbc223`）。**还没有人审过。**
+
+## 分工（★ = 事务、并发、搬数据，两个人各审一遍，E4 必审）
+
+### E1 数据层（★ 约 1,700 行）
+
+| 文件 | 行数 | 看什么 |
+|---|---|---|
+| ★ `src/store-pg.js` | +1,480 | 文件头列出的每处“先查再写”和用的办法（`FOR UPDATE`、带条件的 `UPDATE … RETURNING`、`ON CONFLICT`、`pg_advisory_xact_lock`）；事务里不能等外部调用（发信、模型）；40001/40P01 有限次重试；连接断开不让进程崩；`DATABASE_URL` 密码不进日志和报错。**还是一个文件，计划写的是按业务拆开，留到 12-22 重新定基线时决定** |
+| ★ `src/pg/001_init.sql`、`002_chat_leases.sql`、`003_inquiry_children_fk.sql`、`src/pg/migrate.js` | +154 | 表、索引和 SQLite 一一对应；外键 `ON DELETE CASCADE`；迁移用咨询锁只跑一次、改过的迁移文件被拒绝 |
+| `src/store-common.js`、`src/store.js` | +350 / −155 | 从 SQLite 版抽出的公共部分；按 `DATABASE_URL` 选库 |
+| `test/store-parity.test.js`、`test/store-scenario.js` | +484 | 281 步同样的操作在两种库上结果逐条相同 |
+
+### E2 基础设施（约 900 行）
+
+| 文件 | 行数 | 看什么 |
+|---|---|---|
+| ★ `src/queue.js`、`src/jobs.js` | +292 / −11 | pg-boss：多台机器每次只跑一遍、失败重试、任务里只放编号不放邮箱和内容；两个数据库账号（`migrator`、`app`）和 `pgboss` schema 的归属 |
+| ★ `tools/migrate-sqlite-to-pg.js` | +197 | 目标库非空就拒绝、逐表校验行数和校验和、不往 64MB 的 tmpfs 里复制 |
+| `.github/workflows/zairyu-navi.yml` | +170 | 权限只读、第三方 action 固定到提交号（来源和发布日期请人工核对）、令牌不留在工作目录、`npm ci --ignore-scripts` |
+| `Dockerfile`、`compose.yaml`、`deploy/env.example`、`tools/pg-dev.js`、`tools/db-migrate.js` | — | `npm ci --omit=dev`；CA 证书挂载；不加 `sslmode` 不让连（强制 TLS）。**没有 Docker 守护进程，镜像没真正构建过** |
+| `docs/ops.md` 第 11 节 | +101 | 托管 PostgreSQL 的设置：时间点恢复和大阪副本 14 天、`verify-full`、连接池大小、恢复演练 |
+
+### E3 / E4
+
+| 文件 | 行数 | 看什么 |
+|---|---|---|
+| ★ `src/server.js`、`src/aicost.js` | +117 / −45 | 跨机器的“一个账号同时只答一句”（`chat_leases` 租约，崩了到期自动放）；AI 花费每次先预留 `AI_RESERVE_USD`（默认 0.5 美元），全站超出上限最多是“正在答的句数 × 预留额”；请求里带 U+0000 字符一律 400 |
+| ★ `test/pg-concurrency.test.js`、`test/pg-jobs.test.js` | +911 | 两个网页服务加一个任务进程同库对压；名额、聊天位、发信这几项演示过“改坏就报错” |
+
+## 已知还没做的（不用在审查里报）
+
+- 云上的部分都还没做：托管 PostgreSQL、真实 CA 的 `verify-full`、多可用区切换后重连、时间点恢复和大阪恢复演练。要等负责人开云账号。
+- PostgreSQL 上没做压测，100 万用户的模拟数据也没跑。每小时的提醒任务还会扫描全部开了提醒的用户，规模大了要分批（TODO 第 22 条）。
+- 删掉的数据在 PostgreSQL 上要等 VACUUM 才真正从磁盘上清掉，要不要定期 VACUUM 或按列加密，待定。
+- 发信的防重复（Idempotency-Key、固定 Message-ID）要看选的邮件服务商支不支持。
