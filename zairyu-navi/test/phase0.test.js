@@ -16,7 +16,7 @@ const createEngine = require('../src/engine');
 
 const DAY = 864e5;
 const tmpDb = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'zn-p0-')), 'z.db');
-const NEW_INDEXES = ['events_user', 'audit_user', 'audit_action', 'audit_at', 'outbox_user', 'outbox_to', 'outbox_created', 'rate_at', 'inquiries_user', 'inquiries_provider', 'replies_inquiry',
+const NEW_INDEXES = ['outbox_code_body', 'outbox_addr', 'events_user', 'audit_user', 'audit_action', 'audit_at', 'outbox_user', 'outbox_to', 'outbox_created', 'rate_at', 'inquiries_user', 'inquiries_provider', 'replies_inquiry',
   'challenges_user', 'challenges_email', 'challenges_code', 'challenges_expires', 'form_pending_user', 'form_pending_created', 'reminder_due', 'papp_status', 'chat_updated', 'chat_oldest', 'ai_user_spend_day'];
 
 test('索引：旧库（没有新索引、chat_history 没有新列）打开时补上；就绪检查通过；旧的对话行按最后保存的时间记', async (t) => {
@@ -49,46 +49,9 @@ test('索引：旧库（没有新索引、chat_history 没有新列）打开时�
   } finally { await s.close(); }
 });
 
-// PostgreSQL 上同一批语句（src/store-pg.js 里实际用的写法：$1 占位；SQLite 按 rowid 排序、按批删的几句换成 seq 和主键）
-const HOT_PG = [
-  // 删除账号（deleteUser）
-  'SELECT id FROM inquiries WHERE user_id=$1 ORDER BY seq',
-  'DELETE FROM replies WHERE inquiry_id=$1',
-  'DELETE FROM form_reviews WHERE inquiry_id=$1',
-  "UPDATE audit SET detail=NULL WHERE action IN ('inquiry.reply','form.review.save','form.review.confirm','form.review.unconfirm') AND detail=$1",
-  'UPDATE audit SET user_id=NULL, detail=NULL WHERE user_id=$1',
-  'DELETE FROM form_drafts WHERE user_id=$1', 'DELETE FROM form_pending WHERE user_id=$1', 'DELETE FROM inquiries WHERE user_id=$1', 'DELETE FROM events WHERE user_id=$1',
-  'DELETE FROM done_log WHERE user_id=$1', 'DELETE FROM ledger_items WHERE user_id=$1', 'DELETE FROM exam_plans WHERE user_id=$1', 'DELETE FROM exam_results WHERE user_id=$1',
-  'DELETE FROM chat_history WHERE user_id=$1', 'DELETE FROM ai_user_spend WHERE user_id=$1', 'DELETE FROM sessions WHERE user_id=$1',
-  'DELETE FROM email_challenges WHERE user_id=$1', 'DELETE FROM email_challenges WHERE email=$1', 'DELETE FROM outbox WHERE user_id=$1', 'DELETE FROM outbox WHERE to_addr=$1',
-  'DELETE FROM user_emails WHERE user_id=$1', 'DELETE FROM reminder_sends WHERE user_id=$1', 'DELETE FROM users WHERE id=$1',
-  // 日常读写
-  'SELECT id, type, date, note, done_on AS "doneOn" FROM events WHERE user_id=$1 ORDER BY date, seq',
-  'SELECT text, created_at AS "createdAt" FROM replies WHERE inquiry_id=$1 ORDER BY created_at, seq',
-  'SELECT COUNT(*) AS n FROM inquiries WHERE provider_id=$1 AND created_at>=$2 AND created_at<=$3',
-  'SELECT id FROM email_challenges WHERE code_hash=$1 AND purpose=$2 AND user_id=$3 AND email=$4 AND used_at IS NULL AND expires_at>$5',
-  "SELECT id FROM outbox WHERE user_id=$1 AND kind='reminder' AND status='queued' ORDER BY seq",
-  "SELECT id FROM outbox WHERE status='queued' AND next_try_at<=$1 ORDER BY next_try_at, created_at, seq LIMIT 1 FOR UPDATE SKIP LOCKED",
-  'SELECT COUNT(*) AS n, MIN(at) AS first FROM rate_events WHERE bucket=$1 AND at>$2',
-  'SELECT * FROM exam_plans WHERE user_id=$1 ORDER BY created_at, id', 'SELECT * FROM exam_results WHERE user_id=$1',
-  'SELECT SUM(cost_micro) AS n FROM ai_usage WHERE day>=$1 AND day<=$2', 'SELECT cost_micro AS n FROM ai_user_spend WHERE user_id=$1 AND day=$2',
-  // 定期清理（purgeExpired）
-  'DELETE FROM email_challenges WHERE expires_at<$1', 'DELETE FROM rate_events WHERE at<$1',
-  "UPDATE outbox SET body='' WHERE kind='code' AND status<>'queued' AND body<>'' AND created_at<$1",
-  "UPDATE outbox SET body='', to_addr='', headers=NULL WHERE status<>'queued' AND to_addr<>'' AND created_at<$1",
-  'DELETE FROM form_pending WHERE created_at<$1',
-  "DELETE FROM provider_applications WHERE status IN ('rejected','withdrawn') AND updated_at<$1",
-  'DELETE FROM kb_gaps WHERE day<$1',
-  // 保存期限（applyRetention）
-  'DELETE FROM audit WHERE id IN (SELECT id FROM audit WHERE at<$1 LIMIT $2)',
-  "DELETE FROM outbox WHERE id IN (SELECT id FROM outbox WHERE created_at<$1 AND status<>'queued' LIMIT $2)",
-  'DELETE FROM reminder_sends WHERE (user_id, rkey, due, stage) IN (SELECT user_id, rkey, due, stage FROM reminder_sends WHERE due<$1 LIMIT $2)',
-  'DELETE FROM chat_history WHERE user_id IN (SELECT user_id FROM chat_history WHERE updated_at<$1 LIMIT $2)',
-  'SELECT user_id, messages, round_times FROM chat_history WHERE oldest_at<$1 LIMIT $2 FOR UPDATE SKIP LOCKED',
-  'DELETE FROM ai_user_spend WHERE (user_id, day) IN (SELECT user_id, day FROM ai_user_spend WHERE day<$1 LIMIT $2)',
-  'DELETE FROM ai_usage WHERE (day, model) IN (SELECT day, model FROM ai_usage WHERE day<$1 LIMIT $2)',
-  'SELECT id FROM inquiries WHERE last_at<$1 LIMIT $2 FOR UPDATE SKIP LOCKED', 'DELETE FROM inquiries WHERE id=$1'
-];
+// 热点语句（两种写法一一对应）在 tools/hot-queries.js：tools/pg-scale.js 在合成的大库上用同一份清单 EXPLAIN ANALYZE
+const { HOT: HOT_LIST } = require('../tools/hot-queries');
+const HOT_PG = HOT_LIST.map((x) => x[0]);
 
 test('索引：删除账号、定期清理、保存期限、按账号和服务商查的热点语句都走索引（EXPLAIN QUERY PLAN 没有整表扫描）', async () => {
   const file = tmpDb();
@@ -112,45 +75,7 @@ test('索引：删除账号、定期清理、保存期限、按账号和服务�
   }
   createStore(file).close();
   const db = new DatabaseSync(file);
-  const HOT = [
-    // 删除账号（deleteUser）
-    'SELECT id FROM inquiries WHERE user_id=?',
-    'DELETE FROM replies WHERE inquiry_id=?',
-    'DELETE FROM form_reviews WHERE inquiry_id=?',
-    "UPDATE audit SET detail=NULL WHERE action IN ('inquiry.reply','form.review.save','form.review.confirm','form.review.unconfirm') AND detail=?",
-    'UPDATE audit SET user_id=NULL, detail=NULL WHERE user_id=?',
-    'DELETE FROM form_drafts WHERE user_id=?', 'DELETE FROM form_pending WHERE user_id=?', 'DELETE FROM inquiries WHERE user_id=?', 'DELETE FROM events WHERE user_id=?',
-    'DELETE FROM done_log WHERE user_id=?', 'DELETE FROM ledger_items WHERE user_id=?', 'DELETE FROM exam_plans WHERE user_id=?', 'DELETE FROM exam_results WHERE user_id=?',
-    'DELETE FROM chat_history WHERE user_id=?', 'DELETE FROM ai_user_spend WHERE user_id=?', 'DELETE FROM sessions WHERE user_id=?',
-    'DELETE FROM email_challenges WHERE user_id=?', 'DELETE FROM email_challenges WHERE email=?', 'DELETE FROM outbox WHERE user_id=?', 'DELETE FROM outbox WHERE to_addr=?',
-    'DELETE FROM user_emails WHERE user_id=?', 'DELETE FROM reminder_sends WHERE user_id=?', 'DELETE FROM users WHERE id=?',
-    // 日常读写
-    'SELECT id, type, date, note, done_on AS doneOn FROM events WHERE user_id=? ORDER BY date',
-    'SELECT text, created_at AS createdAt FROM replies WHERE inquiry_id=? ORDER BY created_at',
-    'SELECT COUNT(*) AS n FROM inquiries WHERE provider_id=? AND created_at>=? AND created_at<=?',
-    'SELECT id FROM email_challenges WHERE code_hash=? AND purpose=? AND user_id=? AND email=? AND used_at IS NULL AND expires_at>?',
-    "SELECT id FROM outbox WHERE user_id=? AND kind='reminder' AND status='queued'",
-    "SELECT id, user_id FROM outbox WHERE status='queued' AND next_try_at<=? ORDER BY next_try_at, created_at, rowid LIMIT 1",
-    'SELECT COUNT(*) AS n, MIN(at) AS first FROM rate_events WHERE bucket=? AND at>?',
-    'SELECT * FROM exam_plans WHERE user_id=? ORDER BY created_at, id', 'SELECT * FROM exam_results WHERE user_id=?',
-    'SELECT SUM(cost_micro) AS n FROM ai_usage WHERE day>=? AND day<=?', 'SELECT cost_micro AS n FROM ai_user_spend WHERE user_id=? AND day=?',
-    // 定期清理（purgeExpired）
-    'DELETE FROM email_challenges WHERE expires_at<?', 'DELETE FROM rate_events WHERE at<?',
-    "UPDATE outbox SET body='' WHERE kind='code' AND status<>'queued' AND body<>'' AND created_at<?",
-    "UPDATE outbox SET body='', to_addr='', headers=NULL WHERE status<>'queued' AND to_addr<>'' AND created_at<?",
-    'DELETE FROM form_pending WHERE created_at<?',
-    "DELETE FROM provider_applications WHERE status IN ('rejected','withdrawn') AND updated_at<?",
-    'DELETE FROM kb_gaps WHERE day<?',
-    // 保存期限（applyRetention）
-    'DELETE FROM audit WHERE id IN (SELECT id FROM audit WHERE at<? LIMIT ?)',
-    "DELETE FROM outbox WHERE id IN (SELECT id FROM outbox WHERE created_at<? AND status<>'queued' LIMIT ?)",
-    'DELETE FROM reminder_sends WHERE rowid IN (SELECT rowid FROM reminder_sends WHERE due<? LIMIT ?)',
-    'DELETE FROM chat_history WHERE user_id IN (SELECT user_id FROM chat_history WHERE updated_at<? LIMIT ?)',
-    'SELECT user_id, messages, round_times FROM chat_history WHERE oldest_at<? LIMIT ?',
-    'DELETE FROM ai_user_spend WHERE rowid IN (SELECT rowid FROM ai_user_spend WHERE day<? LIMIT ?)',
-    'DELETE FROM ai_usage WHERE rowid IN (SELECT rowid FROM ai_usage WHERE day<? LIMIT ?)',
-    'SELECT id FROM inquiries WHERE last_at<? LIMIT ?', 'DELETE FROM inquiries WHERE id=?'
-  ];
+  const HOT = HOT_LIST.map((x) => x[1]);
   assert.equal(HOT.length, HOT_PG.length, '两边是同一批语句');
   try {
     for (const sql of HOT) {
@@ -160,6 +85,55 @@ test('索引：删除账号、定期清理、保存期限、按账号和服务�
       assert.ok(plan.some((d) => /^SEARCH /.test(d)), '没走索引：' + sql + ' → ' + plan.join(' | '));
     }
   } finally { db.close(); }
+});
+
+// docs/loadtest-2026-12.md：100 万用户的合成库上发件箱 450 万行，定期清理（每分钟）里这两句整表扫，每分钟约 1.3 秒。
+// 上面那条测试是 enable_seqscan=off 时“有索引能用”，看不出这一点（outbox_created 也“能用”，只是 created_at 早于 1 小时几乎是整张表）。
+// 这里按正式库的样子：大多数行已经清过（正文、地址是空的），只有几行要清；不关整表扫描，规划器要选只收没清的行的部分索引（004 号迁移、SQLite 的 lateSql）
+test('索引：定期清理清发件箱正文和地址的两句用部分索引（outbox_code_body、outbox_addr），不扫整张发件箱', async () => {
+  const file = tmpDb();
+  const SQL = [["UPDATE outbox SET body='' WHERE kind='code' AND status<>'queued' AND body<>'' AND created_at<?", 'outbox_code_body'],
+    ["UPDATE outbox SET body='', to_addr='', headers=NULL WHERE status<>'queued' AND to_addr<>'' AND created_at<?", 'outbox_addr']];
+  if (require('./db-helper').onPg()) {
+    const { openRaw, pgSql } = require('./db-helper');
+    const st = createStore(file); await st.readiness(); await st.close();
+    const db = await openRaw(file);
+    try {
+      await db.exec("INSERT INTO outbox (id, user_id, kind, to_addr, subject, body, headers, status, tries, created_at) SELECT 'o' || g, NULL, CASE WHEN g % 4 = 0 THEN 'code' ELSE 'reminder' END, '', 's', '', NULL, 'sent', 1, to_char(timestamp '2026-01-01' + g * interval '1 minute', 'YYYY-MM-DD\"T\"HH24:MI:SS.000\"Z\"') FROM generate_series(1, 20000) g");
+      await db.exec("INSERT INTO outbox (id, user_id, kind, to_addr, subject, body, headers, status, tries, created_at) SELECT 'n' || g, NULL, 'code', 'a@example.invalid', 's', '验证码', NULL, 'sent', 1, '2026-12-01T00:00:00.000Z' FROM generate_series(1, 20) g");
+      await db.exec('ANALYZE outbox');
+      for (const [sql, idx] of SQL) {
+        const plan = (await db.client.query('EXPLAIN (GENERIC_PLAN, FORMAT JSON) ' + pgSql(sql))).rows[0]['QUERY PLAN'][0].Plan;
+        const nodes = [];
+        (function walk(n) { nodes.push(n['Node Type'] + ' ' + (n['Index Name'] || n['Relation Name'] || '')); for (const c of n.Plans || []) walk(c); })(plan);
+        assert.ok(nodes.some((d) => d.endsWith(' ' + idx)), '没用 ' + idx + '：' + nodes.join(' | '));
+        assert.ok(!nodes.some((d) => /^Seq Scan/.test(d)), '整表扫描：' + nodes.join(' | '));
+      }
+    } finally { await db.close(); }
+    return;
+  }
+  createStore(file).close();
+  const db = new DatabaseSync(file);
+  try {
+    for (const [sql, idx] of SQL) {
+      const plan = db.prepare('EXPLAIN QUERY PLAN ' + sql).all().map((r) => r.detail);
+      assert.ok(plan.some((d) => d.includes('USING INDEX ' + idx + ' ')), '没用 ' + idx + '：' + plan.join(' | '));
+    }
+  } finally { db.close(); }
+});
+
+// docs/loadtest-2026-12.md：全站一个桶的限流（chat-all）每次数一个 24 小时的窗口，没 VACUUM 过的行要回表，100 万用户的合成库上 13.5 毫秒，VACUUM 之后 3.3 毫秒
+test('PostgreSQL：限流记录（rate_events）的 autovacuum 设得勤（005 号迁移），index-only scan 不用回表', async (t) => {
+  if (!require('./db-helper').onPg()) { t.skip('只适用于 PostgreSQL：SQLite 没有 VACUUM 的存储参数，也不用回表'); return; }
+  const { openRaw } = require('./db-helper');
+  const file = tmpDb();
+  const st = createStore(file); await st.readiness(); await st.close();
+  const db = await openRaw(file);
+  try {
+    const r = await db.get("SELECT c.reloptions FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=? AND c.relname='rate_events'", db.schema);
+    const o = Object.fromEntries((r.reloptions || []).map((x) => x.split('=')));
+    assert.deepEqual(o, { autovacuum_vacuum_insert_scale_factor: '0', autovacuum_vacuum_insert_threshold: '20000', autovacuum_vacuum_scale_factor: '0.02', autovacuum_analyze_scale_factor: '0.02' });
+  } finally { await db.close(); }
 });
 
 test('定期清理不在网页请求里：找回账号的请求不再顺手清理，maintain()（定时任务）才清理', async () => {

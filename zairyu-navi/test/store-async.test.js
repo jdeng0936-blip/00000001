@@ -13,7 +13,12 @@ const { EVENTS_MAX } = require('../src/validate');
 
 const ROOT = path.join(__dirname, '..');
 const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
-const jsIn = (dir) => fs.readdirSync(path.join(ROOT, dir)).filter((f) => f.endsWith('.js')).map((f) => dir + '/' + f);
+// 目录下（含子目录）的 .js 文件，路径相对项目根目录。src/store/ 下按业务分的块也在里面，新加的文件自动扫到
+const jsIn = (dir) => fs.readdirSync(path.join(ROOT, dir), { recursive: true }).map((f) => String(f).split(path.sep).join('/')).filter((f) => f.endsWith('.js') && !f.split('/').includes('node_modules')).sort().map((f) => dir + '/' + f);
+// SQLite 版的 store：入口 src/store.js 加 src/store/sqlite/ 下的每一块（事务回调必须同步的规则管的就是这些文件）
+const SQLITE_STORE = ['src/store.js', ...jsIn('src/store/sqlite')];
+// PostgreSQL 版的 store：入口 src/store-pg.js 加 src/store/pg/ 下的每一块（事务在连接池的一个连接上，回调可以 await）
+const PG_STORE = ['src/store-pg.js', ...jsIn('src/store/pg')];
 const SYNC = new Set(['rateKey', 'configureListing', 'schemaNames']);
 
 test('store 的接口全部返回 Promise（出错也是被拒绝的 Promise，不同步抛出）；tx 不对外；同步的只有 rateKey、configureListing、schemaNames', async () => {
@@ -145,20 +150,24 @@ test('扫源码：检查本身能抓到 tx 回调里的 await（自测）', () =
   assert.deepEqual(calls.map(badTx), [false, true, true]);
 });
 
-test('扫源码：store.js 里每个 tx 回调都没有 await、不是 async；store.js 以外没有人开事务（不调 tx、不写 BEGIN）', () => {
-  const store = read('src/store.js');
-  const calls = txCalls('src/store.js', store);
-  assert.ok(calls.length >= 25, 'store.js 里的事务：' + calls.length);
+test('扫源码：SQLite 版的 store（src/store.js 和 src/store/sqlite/*.js）里每个 tx 回调都没有 await、不是 async；store 以外没有人开事务（不调 tx、不写 BEGIN）', () => {
+  assert.ok(SQLITE_STORE.length >= 13, 'SQLite 版的文件：' + SQLITE_STORE.join(' '));
+  assert.deepEqual(PG_STORE.map((f) => f.replace(/^src\/store\/pg\//, '')).slice(1), SQLITE_STORE.map((f) => f.replace(/^src\/store\/sqlite\//, '')).slice(1), '两种存储按业务分的文件一一对应');
+  const calls = SQLITE_STORE.flatMap((f) => txCalls(f, read(f)));
+  assert.ok(calls.length >= 25, 'SQLite 版 store 里的事务：' + calls.length);
+  assert.ok(new Set(calls.map((c) => c.file)).size >= 8, '事务分在好几个块里：' + [...new Set(calls.map((c) => c.file))].join(' '));
   const bad = calls.filter(badTx).map((c) => c.file + ':' + c.line);
   assert.deepEqual(bad, [], '事务回调里有 await 或是 async：' + bad.join('、'));
   // 调用方：src、tools、eval、e2e、test 里都不调 .tx(（test 里另开连接模拟“别的进程占着库”时写 BEGIN EXCLUSIVE，不算）
   // tools/sqlite-constructs.js 只是在清单里写着 BEGIN 这几个字（找 SQLite 专用写法用）
-  // src/store-pg.js 是 PostgreSQL 版的 store（事务在连接池的一个连接上，回调可以 await，规则见那个文件开头），src/pg/migrate.js 是它的迁移
+  // src/store-pg.js 和 src/store/pg/*.js 是 PostgreSQL 版的 store（事务在连接池的一个连接上，回调可以 await，规则见 src/store-pg.js 开头），src/pg/migrate.js 是它的迁移
   // tools/migrate-sqlite-to-pg.js 是换库那一次的搬库工具：停掉应用以后在一个 PostgreSQL 事务里整库搬（不经过 store、和请求无关）
-  const files = ['src', 'tools', 'eval', 'e2e', 'test'].flatMap(jsIn).filter((f) => !['src/store.js', 'src/store-pg.js', 'src/pg/migrate.js', 'test/store-async.test.js', 'tools/sqlite-constructs.js', 'tools/migrate-sqlite-to-pg.js'].includes(f));
+  // tools/gen-dataset.js、tools/pg-scale.js 是压测的工具：直接连压测用的库（一批一批灌合成数据、EXPLAIN ANALYZE 的写语句在 BEGIN … ROLLBACK 里），不经过 store
+  const files = ['src', 'tools', 'eval', 'e2e', 'test'].flatMap(jsIn).filter((f) => ![...SQLITE_STORE, ...PG_STORE, 'src/pg/migrate.js', 'test/store-async.test.js', 'tools/sqlite-constructs.js', 'tools/migrate-sqlite-to-pg.js', 'tools/gen-dataset.js', 'tools/pg-scale.js'].includes(f));
+  assert.ok(files.includes('src/server.js') && files.includes('src/store-common.js') && files.includes('test/api.test.js'), '扫的文件里有调用方');
   for (const f of files) {
     const t = read(f);
-    assert.ok(!/\.tx\(/.test(t), f + ' 里还在调 .tx(（事务要放进 store.js 的有名字的方法）');
+    assert.ok(!/\.tx\(/.test(t), f + ' 里还在调 .tx(（事务要放进 store 里有名字的方法，src/store/sqlite/ 和 src/store/pg/ 下同一块的文件）');
     if (!f.startsWith('test/')) assert.ok(!/\bBEGIN\b/.test(t.replace(/^\s*\/\/.*$/gm, '')), f + ' 里自己开了事务');
   }
 });
@@ -169,7 +178,7 @@ test('扫源码：src、tools、eval、e2e 里调用 store 的方法都 await �
   st.close();
   const re = new RegExp('\\b((?:[\\w$]+\\.)*store)\\.(' + names.join('|') + ')\\(', 'g');
   const bad = [];
-  for (const f of ['src', 'tools', 'eval', 'e2e'].flatMap(jsIn).filter((x) => x !== 'src/store.js')) {
+  for (const f of ['src', 'tools', 'eval', 'e2e'].flatMap(jsIn).filter((x) => !SQLITE_STORE.includes(x))) {
     const t = read(f);
     for (const m of t.matchAll(re)) {
       const before = t.slice(Math.max(0, m.index - 12), m.index);
@@ -181,19 +190,43 @@ test('扫源码：src、tools、eval、e2e 里调用 store 的方法都 await �
   assert.deepEqual(bad, [], '没有 await 的 store 调用：\n' + bad.join('\n'));
 });
 
-test('SQLite 专用写法的清单（src/store.js 开头、docs/TODO.md 第 20 条）和代码里的条数一致', () => {
-  const { scan } = require('../tools/sqlite-constructs');
+test('SQLite 专用写法的清单（src/store.js 开头、docs/TODO.md 第 20 条）和代码里的位置逐条一致；扫的是 SQLite 版的全部文件', () => {
+  const { scan, files, KINDS, comment, markdown } = require('../tools/sqlite-constructs');
+  assert.deepEqual(files().filter((f) => f.startsWith('src/')), SQLITE_STORE, '清单扫的就是 SQLite 版 store 的全部文件（入口和每一块）');
   const rows = scan().filter((r) => r.refs.length);
   const head = read('src/store.js').split('SQLITE-LIST-BEGIN')[1].split('SQLITE-LIST-END')[0];
   const todo = read('docs/TODO.md');
-  for (const r of rows) {
-    assert.ok(head.includes('- ' + r.name + '（' + r.refs.length + ' 处）'), 'store.js 开头的清单里 ' + r.name + ' 应为 ' + r.refs.length + ' 处（运行 node tools/sqlite-constructs.js --write）');
-    assert.ok(todo.includes('**' + r.name + '**（' + r.refs.length + ' 处）'), 'docs/TODO.md 第 20 条里 ' + r.name + ' 应为 ' + r.refs.length + ' 处（运行 node tools/sqlite-constructs.js 贴进去）');
+  // 从清单的文字里按种类取出写着的“文件:行”（不是拿扫出来的去清单里找子串：billing.js:20 会被 billing.js:207 冒充，多写的也查不出来）
+  const ref = /(?:src|tools)\/[\w./-]+\.js:\d+/g;
+  const parse = (lines, startRe) => {
+    const got = new Map(); let cur = null;
+    for (const line of lines) {
+      const m = startRe.exec(line);
+      if (m) { cur = KINDS.find((k) => k[0] === m[1]); assert.ok(cur, '清单里有不认识的种类：' + m[1]); got.set(cur[0], { n: +m[2], refs: [] }); }
+      else if (!/^\/\/ {5}/.test(line)) cur = null; // 注释清单的续行以“//     ”开头
+      if (cur) got.get(cur[0]).refs.push(...(line.split(/改法：/)[0].match(ref) || []));
+    }
+    return got;
+  };
+  const inHead = parse(head.split('\n'), /^\/\/ - (.+?)（(\d+) 处）：/);
+  const todoLines = todo.split('SQLite 专用写法（`node tools/sqlite-constructs.js` 生成')[1].split('\n').slice(1);
+  const inTodo = parse(todoLines.slice(0, todoLines.findIndex((l) => !/^\s+- \*\*/.test(l))), /^\s+- \*\*(.+?)\*\*（(\d+) 处）：/);
+  for (const [where, got, fix] of [['src/store.js 开头的清单', inHead, '运行 node tools/sqlite-constructs.js --write'], ['docs/TODO.md 第 20 条', inTodo, '运行 node tools/sqlite-constructs.js 贴进去']]) {
+    assert.deepEqual([...got.keys()], rows.map((r) => r.name), where + '的种类和代码里扫出来的不一样（' + fix + '）');
+    for (const r of rows) {
+      const g = got.get(r.name);
+      assert.equal(g.n, r.refs.length, where + '里 ' + r.name + ' 应为 ' + r.refs.length + ' 处（' + fix + '）');
+      assert.deepEqual(g.refs, [...new Set(r.refs)], where + '里 ' + r.name + ' 的位置和代码里扫出来的不一样（行号过时了，或者多写、少写了：' + fix + '）');
+    }
   }
-  // 清单里每个“文件:行”都确实是那种写法
-  for (const r of rows) for (const ref of new Set(r.refs)) {
-    const [f, n] = ref.split(':');
-    const line = read(f === 'backup.js' ? 'tools/backup.js' : 'src/' + f).split('\n')[+n - 1];
-    assert.ok(line != null && line.length > 0, ref);
+  // 整段文字也和工具生成的一字不差
+  assert.equal(head, '\n' + comment(scan()) + '\n// ', 'src/store.js 开头的清单不是工具生成的样子（运行 node tools/sqlite-constructs.js --write）');
+  for (const line of markdown(scan()).split('\n')) assert.ok(todo.includes('      ' + line + '\n'), 'docs/TODO.md 第 20 条里没有这一行：' + line.slice(0, 60) + '…（运行 node tools/sqlite-constructs.js 贴进去）');
+  // 每个位置那一行确实是那种写法（工具本身的核对）
+  for (const r of rows) for (const x of new Set(r.refs)) {
+    const [f, n] = x.split(':');
+    const line = read(f).split('\n')[+n - 1];
+    const kind = KINDS.find((k) => k[0] === r.name);
+    assert.ok(line != null && new RegExp(kind[1].source).test(line), x + ' 这一行不是 ' + r.name);
   }
 });

@@ -12,9 +12,17 @@ async function engineState(store, u, now) {
   const read = (k) => (store && id && store[k] ? store[k](id) : []);
   // 日语考试的计划和成绩：“日语考试”页、助手的 save_exam_plan、record_exam_result
   const [events, doneLog, ledger, examPlans, examResults] = await Promise.all(['listEvents', 'listDoneLog', 'listLedger', 'listExamPlans', 'listExamResults'].map(read));
-  return { profile: u.profile, done: u.done, plan: u.plan, auth: u.auth, events, doneLog, ledger, examPlans, examResults, now };
+  return stateOf(u, { events, doneLog, ledger, examPlans, examResults }, now);
 }
+// 账号和几张表的行 → 引擎的输入（上面的 engineState 和下面一批一批的 engineStates 共用）
+const stateOf = (u, t, now) => ({ profile: u.profile, done: u.done, plan: u.plan, auth: u.auth, events: t.events, doneLog: t.doneLog, ledger: t.ledger, examPlans: t.examPlans, examResults: t.examResults, now });
 
 async function engineFor(store, u, now) { return createEngine(await engineState(store, u, now)); }
 
-module.exports = { engineState, engineFor };
+// 一批账号（定时提醒按页处理，src/scheduler.js）：store.reminderStates 每张表一条语句读这一批，结果和逐个 engineState 的一样。
+// 返回和 ids 一样长的数组：{ user, engine() }（engine() 才建引擎：一个账号建不成只影响它自己），账号已经不在的是 null
+async function engineStates(store, ids, now) {
+  return (await store.reminderStates(ids)).map((r) => (r ? { user: r.user, engine: () => createEngine(stateOf(r.user, r, now)) } : null));
+}
+
+module.exports = { engineState, engineFor, engineStates };

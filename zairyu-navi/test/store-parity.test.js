@@ -58,7 +58,7 @@ test('两种存储跑同一串操作，每一步的返回值一样（PostgreSQL 
   }
 });
 
-// ---- 同时来的请求：先查再写的几处在 PostgreSQL 上靠锁（src/store-pg.js 开头的清单），结果要和 SQLite（一个方法同步执行完）一样 ----
+// ---- 同时来的请求：先查再写的几处在 PostgreSQL 上靠锁（src/store-pg.js 开头的编号、src/store/pg/ 各块开头的清单），结果要和 SQLite（一个方法同步执行完）一样 ----
 async function concurrency(s) {
   const out = {};
   const settle = async (n, fn) => (await Promise.allSettled(Array.from({ length: n }, (_, i) => fn(i)))).map((r) => (r.status === 'fulfilled' ? { ok: r.value } : { err: r.reason && (r.reason.code || r.reason.status || r.reason.message) }));

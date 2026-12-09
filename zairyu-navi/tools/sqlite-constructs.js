@@ -2,12 +2,15 @@
 // 用法：node tools/sqlite-constructs.js            打印 Markdown 清单（docs/TODO.md 第 20 条贴的就是它）
 //       node tools/sqlite-constructs.js --comment  打印 src/store.js 开头那段注释的内容
 //       node tools/sqlite-constructs.js --write    把注释写回 src/store.js（SQLITE-LIST-BEGIN 和 SQLITE-LIST-END 之间）
-// 只扫直接碰库的文件（src/store.js、tools/backup.js）；整行注释和 SQL 里的 -- 注释不算。test/store-async.test.js 按种类核对条数（不核对行号）。
+// 只扫直接碰库的文件：SQLite 版的入口 src/store.js、按业务分的 src/store/sqlite/*.js（新加的块自动算进来）、tools/backup.js；
+// 整行注释和 SQL 里的 -- 注释不算。位置写成“仓库里的路径:行”（src/store/sqlite/users.js:12）。test/store-async.test.js 从 src/store.js 开头和 docs/TODO.md 第 20 条的清单里按种类取出每个位置，和现扫的逐条比（条数、位置、先后），整段文字也要和这里生成的一样。
 const fs = require('node:fs');
 const path = require('node:path');
 
 const ROOT = path.join(__dirname, '..');
-const FILES = ['src/store.js', 'tools/backup.js'];
+const SQLITE_DIR = 'src/store/sqlite';
+// 每次现扫目录：拆出新的块不用改这里
+const files = () => ['src/store.js', ...fs.readdirSync(path.join(ROOT, SQLITE_DIR)).filter((f) => f.endsWith('.js')).sort().map((f) => SQLITE_DIR + '/' + f), 'tools/backup.js'];
 // [名字, 正则, store-pg 里怎么改]
 const KINDS = [
   ['INSERT OR IGNORE', /INSERT OR IGNORE/g, 'INSERT … ON CONFLICT DO NOTHING；靠 rowCount 判断占到没有'],
@@ -25,7 +28,7 @@ const KINDS = [
 
 function scan() {
   const out = KINDS.map(([name, re, fix]) => ({ name, fix, refs: [] }));
-  for (const f of FILES) {
+  for (const f of files()) {
     const lines = fs.readFileSync(path.join(ROOT, f), 'utf8').split('\n');
     let inList = false;
     lines.forEach((line, i) => {
@@ -33,7 +36,7 @@ function scan() {
       if (/SQLITE-LIST-END/.test(line)) { inList = false; return; }
       const s = line.trim();
       if (inList || s.startsWith('//') || s.startsWith('--')) return;
-      KINDS.forEach(([, re], k) => { const n = (line.match(re) || []).length; for (let j = 0; j < n; j++) out[k].refs.push(path.basename(f) + ':' + (i + 1)); });
+      KINDS.forEach(([, re], k) => { const n = (line.match(re) || []).length; for (let j = 0; j < n; j++) out[k].refs.push(f + ':' + (i + 1)); });
     });
   }
   return out;
@@ -48,9 +51,9 @@ function comment(rows) {
   const out = [];
   for (const r of rows.filter((x) => x.refs.length)) {
     const refs = uniq(r.refs);
-    for (let i = 0; i < refs.length; i += 14) out.push('// ' + (i ? '    ' : '- ' + r.name + '（' + r.refs.length + ' 处）：') + refs.slice(i, i + 14).join(' '));
+    for (let i = 0; i < refs.length; i += 6) out.push('// ' + (i ? '    ' : '- ' + r.name + '（' + r.refs.length + ' 处）：') + refs.slice(i, i + 6).join(' '));
   }
-  out.push('// （以上是 2026-12 的位置；改了 store.js 之后用 node tools/sqlite-constructs.js --write 重新生成。另外：全部语句用 ? 占位，pg 要改成 $1、$2…；布尔值存成 0/1 整数。）');
+  out.push('// （以上是 2026-12 的位置；改了 src/store.js 或 src/store/sqlite/ 之后用 node tools/sqlite-constructs.js --write 重新生成。另外：全部语句用 ? 占位，pg 要改成 $1、$2…；布尔值存成 0/1 整数。）');
   return out.join('\n');
 }
 function writeBack() {
@@ -64,7 +67,7 @@ function writeBack() {
   }
 }
 
-module.exports = { scan, KINDS, FILES };
+module.exports = { scan, KINDS, files, comment, markdown };
 
 if (require.main === module) {
   const arg = process.argv[2];

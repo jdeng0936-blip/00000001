@@ -298,7 +298,7 @@ async function step(name, fn) {
     assert.equal(await p.locator('#chat .pending .pending-ok').count(), 0, '确认以后不能再点一次');
     const prof = (await get()).profile;
     assert.equal(prof.status, prof0.status); assert.equal(prof.exp, prof0.exp, '点了“不用了”的那项没有改');
-    assert.equal((await fetch(`${base}/api/users/${acct.id}/events/${made.id}`, { method: 'DELETE', headers: h })).status, 204);
+    if (made) assert.equal((await fetch(`${base}/api/users/${acct.id}/events/${made.id}`, { method: 'DELETE', headers: h })).status, 204);
     await p.evaluate(() => closeDrawer());
   });
 
@@ -1092,7 +1092,10 @@ async function step(name, fn) {
     const E = `/api/users/${acct.id}/email`;
     // 记一件 10 天前的“换工作”：14 天的期限还剩 4 天（按日本时间的今天算）
     const jstDay = (offset) => new Date(Math.floor((Date.now() + 9 * 3600000) / 86400000) * 86400000 + offset * 86400000).toISOString().slice(0, 10);
-    const made = await (await fetch(`${base}/api/users/${acct.id}/events`, { method: 'POST', headers: h, body: JSON.stringify({ type: 'job_change', date: jstDay(-10) }) })).json();
+    // 前面“记录换工作”那一步留着一件固定日期（2026-11-30）的“换工作”：日本时间 2026-12-10 那天 jstDay(-10) 正好也是 11-30，
+    // 再记一件就是两条一样的期限（以前在这一天一定失败）。已经有同一天的就用它，不另记、最后也不删
+    const had = (await json(`/api/users/${acct.id}/events`, { headers: h })).some((ev) => ev.type === 'job_change' && ev.date === jstDay(-10));
+    const made = had ? null : await (await fetch(`${base}/api/users/${acct.id}/events`, { method: 'POST', headers: h, body: JSON.stringify({ type: 'job_change', date: jstDay(-10) }) })).json();
     const due = (await json(`/api/users/${acct.id}/reminders`, { headers: h })).filter((r) => r.tag === '事件' && r.date === jstDay(4));
     assert.equal(due.length, 1, '应当有一条 4 天后到期的事件期限');
     await p.reload(); await apiReady(p); await go('#reminders');
@@ -1152,7 +1155,7 @@ async function step(name, fn) {
     assert.match(await p.innerText('#rm-mail-state'), /还没有打开/);
     assert.deepEqual([(await run()).users, (await reminderMails()).length], [0, 1], '退订后不再发');
     // 收尾：删掉这件事，后面的步骤不受影响
-    assert.equal((await fetch(`${base}/api/users/${acct.id}/events/${made.id}`, { method: 'DELETE', headers: h })).status, 204);
+    if (made) assert.equal((await fetch(`${base}/api/users/${acct.id}/events/${made.id}`, { method: 'DELETE', headers: h })).status, 204);
   });
 
   await step('条款改版：同意的是旧版本的账号再打开时先弹出重新同意，同意后才进入；服务器记下新版本', async () => {

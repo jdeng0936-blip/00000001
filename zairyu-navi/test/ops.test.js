@@ -441,6 +441,43 @@ test('备份：在线备份成带时间的文件（600 权限），核对通过�
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('升级前做的备份照样核对得过：旧库打开时才补的表和索引（lateSql）备份里可以没有，恢复演练补上；建表语句里的少了照样核对不过', async (t) => {
+  if (onPg()) { t.skip('只适用于 SQLite：npm run backup:verify 只核对 SQLite 的备份文件'); return; }
+  const { DatabaseSync } = require('node:sqlite');
+  const { openSchema } = require('../src/store/sqlite/schema');
+  const ref = new DatabaseSync(':memory:'); const { SCHEMA_NAMES, LATE_NAMES } = openSchema(ref); ref.close();
+  for (const n of ['chat_leases', 'outbox_code_body', 'outbox_addr']) assert.ok(LATE_NAMES.includes(n), n + ' 是旧库打开时才补的');
+  assert.ok(LATE_NAMES.every((n) => SCHEMA_NAMES.includes(n)));
+  const dir = tmp(), dbFile = path.join(dir, 'live.db'), bdir = path.join(dir, 'backups');
+  try {
+    const st = createStore(dbFile); const u = await st.createUser('v'); await st.close();
+    fs.mkdirSync(bdir, { recursive: true });
+    // 做一份“旧版本代码的备份”：去掉 lateSql 里的表和索引（fe98df4 的代码写出的库没有发件箱的两个部分索引）
+    const old = path.join(bdir, 'zairyu-20261201-030000Z.db');
+    fs.copyFileSync(dbFile, old);
+    const db = new DatabaseSync(old);
+    for (const r of db.prepare("SELECT type, name FROM sqlite_master WHERE type IN ('table','index')").all()) if (LATE_NAMES.includes(r.name)) db.exec('DROP ' + (r.type === 'table' ? 'TABLE ' : 'INDEX ') + r.name);
+    db.close();
+    const cfg = backupConfig({ DB_FILE: dbFile, BACKUP_DIR: bdir });
+    const v = await verify(cfg, old);
+    assert.equal(v.ok, true, v.problems.join()); assert.equal(v.restore, true);
+    // 恢复演练只动临时副本：备份文件本身不变（还是没有那几个）
+    const ro = new DatabaseSync(old, { readOnly: true });
+    assert.equal(ro.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name IN ('outbox_code_body','outbox_addr')").get().n, 0); ro.close();
+    // 用现在的代码恢复出来：补上了，数据还在
+    const restored = createStore(old); assert.ok(await restored.getUser(u.id)); assert.equal((await restored.readiness()).ok, true); await restored.close();
+    // 建表语句（schemaSql）里的索引少了：不是旧版本的问题，核对不过
+    const bad = path.join(bdir, 'zairyu-20261202-030000Z.db');
+    fs.copyFileSync(dbFile, bad);
+    const base = SCHEMA_NAMES.filter((n) => !LATE_NAMES.includes(n));
+    const bdb = new DatabaseSync(bad);
+    const idx = bdb.prepare("SELECT name FROM sqlite_master WHERE type='index' AND sql IS NOT NULL").all().map((r) => r.name).find((n) => base.includes(n));
+    assert.ok(idx); bdb.exec('DROP INDEX ' + idx); bdb.close();
+    const vb = await verify(cfg, bad);
+    assert.equal(vb.ok, false); assert.ok(vb.problems.some((p) => p.includes(idx)), vb.problems.join());
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('备份最长保留 14 天：不管 BACKUP_KEEP，文件名上的时间早于 14 天以前的也删掉；--prune 不做备份只删', async (t) => {
   if (onPg()) { t.skip('只适用于 SQLite：备份文件只在 SQLite 部署时有（PostgreSQL 的快照保留期在托管服务上设，docs/ops.md“备份”）'); return; }
   const { spawnSync } = require('node:child_process');

@@ -56,7 +56,7 @@
   `npm run jobs` 输出一行 JSON（`{"msg":"jobs", billing, notify, outbox, retention}`，只有数量）。几种方式同时跑也不会重复发（去重和占位都在库里）。
 
   **PostgreSQL 时（设了 `DATABASE_URL`）不用上面这两行 cron，也不用进程里的定时器**，交给 pg-boss（`src/queue.js`）：五个队列 `zn-notify`（每分钟）、`zn-billing`（每小时第 7 分）、`zn-maintain`（每分钟，清理和保存期限）、`zn-outbox`（每分钟，另外别的任务排了邮件时马上排一次）、`zn-remind`（`REMINDERS_ENABLED=1` 时，按 `REMINDER_INTERVAL_MIN` 换算成日本时间 `REMINDER_HOUR` 点到 23 点的 cron）。`JOBS_IN_WEB=1` 时网页进程同时是工作者；`JOBS_IN_WEB=0` 时起 `worker`（`docker compose --env-file deploy/.env --profile worker up -d worker`，可以起几个）。几台网页机、几个 worker 同时在跑时每一轮只跑一次（定时由 pg-boss 在库里抢租约只排一个任务，任务用 `SKIP LOCKED` 只交给一个工作者，队列策略不让两轮叠在一起），失败的按指数退避重试 3 次（30 秒起、最长 10 分钟），日志只有数量（`{"msg":"job", queue, ms, …}`，出错是 `{"msg":"job.failed", queue, retry, error}`，错误说明去掉邮箱和库的密码）。`npm run jobs -- --once` 照旧只跑一轮就退出（手动补跑）。所有进程的定时设置（`REMINDERS_ENABLED`、`REMINDER_INTERVAL_MIN`、`REMINDER_HOUR`）要一样：每个进程启动时都把定时写进库里，最后启动的那个说了算。
-- **保存期限**（2026-12-08 负责人决定，隐私政策第 6 条；`src/store.js` 的 `RETENTION`、`applyRetention`）：操作记录 13 个月；发件箱的收件地址和正文 30 天清空、整行 13 个月删除（还在排队的不删）；提醒发送记录（`reminder_sends`）到期日以后 13 个月；助手对话每一轮 12 个月（按轮删，最后一次对话超过 12 个月的整行删）；每个账号每天的 AI 花费 2 天；全站每天的 AI 用量和“资料库暂无”统计 400 天；咨询（连同回复和行政书士的核对）在最后一次动静（发出、回复、改状态、核对；`inquiries.last_at`，旧库打开时按发出、最后一条回复、核对的更新时间补）之后 24 个月（“咨询结束后 2 年或删号”）；验证码和限流记录照旧（失效后 24 小时、24 小时）。每批最多 500 行、一个短事务，一轮最多 20 批，删不完的下一轮接着删；日志里写“保存期限：删掉 audit N，…”（只有数量）。按期限删的语句都有索引（`test/phase0.test.js` 用 `EXPLAIN QUERY PLAN` 查）。
+- **保存期限**（2026-12-08 负责人决定，隐私政策第 6 条；`src/store-common.js` 的 `RETENTION`，`src/store/sqlite/maintenance.js` 和 `src/store/pg/maintenance.js` 的 `applyRetention`）：操作记录 13 个月；发件箱的收件地址和正文 30 天清空、整行 13 个月删除（还在排队的不删）；提醒发送记录（`reminder_sends`）到期日以后 13 个月；助手对话每一轮 12 个月（按轮删，最后一次对话超过 12 个月的整行删）；每个账号每天的 AI 花费 2 天；全站每天的 AI 用量和“资料库暂无”统计 400 天；咨询（连同回复和行政书士的核对）在最后一次动静（发出、回复、改状态、核对；`inquiries.last_at`，旧库打开时按发出、最后一条回复、核对的更新时间补）之后 24 个月（“咨询结束后 2 年或删号”）；验证码和限流记录照旧（失效后 24 小时、24 小时）。每批最多 500 行、一个短事务，一轮最多 20 批，删不完的下一轮接着删；日志里写“保存期限：删掉 audit N，…”（只有数量）。按期限删的语句都有索引（`test/phase0.test.js` 用 `EXPLAIN QUERY PLAN` 查）。
 - **助手的花费**（`src/aicost.js`）：每次对话（含工具循环里的几次请求）结束后，按天和模型把请求数、输入、输出、缓存写入、缓存读取的 token 数和按价目表估算的花费记进 `ai_usage`，并记到这个账号当天的花费上（`ai_user_spend`，2 天）；标准输出写一行 `{"msg":"chat.usage", model, downgraded, ok, requests, inputTokens, outputTokens, cacheWriteTokens, cacheReadTokens, usd}`（没有账号、没有内容）。管理后台“AI 花费”页按天看（`GET /api/admin/ai-usage`），包括缓存读取占输入的比例（提示缓存的命中情况，上线后用两周真实数据重算每月的花费）。
 - **限流**（README“写进代码的合规规则”里的“限流”）：次数存在库里的 `rate_events`，重启、发布新版本都不清零，每分钟清掉 24 小时以前的。放在 Caddy 后面要开 `TRUST_PROXY=1`（`compose.yaml` 已开），否则所有人的来源地址都是 Caddy、一起被限。
 
@@ -90,7 +90,7 @@
 用 PostgreSQL（设了 `DATABASE_URL`）时：备份交给托管服务的自动快照和时间点恢复（保留 14 天、复制到大阪的副本 14 天，和隐私政策第 8 条一致；设置和恢复演练见第 11 节“PostgreSQL”），下面的 `npm run backup` 只管 SQLite 的库文件，设了 `DATABASE_URL` 时报一行原因退出。迁移在部署时先跑 `npm run db:migrate`（容器里：`… run --rm app node tools/db-migrate.js`），迁移失败整个回滚，库保持原样。先迁移、后换新版本时，还在跑的旧版本看到库的版本比自己新仍算就绪（`/api/ready` 不摘掉它们），所以一号迁移里只加不删，要删的旧列、旧表等旧版本都换掉后再写下一号。升级 Node、`pg` 或改了 store 之后，除了 `npm test`、`npm run e2e`，还要跑 `npm run test:pg` 和 `npm run e2e:pg`。以下是 SQLite 的做法：
 
 - `npm run backup`（容器里：`docker compose --env-file deploy/.env exec -T app node tools/backup.js`）：SQLite 的 `VACUUM INTO` 在线备份（服务器不用停，备份的是某一刻完整一致的库）到 `BACKUP_DIR`（容器里是 `/backups` 卷）下的 `zairyu-YYYYMMDD-HHMMSSZ.db`（UTC，权限 600），先写临时名、`integrity_check` 通过并落盘后才改名；然后只留最新的 `BACKUP_KEEP` 份（默认 7），并且不管份数、文件名上的时间早于 14 天以前的都删掉（隐私政策第 8 条“备份最长保留 14 天”；备份的 cron 停过、或改成每周一次时，光按份数会留得更久）。输出一行 JSON（文件名、删掉了哪几份、各表行数，没有内容）。
-- `npm run backup:verify [文件]`（容器里：`… exec -T app node tools/backup.js --verify`）：核对最新的一份（或指定的）：只读打开做 `integrity_check`、表和索引一个不少；再复制到临时目录，用现在的代码打开并做就绪检查（恢复演练），副本随后删掉。不过就以退出码 1 结束。
+- `npm run backup:verify [文件]`（容器里：`… exec -T app node tools/backup.js --verify`）：核对最新的一份（或指定的）：只读打开做 `integrity_check`、建表语句（`src/store/sqlite/schema.js` 的 `schemaSql`）里的表和索引一个不少（旧库打开时才补的 `lateSql` 那几个，如 `chat_leases`、发件箱的两个部分索引，升级前做的备份里可以没有）；再复制到临时目录，用现在的代码打开并做就绪检查（恢复演练），副本随后删掉。不过就以退出码 1 结束。
 - `node tools/backup.js --prune`：不做备份，只按上面的规则删（份数和 14 天）。主机的 cron 每小时跑一次：备份的那一条停了或一直失败时，旧的备份也照样到 14 天就删。
 - 主机的 crontab（每天日本时间 4:17 备份并核对；每小时第 23 分按 14 天删；把备份拷到机器外面，例如对象存储，用主机上的工具，不在应用容器里放云凭证）：
 
@@ -186,6 +186,8 @@
 并发 50、20 秒：合计 13742 次、0 个非 2xx、每秒 685.6 次，p50 52.8 ms、p95 207.2 ms、p99 272.3 ms、最大 626 ms（最慢的是 `/index.js`，p50 239 ms）。
 
 读法：一个进程大约每秒 700 次请求就到顶了（CPU 一个核满），再加并发只是排队，延迟变长、吞吐不涨；没有出错。每次打开首页要 `/`、`/index.js`、`/index.css`、`/merge.js` 加 4 个读接口，按每个活跃用户每分钟十几次请求算，单台单进程撑几百个同时在线的用户。上面的表是静态文件每次从磁盘读、不压缩时量的（当时最慢的是 `/index.js`）。2026-11-28 之后应用自己压缩：网页文件按版本（ETag）放在内存里、文字类的文件存一份 gzip，读接口 1KB 以上的 GET 返回也按 `Accept-Encoding` 压缩（只压 GET，带令牌的 POST 返回不压）；同样的机器、同样的设置再跑一次是合计每秒 699 次、p50 25.5 ms、p95 51.7 ms、p99 67 ms，`/index.js` 的 p50 从最慢降到和读接口一样（25 ms），读接口压缩多花的 CPU 让总吞吐少了约 7%。经过 Caddy 时它不再重复压缩（响应已经带 `Content-Encoding`）；浏览器有 ETag 时是 304。要再快可以让 Caddy 直接发 `web/` 的文件。更多并发要多进程时，先把助手的“一个账号同一时间只答一条”、助手和新建账号的限流从进程内存换成共享的（`docs/TODO.md` 第 10 条）。助手的请求主要是等模型（几秒到几十秒），不占 CPU，没有放进压力测试。
+
+PostgreSQL 和合成的 100 万用户库上的压测（`SYNTH_USERS`，加上 `tools/gen-dataset.js` 灌数据、`tools/pg-scale.js` 看语句和定时任务）见 `docs/loadtest-2026-12.md`：2026-12-09 本机的结果、按数字修的几处、云上要重做的步骤。
 
 ## 10. 验证过的（2026-11-28，本机）
 

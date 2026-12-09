@@ -2,11 +2,16 @@
 // 用法：const eng = createEngine({ profile, done, plan, auth, events, doneLog, ledger, now })；按账号建引擎请用 src/state.js 的 engineState（各处看到同一套数据）。
 // 由 tools/port_engine.py 从产品演示移植而来（2026-11-26），此后以本文件为准。
 const exams = require('./exams');
+// 按上线规则处理过的静态资料（节点、日语考试）每个进程只算一次，各个引擎共用（冻结了，谁也改不动）。
+// 原来每建一次引擎（每个请求、定时提醒的每个账号）都把 data/nodes.json 深拷贝一遍、每个节点算一次哈希，约 1 毫秒，
+// 占定时提醒一轮 CPU 的一半以上（docs/loadtest-2026-12.md）。资料文件在运行中不会变（改了要重启进程，和以前一样）。
+var LAUNCH = null, EXAMS = null;
+function deepFreeze(o){if(o&&typeof o==="object"&&!Object.isFrozen(o)){Object.freeze(o);Object.keys(o).forEach(function(k){deepFreeze(o[k])})}return o}
 module.exports = function createEngine(state) {
 state = state || {};
 // 节点数据按上线规则处理后再用（见 launchView）；原始数据在 data/nodes.json。
-// state.nodes 只给测试用（例如把某一行改成已核实，看缴费记录的日期会不会自动出现）；正常一律读 data/nodes.json
-var NODES = JSON.parse(JSON.stringify(state.nodes || require('../data/nodes.json'))).map(launchView);
+// state.nodes 只给测试用（例如把某一行改成已核实，看缴费记录的日期会不会自动出现）；正常一律读 data/nodes.json（处理一次，见上面的 LAUNCH）
+var NODES = state.nodes ? JSON.parse(JSON.stringify(state.nodes)).map(launchView) : (LAUNCH || (LAUNCH = deepFreeze(JSON.parse(JSON.stringify(require('../data/nodes.json'))).map(launchView))));
 var P, DONE, DOCS = [], SEL = null, DSEL = null, SNOOZE = {}, PVSEL = null;
 // 日期一律按日本时间（Asia/Tokyo）的日历日计算，内部用 UTC 零点的 Date 表示，和服务器、浏览器所在时区无关。
 function jstDay(t){return new Date(Math.floor((t.getTime()+324e5)/864e5)*864e5)}
@@ -663,7 +668,7 @@ function roadmap(){
    合规：资料全部待核实，照标；资料里没有的日期不编（用户自己填）；提醒邮件只发你填的、你核对官网后记下的和已核实的日期（C6）。
    考试结果对各目标的影响是“自测”：积分只按用户填的积分条件算（hspPoints），不说考过就能拿到什么；永住的日语一行待核实、数字隐去，不把某个级别说成等于某个要求（C3）。 */
 var EXC=null;
-function EXD(){return EXC||(EXC=exams.loadExams(hideRow))}
+function EXD(){return EXC||(EXC=EXAMS||(EXAMS=deepFreeze(exams.loadExams(hideRow))))}
 function examSrc(ex){var s=ex&&ex.src&&ex.src[0];return s?{law:"考试的官方页面",title:s[0],url:s[1]}:null}
 // 考试计划的每个日子放进提醒：你填的、你核对官网后记下的、已核实的资料日期标“考试”（会发邮件，不写“到期”）；待核实的资料日期标“考试待核实”（只在页面上显示）
 function examReminders(add){

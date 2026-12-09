@@ -96,7 +96,7 @@ function trimChat(r, chatCut) {
   return { messages: ms.slice(starts[keep]), times: times.slice(keep) };
 }
 
-// ---- 服务商的展示规则（providerListing；规则的说明见 src/store.js 的 providerListing） ----
+// ---- 服务商的展示规则（providerListing；规则的说明见 src/store/sqlite/providers.js 的 providerListing） ----
 // p：{ active, source, claimed_at }（服务商和补充资料），invoices：这家已付款和已开出的账单按 period_start 排好，g：宽限天数
 function listingOf(p, invoices, today, g) {
   if (!p) return { listed: false, listedUntil: null };

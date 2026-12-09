@@ -6,7 +6,7 @@
 // 运行方式：npm start 时设 REMINDERS_ENABLED=1（进程里的定时器）；或者由 cron 跑 npm run remind（跑一轮就退出）。
 const crypto = require('node:crypto');
 const path = require('node:path');
-const { engineFor } = require('./state');
+const { engineFor, engineStates } = require('./state');
 const { TEXTS, deliverOutbox } = require('./mailer');
 
 const STAGES = [7, 1, 0]; // 到期前几天各发一封
@@ -27,7 +27,7 @@ const jstHour = (ms) => new Date(ms + 9 * 60 * 60 * 1000).getUTCHours();
 // 这几天该发哪一档：当天 0，前一天 1，还剩 2 到 7 天都算“7 天前”那一档（中途才打开提醒、或停机几天后恢复，补发一封而不是三封）
 const stageOf = (daysLeft) => (daysLeft === 0 ? 0 : daysLeft === 1 ? 1 : 7);
 
-// opts：{ store, appUrl（字符串或返回字符串的函数）, clock（毫秒时间）, now（固定的“今天”，测试用） }
+// opts：{ store, appUrl（字符串或返回字符串的函数）, clock（毫秒时间）, now（固定的“今天”，测试用）, batch（一页几个账号，默认 500）, concurrency（同时排几封，默认 4） }
 function createScheduler(opts) {
   const store = opts.store;
   const clock = opts.clock || (() => Date.now());
@@ -35,9 +35,9 @@ function createScheduler(opts) {
   const nowMs = (at) => (at != null ? new Date(at).getTime() : opts.now != null ? new Date(opts.now).getTime() : clock());
 
   // 这个账号眼下 0 到 7 天内到期的提醒。办完的任务、删掉的事件、改过的日期，引擎算出来就已经没有了。
-  async function dueItems(u, ms) {
+  async function dueItems(u, ms) { return itemsOf(await engineFor(store, u, ms), ms); }
+  function itemsOf(eng, ms) {
     const today = jstDayMs(ms), out = [], seen = new Set();
-    const eng = await engineFor(store, u, ms);
     for (const r of eng.reminders()) {
       if (!TAGS.has(r.tag) || NOT_A_DEADLINE.test(r.txt)) continue;
       const daysLeft = Math.round((Date.parse(r.date + 'T00:00:00Z') - today) / DAY);
@@ -55,24 +55,52 @@ function createScheduler(opts) {
   // 另一个进程正占着库、等了也没等到（SQLite 报 locked 或 busy）：这个账号再试两次，还不行才算出错
   const busyRetry = async (fn) => { for (let i = 0; ; i++) { try { return await fn(); } catch (e) { if (i >= 2 || !/locked|busy/i.test(String(e && e.message))) throw e; } } };
 
+  // 一页多少个账号、同时排几封信（docs/loadtest-2026-12.md：100 万用户、约 40 万人开着提醒时，原来逐个账号读 6 次库，一轮要几十分钟）
+  const batch = Math.max(1, Math.min(5000, opts.batch || 500)), conc = Math.max(1, Math.min(32, opts.concurrency || 4));
+  const fail = (res, e) => { res.errors++; console.error('提醒邮件：有一个账号没有处理成：' + String(e && e.message ? e.message : e).slice(0, 200)); };
+
   // 跑一轮。at：把“现在”定在某个时刻（测试、补跑用），不传就用时钟。
-  // 返回 { users 看了几个账号, mails 排了几封, items 这几封里一共几条, errors 几个账号处理出错 }
+  // 按账号编号一页一页地取开着提醒的账号（store.remindablePage），一页的数据每张表一条语句读出来（state.engineStates → store.reminderStates），
+  // 在内存里算各自的提醒；有要发的才排信，几个账号同时排（每个是一个短事务）。一页读不出来（例如库断了一下）时这一页退回逐个账号读。
+  // 返回 { users 看了几个账号, mails 排了几封, items 这几封里一共几条, errors 几个账号处理出错 }；有页退回逐个读时另有 fallbackPages（几页）
   async function runOnce(at) {
     const ms = nowMs(at), res = { users: 0, mails: 0, items: 0, errors: 0 };
-    for (const userId of await store.remindableUsers()) {
-      res.users++;
+    const mailFor = (fresh, target) => { const m = render(fresh, target); return { subject: m.subject, body: m.text, headers: m.headers }; };
+    // 在事务里再确认一次还开着提醒（刚刚退订的不发）、占档（更早的档记成“错过”，以后也不补发）、排进发件箱：store.queueReminderMail
+    const queue = async ([userId, items]) => {
       try {
-        const u = await store.getUser(userId);
-        if (!u) continue;
-        const items = await dueItems(u, ms);
-        if (!items.length) continue;
-        // 在事务里再确认一次还开着提醒（刚刚退订的不发）、占档（更早的档记成“错过”，以后也不补发）、排进发件箱：store.queueReminderMail
-        const n = await busyRetry(() => store.queueReminderMail(userId, items, STAGES, (fresh, target) => { const m = render(fresh, target); return { subject: m.subject, body: m.text, headers: m.headers }; }));
+        const n = await busyRetry(() => store.queueReminderMail(userId, items, STAGES, mailFor));
         if (n) { res.mails++; res.items += n; }
-      } catch (e) {
-        // 一个账号出错不影响别的账号；日志里不写账号编号、邮箱和提醒内容
-        res.errors++; console.error('提醒邮件：有一个账号没有处理成：' + String(e && e.message ? e.message : e).slice(0, 200));
+      } catch (e) { fail(res, e); } // 一个账号出错不影响别的账号；日志里不写账号编号、邮箱和提醒内容
+    };
+    let after = '';
+    for (;;) {
+      const ids = await store.remindablePage(after, batch);
+      if (!ids.length) break;
+      after = ids[ids.length - 1];
+      let states = null;
+      try { states = await engineStates(store, ids, ms); } catch (e) {
+        // 结果照样对，但这一页慢约 4 倍：记在返回值里（只在出了时才有这一项）、一轮只写一行日志（错误说明，不写账号编号），免得一直退回逐个读也没人发现
+        states = null;
+        res.fallbackPages = (res.fallbackPages || 0) + 1;
+        if (res.fallbackPages === 1) console.error('提醒邮件：一页账号没能一次读出来，这一页改成逐个读（慢约 4 倍；这一轮再有也只记数）：' + String(e && e.message ? e.message : e).slice(0, 200));
       }
+      const todo = [];
+      for (let k = 0; k < ids.length; k++) {
+        res.users++;
+        try {
+          let eng;
+          if (states) { if (!states[k]) continue; eng = states[k].engine(); } else {
+            const u = await store.getUser(ids[k]);
+            if (!u) continue;
+            eng = await engineFor(store, u, ms);
+          }
+          const items = itemsOf(eng, ms);
+          if (items.length) todo.push([ids[k], items]);
+        } catch (e) { fail(res, e); }
+      }
+      let next = 0;
+      await Promise.all(Array.from({ length: Math.min(conc, todo.length) }, async () => { while (next < todo.length) await queue(todo[next++]); }));
     }
     return res;
   }
@@ -136,7 +164,7 @@ if (require.main === module) {
     const r = await sch.runOnce();
     let d;
     try { d = await deliverOutbox(store, sender, { prepare: (row) => sch.prepare(row) }); } catch (e) { console.error('提醒邮件：发送时出错：' + String(e && e.message ? e.message : e).slice(0, 200)); process.exit(1); }
-    console.log('提醒邮件：看了 ' + r.users + ' 个账号，新排了 ' + r.mails + ' 封（' + r.items + ' 条提醒）；发件箱这一轮发出 ' + d.sent + ' 封，失败 ' + d.failed + ' 封，不用发的 ' + d.dropped + ' 封' + (r.errors ? '；有 ' + r.errors + ' 个账号处理出错' : ''));
+    console.log('提醒邮件：看了 ' + r.users + ' 个账号，新排了 ' + r.mails + ' 封（' + r.items + ' 条提醒）；发件箱这一轮发出 ' + d.sent + ' 封，失败 ' + d.failed + ' 封，不用发的 ' + d.dropped + ' 封' + (r.errors ? '；有 ' + r.errors + ' 个账号处理出错' : '') + (r.fallbackPages ? '；有 ' + r.fallbackPages + ' 页没能一次读出来、改成了逐个读（慢）' : ''));
     await store.close(); process.exit(r.errors ? 1 : 0);
   })();
 }

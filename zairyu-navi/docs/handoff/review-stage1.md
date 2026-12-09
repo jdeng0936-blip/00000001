@@ -18,6 +18,8 @@
 | `tools/sqlite-constructs.js` | +73 | 换 PostgreSQL 时要改的 SQLite 写法清单（`--write` 重写 store.js 头部） |
 | `docs/TODO.md` 第 20 条 | — | 清单和还没解决的“先查再写”（换 PG 时第 ④ 步要加行锁） |
 
+**2026-12-09 起 `src/store.js` 按业务拆开了**（只搬代码，见第二次审查的“拆分怎么核对”）。看这一阶段的改动仍用拆之前的版本：`git diff 1ae2f8e 876607d -- zairyu-navi/src/store.js`（+355 / −26，和上表一样；2026-12-10 改正：原来写的 `1ae2f8e fe98df4` 把第二阶段也算进去了，是 +495 / −129）。读现在的代码时，上面那些东西在：规则在 `src/store.js` 开头；`createChallengeWithMail` 在 `src/store/sqlite/email.js`，`createSessionWithMail` 在 `users.js`，`submitApplication`、`queueProviderNotice` 在 `providers.js`，`issueInvoice`、`sendInvoiceStage` 在 `billing.js`，`queueReminderMail` 在 `mail.js`，`recordExamResult` 在 `exams.js`，`saveChat`、`recordAiUsage` 在 `chat.js`，`applyRetention` 在 `maintenance.js`，索引、补列和 `last_at` 回填在 `schema.js`；源码扫描和 SQLite 写法清单现在扫 `src/store.js` 加 `src/store/sqlite/` 下的每个文件。
+
 ### E2 基础设施（约 250 行）
 
 | 文件 | 加/删 | 看什么 |
@@ -65,14 +67,50 @@
 
 ## 分工（★ = 事务、并发、搬数据，两个人各审一遍，E4 必审）
 
-### E1 数据层（★ 约 1,700 行）
+### E1 数据层（★ 约 3,400 行：入口 583 行两人都读，11 个 ★ 块两种存储并排共 2,671 行，迁移 154 行）
 
-| 文件 | 行数 | 看什么 |
+2026-12-09 按业务拆开了（负责人 12-09 决定“两件都先做”的第一件；只搬代码，见下面“拆分怎么核对”）。两种存储同样的 12 块、同样的文件名：`src/store/sqlite/<块>.js` 和 `src/store/pg/<块>.js` 左右并排看，方法的先后也一样。PG 那边每块文件开头写着这一块每处“先查再写”用的办法（编号 ①–⑤ 在 `src/store-pg.js` 开头），代码旁边另有注释。
+
+| 文件 | 行数（SQLite / PG） | 看什么 |
 |---|---|---|
-| ★ `src/store-pg.js` | +1,480 | 文件头列出的每处“先查再写”和用的办法（`FOR UPDATE`、带条件的 `UPDATE … RETURNING`、`ON CONFLICT`、`pg_advisory_xact_lock`）；事务里不能等外部调用（发信、模型）；40001/40P01 有限次重试；连接断开不让进程崩；`DATABASE_URL` 密码不进日志和报错。**还是一个文件，计划写的是按业务拆开，留到 12-22 重新定基线时决定** |
+| ★ 入口 `src/store.js` / `src/store-pg.js` | 212 / 371 | **两人都先读。** SQLite：接口和事务的规则（tx 回调必须同步、有名字的方法、按账号写之前 `mustUser`）、打开库、`tx`、`readiness`、选存储 `createStore`。PG：连接池设置、TLS 强制（`tlsProblem`）、密码不进日志和报错（`secretsOf`、`redactText`、`clean`）、`runTx`（40001/40P01 最多 3 次）、借出去的连接听 error、打开时迁移和失败后再试、`readiness`、五种办法的编号、`ops` 里各块共用的小工具（`_q`、`_lock`、`_mustUser`…）和拼装（同名方法报错） |
+| `schema` | 173 / 22 | SQLite 的建表、老库补列补索引、`inquiries.last_at` 回填（原来就在 store.js 里）；PG 的表名清单、测试用的按表查 |
+| ★ `users` | 152 / 150 | `deleteUser`（先锁账号、再锁这个账号的咨询、逐表删；外键兜底）、`createSession`（`FOR NO KEY UPDATE`）、`createSessionWithMail`（`FOR SHARE` 再查邮箱）、`saveUser` 的版本号和 doneLog |
+| ★ `email` | 149 / 125 | `bindEmail`（按邮箱的 advisory lock）、`verifyChallenge`（次数和用掉都是条件 UPDATE）、`createProof`/`createChallenge` 先锁账号、`createChallengeWithMail` |
+| ★ `maintenance` | 110 / 103 | `hit`（按 key 排好序加锁再数再记）、`applyRetention`（分批、`SKIP LOCKED`）、`purgeExpired` |
+| ★ `mail` | 175 / 155 | `claimNext`（`FOR UPDATE SKIP LOCKED`）、`markFailed` 只改还在排队的、`queueReminderMail`（`FOR SHARE` + `claimReminder`）；压测后新加的 `remindablePage`、`reminderStates`（不是搬来的，见“压测后的改动”） |
+| ★ `chat` | 89 / 86 | 租约 `claimChat`（`ON CONFLICT … WHERE 已过期`）、`admitChat`（全站一把锁算预留）、`saveChat`/`recordAiUsage` 确认账号还在 |
+| ★ `plan` | 89 / 94 | 事件和缴费记录的条数上限（按“账号 + 表”加锁）、`logDone`、`redateDone` |
+| ★ `exams` | 65 / 84 | 计划和成绩的条数上限、`recordExamResult` 一个事务 |
+| ★ `inquiries` | 75 / 77 | `addInquiries`（按账号加锁查重复和三家上限）、`addReply` 先条件 UPDATE 再写回复、`viewed` 只从 `sent` 改 |
+| ★ `forms` | 119 / 121 | `saveFormReview`（锁咨询 + `ON CONFLICT … WHERE confirmed_at IS NULL`）、确认和取消确认先锁咨询、草稿的版本号和份数上限 |
+| ★ `providers` | 228 / 200 | `submitApplication` 和 `approveApplication`（同一把邮箱锁）、`decideApplication`（`FOR UPDATE`，只能从 pending 改）、`queueProviderNotice`（重读 `pending_since`） |
+| ★ `billing` | 117 / 108 | `createInvoice`、`issueInvoice`、`sendInvoiceStage`（同一个事务里先占档再排信）、`migrateLegacyProviders` |
 | ★ `src/pg/001_init.sql`、`002_chat_leases.sql`、`003_inquiry_children_fk.sql`、`src/pg/migrate.js` | +154 | 表、索引和 SQLite 一一对应；外键 `ON DELETE CASCADE`；迁移用咨询锁只跑一次、改过的迁移文件被拒绝 |
-| `src/store-common.js`、`src/store.js` | +350 / −155 | 从 SQLite 版抽出的公共部分；按 `DATABASE_URL` 选库 |
+| `src/store-common.js` | 158 | 两边共用的常量、日期算法和“一行 → 返回值” |
 | `test/store-parity.test.js`、`test/store-scenario.js` | +484 | 281 步同样的操作在两种库上结果逐条相同 |
+| `test/store-async.test.js`、`tools/sqlite-constructs.js` | — | 扫源码的检查（tx 回调里没有 await、store 以外不开事务、调用都 await）和 SQLite 写法清单现在扫 `src/store.js` 加 `src/store/sqlite/` 下的每个文件，新加的块自动算进来；两边的块文件名对不上也报 |
+
+行数是整个文件（拆开以后每个文件都是新的，PG 那边本来就是这一阶段新写的）。SQLite 版这一阶段的改动看拆之前的版本：`git diff b3717d9 fe98df4 -- zairyu-navi/src/store.js`（+192 / −155；连同 `src/store-common.js` 是 +350 / −155）。行数是 2026-12-10 审查修改之后 `wc -l` 的结果。
+
+#### ★ 块两个人怎么同时审（E1、E4 各看一遍）
+
+| 步骤 | E1 | E4 |
+|---|---|---|
+| 0（两人都看） | 入口 `src/store.js`、`src/store-pg.js`（583 行） | 同左 |
+| 第一轮 | `users`、`email`、`maintenance`、`mail`、`chat`（SQLite + PG 共 1,294 行） | `plan`、`exams`、`inquiries`、`forms`、`providers`、`billing`（共 1,377 行） |
+| 第二轮 | 换过来：E4 第一轮的六块 | 换过来：E1 第一轮的五块 |
+| 其余 | `schema`（195 行，不带 ★，看一遍）、迁移文件 | `test/pg-concurrency.test.js`（见 E3 / E4） |
+
+按每人每天 300 到 800 行，每一轮约 2 到 4 天；两轮完了每个 ★ 块都有两个人看过。第一轮看完先把问题记下，第二轮的人带着第一轮的记录看，不重复报。
+
+#### 拆分怎么核对（只搬代码）
+
+- **注意：拆分和压测后的改动在同一份工作树里**（两件是同一天做的，压测在拆好的文件上改），检查点提交会把两者混在一起，没有“只拆分”的提交。所以按下面的办法核对时，除了搬动还会看到压测后的改动，下面逐项列出；这些不是搬来的，按“压测后的改动”一节审。
+- 方法：拆之前 SQLite 179 个、PG 181 个（PG 多的两项是 `_q`、`_useProof` 等内部小工具的两行）。拆开以后 SQLite 181 个、PG 183 个：多的就是压测后两边 `mail` 块新加的 `remindablePage`、`reminderStates`。其余 179 / 181 个名字和拆之前一样，每个方法的原文（不算前面的注释）和拆之前（`fe98df4`）逐行相同，PG 那边整体少缩进两格。SQL、事务的范围、加锁的先后都没动。
+- 拆分本身改了的只有：7 句搬家后指错地方的注释（如“见文件开头第 4 条”改成“见 src/store.js 开头第 4 条”）、入口文件里不再用到的 import、原来 `src/store-pg.js` 开头逐处的清单分到了各块的文件开头。对外的方法名集合除了上面两个新方法不变（顺序变了，没有代码依赖顺序）。
+- 看搬动：`git diff fe98df4 <检查点提交> --color-moved=zebra --color-moved-ws=allow-indentation-change -- zairyu-navi/src/store.js zairyu-navi/src/store-pg.js zairyu-navi/src/store`。2026-12-10 在一个临时仓库里按这个范围比（旧的两个文件对现在的入口文件加 `src/store/`）：删掉的 2,522 行里 2,473 行显示为“搬走”；没显示为搬走的 49 行是旧的文件头清单（SQLite 写法的行号、PG 逐处加锁的清单）、import、上面那 7 句注释、`lateSql` 前面那句注释（压测后加了两行说明）。新加的 2,964 行里没显示为搬来的 491 行是：每块文件开头的说明和 `require`/`module.exports`/取共用东西的几行、入口文件拼装各块的几行、重新生成的 SQLite 写法清单，以及**不是搬来的**这几处：两边 `mail` 块的 `remindablePage`、`reminderStates`（压测后，约 45 行）、`schema.js` 的 `lateSql` 最后两个部分索引和说明（压测后）、`LATE_NAMES` 一行（审查后，备份核对用）。
+- 测试：两种存储、两个时区的全部测试和端到端都通过（数字见 `docs/TODO.md` 第 21 条）。
 
 ### E2 基础设施（约 900 行）
 
@@ -94,6 +132,29 @@
 ## 已知还没做的（不用在审查里报）
 
 - 云上的部分都还没做：托管 PostgreSQL、真实 CA 的 `verify-full`、多可用区切换后重连、时间点恢复和大阪恢复演练。要等负责人开云账号。
-- PostgreSQL 上没做压测，100 万用户的模拟数据也没跑。每小时的提醒任务还会扫描全部开了提醒的用户，规模大了要分批（TODO 第 22 条）。
+- 本机的压测（合成 100 万用户）2026-12-09 做了，见 `docs/loadtest-2026-12.md`；云上按真实规格重跑要等云账号。压测后改的代码见下面“压测后的改动”。
 - 删掉的数据在 PostgreSQL 上要等 VACUUM 才真正从磁盘上清掉，要不要定期 VACUUM 或按列加密，待定。
 - 发信的防重复（Idempotency-Key、固定 Message-ID）要看选的邮件服务商支不支持。
+
+## 压测后的改动（2026-12-09，还没有人审；`docs/loadtest-2026-12.md` 第 4 节）
+
+按数字修的 4 处，每处有修之前会失败的测试。★ 的按上面的规矩两人审。
+
+| 文件 | 看什么 |
+|---|---|
+| ★ `src/store/sqlite/mail.js`、`src/store/pg/mail.js` | 新的 `remindablePage`（按账号编号翻页）、`reminderStates`（一批账号每张表一条语句；排序要和逐个读的 `listEvents` 等完全一样，SQLite 用 rowid、PG 用 seq 收尾）。只读，不先查再写 |
+| ★ `src/scheduler.js`、`src/state.js` | 提醒按页处理：一页读不出来时退回逐个读；一个账号出错不影响别的；排信 4 个同时排（每个仍是 `queueReminderMail` 的一个事务，去重照旧在 `reminder_sends`）。`state.engineStates` 和 `engineState` 用同一个 `stateOf` |
+| ★ `src/engine.js` 开头 | 处理过的节点和考试资料每个进程只算一次、冻结后共用。要看的是：有没有哪里改引擎给出去的 `NODES`、考试资料（冻结后在非严格模式下改了也不报错，只是改不动）；`test/engine-cache.test.js` 比对了 31 个接口 |
+| `src/pg/004_outbox_purge_idx.sql`、`src/store/sqlite/schema.js` 的 `lateSql` 最后 | 两个部分索引，两种存储同名、同样的条件；迁移在一个事务里建（上线前表是空的；上线以后再加索引要另写 `CONCURRENTLY`） |
+| `src/pg/005_rate_events_vacuum.sql` | `rate_events` 的 autovacuum 存储参数 |
+| `tools/gen-dataset.js`、`tools/pg-scale.js`、`tools/hot-queries.js`、`tools/loadtest.js` | 压测工具；`tools/hot-queries.js` 是从 `test/phase0.test.js` 原样挪出来的热点语句清单（两种写法一一对应） |
+
+### 2026-12-10 审查后的修改（每处先复现、补了修之前会失败的测试）
+
+| 文件 | 看什么 |
+|---|---|
+| `tools/backup.js` 的 `checkFile`、`src/store/sqlite/schema.js` 的 `LATE_NAMES` | 升级前做的备份核对不过（缺压测后加的两个部分索引）：现在只要求建表语句 `schemaSql` 里的表和索引都在，`lateSql` 里的（旧库打开时才补的）可以没有，由恢复演练补上后按完整清单做就绪检查。以后新加的表和索引放在 `lateSql` 最后。测试 `test/ops.test.js`“升级前做的备份照样核对得过” |
+| `test/store-async.test.js` 最后一条、`tools/sqlite-constructs.js` | SQLite 写法清单的核对：原来只查扫出来的位置是清单文字的子串（`billing.js:20` 写成 `billing.js:207` 也能过），现在按种类取出清单里写的位置和现扫的逐条比，`docs/TODO.md` 第 20 条也一样，整段文字要和工具生成的一样 |
+| `src/scheduler.js`（和 `src/server.js` 的一行日志） | 一页读不出来退回逐个读时不再悄无声息：返回值多 `fallbackPages`（只在出了时才有），一轮写一行错误日志。测试 `test/remind-batch.test.js` 最后一条 |
+| `docs/loadtest-2026-12.md` | 结论加了限定：库整个在内存里、只碰 2 万个账号；合成数据时间和归属对不上的地方；修 ① 的 `reminders()` 数字没重现，换成重量的；修 ④ 的 3.3 毫秒是刚 VACUUM 完的 |
+

@@ -8,7 +8,8 @@
 // npm run backup -- --prune：不做备份，只按上面的规则删（主机的 cron 每小时跑一次，备份的 cron 停了也照样按 14 天删）。
 //   VACUUM INTO 写出来的是压实的新文件，没有空闲页：库里已经删掉的行（secure_delete 已经用零盖掉）不会出现在备份里。
 //   但备份是那一刻的样子：之后用户删掉的账号，在这份备份被轮换删掉之前仍然在备份里（期限见 docs/ops.md“备份”）。
-// npm run backup:verify [文件]：核对一份备份（不给文件就是最新的一份）：只读打开做 integrity_check、表和索引一个不少，
+// npm run backup:verify [文件]：核对一份备份（不给文件就是最新的一份）：只读打开做 integrity_check、建表语句的表和索引一个不少
+//   （旧库打开时才补的 lateSql 那几个可以没有：升级前做的备份里还没有），
 //   再把它复制到临时目录，用现在的代码打开（会补上新版本的表和列）并做就绪检查（能写），即“恢复演练”；临时副本随后删掉。
 //   只输出表的行数，不输出任何内容。
 //
@@ -19,6 +20,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { createStore } = require('../src/store');
+const { openSchema } = require('../src/store/sqlite/schema');
 
 function backupConfig(env) {
   env = env || {};
@@ -49,8 +51,11 @@ function checkFile(file) {
     const ic = db.prepare('PRAGMA integrity_check').all().map((r) => Object.values(r)[0]);
     if (!(ic.length === 1 && ic[0] === 'ok')) problems.push('integrity_check 没过：' + ic.slice(0, 3).join('；').slice(0, 200));
     const have = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','index')").all().map((r) => r.name));
-    const ref = createStore(':memory:', { backend: 'sqlite' }); const want = ref.schemaNames(); ref.close();
-    const missing = want.filter((n) => !have.has(n));
+    // 必须有的：建表语句 schemaSql 里的表和索引。lateSql 里的（旧库打开时才补上的，如 chat_leases、发件箱的两个部分索引）可以没有：
+    // 旧版本代码做的备份里还没有它们，下面 verify 的恢复演练用现在的代码打开副本时会补上，就绪检查再按完整的清单核对
+    const ref = new DatabaseSync(':memory:'); let want, late;
+    try { const o = openSchema(ref); want = o.SCHEMA_NAMES; late = new Set(o.LATE_NAMES); } finally { ref.close(); }
+    const missing = want.filter((n) => !have.has(n) && !late.has(n));
     if (missing.length) problems.push('缺少表或索引：' + missing.join('、'));
     for (const t of ['users', 'user_emails', 'events', 'inquiries', 'providers', 'outbox']) if (have.has(t)) counts[t] = db.prepare('SELECT COUNT(*) AS n FROM ' + t).get().n;
   } catch (e) { problems.push('核对时出错：' + String(e.message).slice(0, 120)); } finally { db.close(); }

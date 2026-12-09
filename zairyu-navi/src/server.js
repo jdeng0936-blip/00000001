@@ -1577,7 +1577,7 @@ if (require.main === module) {
   if (rem.enabled && !usePg) {
     // 轮到的时候还没到 REMINDER_HOUR 点，定时器会另外等到那个点再跑一次（src/scheduler.js 的 startReminderTimer）
     remTimer = startReminderTimer(rem, async () => {
-      try { const r = await app.remind(); if (r.mails || r.errors) console.log('提醒邮件：新排了 ' + r.mails + ' 封（' + r.items + ' 条）' + (r.errors ? '，' + r.errors + ' 个账号处理出错' : '')); app.deliver(); } catch (e) { console.error('提醒邮件：这一轮出错：' + scrub(e).slice(0, 200)); }
+      try { const r = await app.remind(); if (r.mails || r.errors || r.fallbackPages) console.log('提醒邮件：新排了 ' + r.mails + ' 封（' + r.items + ' 条）' + (r.errors ? '，' + r.errors + ' 个账号处理出错' : '') + (r.fallbackPages ? '，' + r.fallbackPages + ' 页改成了逐个读（慢）' : '')); app.deliver(); } catch (e) { console.error('提醒邮件：这一轮出错：' + scrub(e).slice(0, 200)); }
     });
   }
   // 停机（SIGTERM：docker stop、compose 重新部署；SIGINT：终端里按 Ctrl+C）：先停定时器，不再接新连接，
