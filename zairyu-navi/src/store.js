@@ -45,23 +45,24 @@
 // - INSERT OR IGNORE（4 处）：src/store/sqlite/billing.js:20 src/store/sqlite/billing.js:60 src/store/sqlite/billing.js:75 src/store/sqlite/mail.js:66
 // - INSERT OR REPLACE（1 处）：src/store/sqlite/plan.js:38
 // - rowid（23 处）：src/store/sqlite/billing.js:58 src/store/sqlite/billing.js:63 src/store/sqlite/forms.js:25 src/store/sqlite/forms.js:28 src/store/sqlite/forms.js:67 src/store/sqlite/mail.js:51
-//     src/store/sqlite/mail.js:55 src/store/sqlite/mail.js:118 src/store/sqlite/mail.js:153 src/store/sqlite/maintenance.js:67 src/store/sqlite/maintenance.js:71 src/store/sqlite/maintenance.js:72
+//     src/store/sqlite/mail.js:55 src/store/sqlite/mail.js:118 src/store/sqlite/mail.js:153 src/store/sqlite/maintenance.js:75 src/store/sqlite/maintenance.js:79 src/store/sqlite/maintenance.js:80
 //     src/store/sqlite/providers.js:50 src/store/sqlite/providers.js:54 src/store/sqlite/providers.js:86 src/store/sqlite/providers.js:92 src/store/sqlite/users.js:108 src/store/sqlite/users.js:127
 // - AUTOINCREMENT（2 处）：src/store/sqlite/schema.js:19 src/store/sqlite/schema.js:30
-// - .changes（44 处）：src/store.js:117 src/store/sqlite/billing.js:22 src/store/sqlite/billing.js:44 src/store/sqlite/billing.js:45 src/store/sqlite/billing.js:49 src/store/sqlite/billing.js:50
+// - .changes（44 处）：src/store.js:118 src/store/sqlite/billing.js:22 src/store/sqlite/billing.js:44 src/store/sqlite/billing.js:45 src/store/sqlite/billing.js:49 src/store/sqlite/billing.js:50
 //     src/store/sqlite/billing.js:60 src/store/sqlite/billing.js:75 src/store/sqlite/chat.js:31 src/store/sqlite/chat.js:71 src/store/sqlite/chat.js:87 src/store/sqlite/email.js:86
 //     src/store/sqlite/email.js:92 src/store/sqlite/exams.js:28 src/store/sqlite/exams.js:32 src/store/sqlite/exams.js:47 src/store/sqlite/exams.js:51 src/store/sqlite/exams.js:52
 //     src/store/sqlite/forms.js:43 src/store/sqlite/forms.js:48 src/store/sqlite/forms.js:64 src/store/sqlite/forms.js:97 src/store/sqlite/forms.js:108 src/store/sqlite/forms.js:114
-//     src/store/sqlite/inquiries.js:52 src/store/sqlite/mail.js:16 src/store/sqlite/mail.js:66 src/store/sqlite/mail.js:121 src/store/sqlite/maintenance.js:58 src/store/sqlite/plan.js:27
+//     src/store/sqlite/inquiries.js:52 src/store/sqlite/mail.js:16 src/store/sqlite/mail.js:66 src/store/sqlite/mail.js:121 src/store/sqlite/maintenance.js:66 src/store/sqlite/plan.js:27
 //     src/store/sqlite/plan.js:30 src/store/sqlite/plan.js:40 src/store/sqlite/plan.js:75 src/store/sqlite/plan.js:76 src/store/sqlite/providers.js:99 src/store/sqlite/providers.js:100
 //     src/store/sqlite/providers.js:104 src/store/sqlite/providers.js:105 src/store/sqlite/providers.js:115 src/store/sqlite/providers.js:117 src/store/sqlite/providers.js:167 src/store/sqlite/users.js:35
 //     src/store/sqlite/users.js:47 src/store/sqlite/users.js:136
-// - BEGIN IMMEDIATE / COMMIT / ROLLBACK（5 处）：src/store.js:134 src/store.js:136 src/store.js:138 src/store.js:153 src/store.js:154
-// - db.isTransaction（1 处）：src/store.js:151
-// - PRAGMA（6 处）：src/store.js:94 src/store.js:95 src/store/sqlite/schema.js:119 src/store/sqlite/schema.js:121 tools/backup.js:51 tools/backup.js:75
-// - sqlite_master（3 处）：src/store.js:148 src/store/sqlite/schema.js:164 tools/backup.js:53
+// - BEGIN IMMEDIATE / COMMIT / ROLLBACK（8 处）：src/store.js:140 src/store.js:142 src/store.js:144 src/store.js:159 src/store.js:160 src/store/sqlite/schema.js:164
+//     src/store/sqlite/schema.js:169 src/store/sqlite/schema.js:171
+// - db.isTransaction（1 处）：src/store.js:157
+// - PRAGMA（6 处）：src/store.js:95 src/store.js:96 src/store/sqlite/schema.js:119 src/store/sqlite/schema.js:121 tools/backup.js:51 tools/backup.js:75
+// - sqlite_master（4 处）：src/store.js:154 src/store/sqlite/schema.js:161 src/store/sqlite/schema.js:186 tools/backup.js:53
 // - VACUUM INTO（1 处）：tools/backup.js:76
-// - DatabaseSync（驱动）（6 处）：src/store.js:88 src/store.js:89 tools/backup.js:21 tools/backup.js:49 tools/backup.js:56 tools/backup.js:73
+// - DatabaseSync（驱动）（6 处）：src/store.js:89 src/store.js:90 tools/backup.js:21 tools/backup.js:49 tools/backup.js:56 tools/backup.js:73
 // （以上是 2026-12 的位置；改了 src/store.js 或 src/store/sqlite/ 之后用 node tools/sqlite-constructs.js --write 重新生成。另外：全部语句用 ? 占位，pg 要改成 $1、$2…；布尔值存成 0/1 整数。）
 // SQLITE-LIST-END
 const crypto = require('node:crypto');
@@ -116,7 +117,12 @@ function createSqliteStore(file, opts) {
     const r = findProof(userId, action, token, email);
     return !!r && db.prepare('UPDATE email_challenges SET used_at=? WHERE id=? AND used_at IS NULL').run(now(), r.id).changes === 1;
   };
-  const dropRate = (v) => db.prepare("DELETE FROM rate_events WHERE bucket LIKE '%:' || ? || '%'").run(hash(v));
+  // 删号、换绑和解除邮箱时：限流记录里按这个值（账号、邮箱）记的全部删掉（按行数的 rate_events 和按分钟累计的 rate_minutes 两张表，
+  // 按分钟的现在只有全站的 chat-all，key 是 hash('all')，不会删到；机制是通用的，以后有按账号按分钟记的规则也一起删）
+  const dropRate = (v) => {
+    db.prepare("DELETE FROM rate_events WHERE bucket LIKE '%:' || ? || '%'").run(hash(v));
+    db.prepare("DELETE FROM rate_minutes WHERE bucket LIKE '%:' || ? || '%'").run(hash(v));
+  };
   // 按账号写一行之前先查账号还在（和 PostgreSQL 的外键 ON DELETE CASCADE 对应）：调用方两次 await 之间账号可能被删掉，
   // 这里和写入在同一个方法里同步执行，删号之后不会再写进没有主人的行，两种存储都抛同一个 goneError
   const mustUser = (userId) => { if (userId && !db.prepare('SELECT 1 FROM users WHERE id=?').get(userId)) throw goneError(); };

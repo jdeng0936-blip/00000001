@@ -35,7 +35,7 @@ async function sample(c) {
   return {
     user, email: em ? em.email : 'none@example.invalid', inquiry: inq, inquiryDetail: JSON.stringify({ id: inq }), provider,
     codeHash: ch.code_hash || 'x', purpose: 'ok-change', bucket, userHash: hash(user), pageIds, pageAfter: '8', chatAllBucket: 'chat-all:' + hash('all'),
-    nowIso: isoOf(now), nowMs: now, monthAgo: isoOf(now - 30 * DAY), hourAgoMs: now - 3600e3, hourAgoIso: isoOf(now - 3600e3), dayAgoIso: isoOf(now - DAY), dayAgoMs: now - DAY,
+    nowIso: isoOf(now), nowMs: now, monthAgo: isoOf(now - 30 * DAY), hourAgoMs: now - 3600e3, hourAgoIso: isoOf(now - 3600e3), dayAgoIso: isoOf(now - DAY), dayAgoMs: now - DAY, nowMinute: Math.floor(now / 60000), dayAgoMinute: Math.floor((now - DAY) / 60000),
     fiveMinAgoIso: isoOf(now - 5 * 60e3), tenMinAgoIso: isoOf(now - 10 * 60e3), tenMinLaterIso: isoOf(now + 10 * 60e3), days90AgoIso: isoOf(now - 90 * DAY),
     today: jstDay(now), monthAgoDay: jstDay(now - 30 * DAY), kbKeepFrom: KB_GAP_KEEP_FROM(now), batch: 500, issued: 'issued',
     cutAudit: isoOf(monthsBefore(now, RETENTION.auditMonths)), cutOutbox: isoOf(monthsBefore(now, RETENTION.outboxRowMonths)), cutReminderDay: jstDay(monthsBefore(now, RETENTION.reminderMonthsAfterDue)),

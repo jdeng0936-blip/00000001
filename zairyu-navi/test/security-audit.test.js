@@ -156,7 +156,12 @@ test('助手：全站满了或上一句还在回答（409）时不记次数，�
   const saved = console.error; console.error = () => {};
   await s.app.store.readiness(); // PostgreSQL：先等打开时的建表做完，再直接查表
   const db = await openRaw(dbFile);
-  const count = async (prefix) => (await db.get('SELECT COUNT(*) AS n FROM rate_events WHERE bucket LIKE ?', prefix + ':%')).n;
+  // 账号、来源地址的限流一次一行（rate_events）；全站的 chat-all 按分钟累计（rate_minutes 的 n 合计，2026-12-10 起），rate_events 里不再有它的行
+  const count = async (prefix) => {
+    if (prefix !== 'chat-all') return (await db.get('SELECT COUNT(*) AS n FROM rate_events WHERE bucket LIKE ?', prefix + ':%')).n;
+    assert.equal((await db.get('SELECT COUNT(*) AS n FROM rate_events WHERE bucket LIKE ?', 'chat-all:%')).n, 0);
+    return Number((await db.get('SELECT COALESCE(SUM(n),0) AS n FROM rate_minutes WHERE bucket LIKE ?', 'chat-all:%')).n);
+  };
   try {
     const a = await s.newUser(), b = await s.newUser();
     const ask = (u, ip) => s.call('POST', `/api/users/${u.id}/chat`, { message: '你好' }, u.token, xff(ip));
@@ -174,6 +179,8 @@ test('助手：全站满了或上一句还在回答（409）时不记次数，�
     for (let i = 0; i < 5; i++) {
       const r = await ask(a, '203.0.113.1');
       assert.equal(r.status, 429); assert.match(r.body.error, /今天的回答次数已经到了上限/);
+      // 时钟停在整分（03:00:00）：最早的一句所在的那一分钟整个离开 24 小时的窗口还要 24 小时零 1 分钟（按分钟取整，往严的方向偏）
+      assert.equal(r.headers.get('retry-after'), String(86400 + 60));
     }
     assert.equal(await count('chat-u'), 2); assert.equal(await count('chat-ip'), 2); assert.equal(await count('chat-all'), 2);
     assert.equal(calls, 2);

@@ -100,6 +100,16 @@ async function scenario(s, clk) {
   await rec('peek', () => s.peek(rules));
   tick(60000);
   await rec('peek 过了窗口', () => s.peek(rules));
+  // 按分钟累计的规则（perMinute：全站的 chat-all 用，库里每分钟一行；窗口按分钟取整）
+  const pm = [{ key: s.rateKey('chat-all', 'all'), max: 2, windowMs: 3600000, perMinute: true }, { key: rk, max: 100, windowMs: 60000 }];
+  await rec('hit 按分钟 1', () => s.hit(pm));
+  tick(30000);
+  await rec('hit 按分钟 2', () => s.hit(pm));
+  await rec('hit 按分钟 3（满了）', () => s.hit(pm));
+  tick(3600000);
+  await rec('peek 按分钟 过了一小时（那一分钟还没整个离开）', () => s.peek(pm));
+  tick(60000);
+  await rec('peek 按分钟 过了窗口', () => s.peek(pm));
   // ---- 发件箱 ----
   const m1 = await rec('enqueueMail', () => s.enqueueMail({ kind: 'notice', to: 'n@example.com', subject: '通知', body: '正文', headers: { 'X-A': '1' } }));
   await rec('enqueueMail 同一毫秒', () => s.enqueueMail({ kind: 'notice', to: 'n2@example.com', subject: '通知2', body: '正文2' }));

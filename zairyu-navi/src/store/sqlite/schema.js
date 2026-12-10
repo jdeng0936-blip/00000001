@@ -148,8 +148,30 @@ function openSchema(db) {
     -- 和 PostgreSQL 的 src/pg/004_outbox_purge_idx.sql 同名、同样的条件（名字和先后一样，放在最后）；旧库打开时补上。
     CREATE INDEX IF NOT EXISTS outbox_code_body ON outbox (created_at) WHERE kind='code' AND body<>'';
     CREATE INDEX IF NOT EXISTS outbox_addr ON outbox (created_at) WHERE to_addr<>'';
+    -- rate_minutes：按分钟累计的限流（规则带 perMinute 的，现在只有助手的全站限额 chat-all；2026-12-10 负责人同意“滚动 24 小时按分钟取整”）。
+    -- 每个 key 每分钟一行：minute 是 floor(毫秒 / 60000)，n 是这一分钟记了几次。窗口的算法见 src/store-common.js 的 rateWaitOf。
+    -- bucket 和 rate_events 一样只有哈希。和 PostgreSQL 的 src/pg/006_rate_minutes.sql 同一张表（名字和先后一样，放在最后）；旧库打开时补上。
+    CREATE TABLE IF NOT EXISTS rate_minutes (bucket TEXT NOT NULL, minute INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (bucket, minute));
   `;
-  db.exec(lateSql);
+  // 升级时不忘掉已经记下的 chat-all（不然改版后的头 24 小时最多会放过 2 倍的 CHAT_DAILY_MAX）：旧库第一次补上 rate_minutes 时，
+  // 旧版本记在 rate_events 里的 chat-all 行按分钟合计抄进去，和建表在同一个事务里（几个进程同时打开旧库也只抄一次）。
+  // 只抄不删、只抄这一次，和 PostgreSQL 的 006 号迁移一样：新版本按分钟的规则只读 rate_minutes，留下的行不重复算，定期清理 24 小时内删掉；
+  // 回滚到上一版时旧代码数到的 chat-all 和升级前一样（数不到新版本这段时间记的），回滚以后再打开不再抄（表已经有了）。
+  // 平时表已经有了：只看一眼 sqlite_master，不开写事务。'chat-all;' 是 'chat-all:' 的下一个字符（按字节比较），这个范围就是“以 chat-all: 开头”。
+  const hasMinutes = () => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rate_minutes'").get();
+  if (hasMinutes()) db.exec(lateSql);
+  else {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const fresh = !hasMinutes();
+      db.exec(lateSql);
+      if (fresh) db.exec("INSERT INTO rate_minutes (bucket, minute, n) SELECT bucket, (at - ((at % 60000) + 60000) % 60000) / 60000, COUNT(*) FROM rate_events WHERE bucket>='chat-all:' AND bucket<'chat-all;' GROUP BY 1, 2");
+      db.exec('COMMIT');
+    } catch (e) {
+      try { db.exec('ROLLBACK'); } catch (e2) { /* 事务已经不在了 */ }
+      throw e;
+    }
+  }
   const SCHEMA_NAMES = [...(schemaSql + lateSql).matchAll(/CREATE (?:UNIQUE )?(?:TABLE|INDEX) IF NOT EXISTS (\w+)/g)].map((m) => m[1]);
   // lateSql 里的名字：旧版本代码写出的库（和它的备份）可能还没有，现在的代码打开时才补上。备份核对（tools/backup.js 的 checkFile）对这些只要求恢复演练之后有
   const LATE_NAMES = [...lateSql.matchAll(/CREATE (?:UNIQUE )?(?:TABLE|INDEX) IF NOT EXISTS (\w+)/g)].map((m) => m[1]);

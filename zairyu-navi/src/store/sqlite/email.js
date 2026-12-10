@@ -127,7 +127,7 @@ module.exports = function emailArea(c) {
       const a = db.prepare('SELECT email FROM provider_applications WHERE id=?').get(String(appId));
       return !!a && !!db.prepare("SELECT 1 FROM email_challenges WHERE code_hash=? AND purpose='ok-papply' AND user_id=? AND email=? AND expires_at>?").get(hash('proof:' + token), String(appId), a.email, isoOf(clock()));
     },
-    // 测试用：每张新表里和这个账号、这个邮箱有关的行数
+    // 测试用：每张新表里和这个账号、这个邮箱有关的行数（rate 是 rate_events 和按分钟累计的 rate_minutes 的行数合计）
     emailFootprint(userId, email) {
       const n = (sql, ...a) => db.prepare(sql).get(...a).n;
       return {
@@ -136,7 +136,7 @@ module.exports = function emailArea(c) {
         challenges: n('SELECT COUNT(*) AS n FROM email_challenges WHERE user_id=? OR email=?', userId, email || ''),
         outbox: n('SELECT COUNT(*) AS n FROM outbox WHERE user_id=? OR to_addr=?', userId, email || ''),
         reminders: n('SELECT COUNT(*) AS n FROM reminder_sends WHERE user_id=?', userId),
-        rate: n("SELECT COUNT(*) AS n FROM rate_events WHERE bucket LIKE '%:' || ? || '%' OR bucket LIKE '%:' || ? || '%'", hash(userId), hash(email || '\0'))
+        rate: n("SELECT (SELECT COUNT(*) FROM rate_events WHERE bucket LIKE '%:' || ?1 || '%' OR bucket LIKE '%:' || ?2 || '%') + (SELECT COUNT(*) FROM rate_minutes WHERE bucket LIKE '%:' || ?1 || '%' OR bucket LIKE '%:' || ?2 || '%') AS n", hash(userId), hash(email || '\0'))
       };
     },
     // ---- 有名字的事务方法：调用方原来自己开事务的几处（第 1a 阶段第 ② 项），都挪进了 store（这里是 email 块的几个，别的块的在各自的文件里） ----

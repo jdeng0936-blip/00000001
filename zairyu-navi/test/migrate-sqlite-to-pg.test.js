@@ -32,6 +32,7 @@ async function fixture() {
     await s.createChallengeWithMail({ purpose: 'bind', userId: u2.id, email: 'u2@example.com', code: '123456' }, 600000, { userId: u2.id, kind: 'code', to: 'u2@example.com', subject: '验证码', body: '123456' });
     await s.bindEmail(u2.id, 'u2@example.com', 'v', null, null);
     await s.hit([{ key: s.rateKey('mig', u2.id), max: 10, windowMs: 3600000 }]);
+    await s.hit([{ key: s.rateKey('chat-all', 'all'), max: 10, windowMs: 86400000, perMinute: true }]);
     await s.claimReminder(u2.id, 'k1', '2026-12-20', 7, 'sent');
     const d = await s.createFormDraft(u2.id, 'zairyu-koshin', '2026-11-01', { name: { v: '李四', src: 'user', status: 'ok', at: 'x' } }, 5);
     await s.addFormPending(u2.id, d.id, 'reason', { entry: '待确认' });
@@ -83,7 +84,7 @@ test('[pg] 搬库：每张表的行数和校验值对上，搬完用两边的 st
       const reads = async (s) => ({
         user: await s.getUser(u), events: await s.listEvents(u), outbox: await s.listOutbox({}), audit: (await s.auditRows()).slice(-5),
         providers: await s.listProviders(undefined, '2026-11-27'), inquiries: await s.listInquiries(u), drafts: await s.listFormDrafts(u),
-        sends: await s.listReminderSends(u), tables: await (async () => { const o = {}; for (const x of await s.userTables()) o[x] = await s.countRows(x, u); return o; })()
+        sends: await s.listReminderSends(u), chatAll: await s.peek([{ key: s.rateKey('chat-all', 'all'), max: 1, windowMs: 86400000, perMinute: true }]), tables: await (async () => { const o = {}; for (const x of await s.userTables()) o[x] = await s.countRows(x, u); return o; })()
       });
       // JSON 一来一回：SQLite 的行是没有原型的对象
       const plain = (x) => JSON.parse(JSON.stringify(x));

@@ -114,7 +114,7 @@ module.exports = function emailArea(c) {
         challenges: await n('SELECT COUNT(*) AS n FROM email_challenges WHERE user_id=$1 OR email=$2', [userId, email || '']),
         outbox: await n('SELECT COUNT(*) AS n FROM outbox WHERE user_id=$1 OR to_addr=$2', [userId, email || '']),
         reminders: await n('SELECT COUNT(*) AS n FROM reminder_sends WHERE user_id=$1', [userId]),
-        rate: await n("SELECT COUNT(*) AS n FROM rate_events WHERE bucket LIKE '%:' || $1 || '%' OR bucket LIKE '%:' || $2 || '%'", [hash(userId), hash(email || '\0')])
+        rate: await n("SELECT (SELECT COUNT(*) FROM rate_events WHERE bucket LIKE '%:' || $1 || '%' OR bucket LIKE '%:' || $2 || '%') + (SELECT COUNT(*) FROM rate_minutes WHERE bucket LIKE '%:' || $1 || '%' OR bucket LIKE '%:' || $2 || '%') AS n", [hash(userId), hash(email || '\0')])
       };
     },
     // ---- 有名字的事务方法（见 src/store/sqlite/ 下同一块的同名方法；别的块的在各自的文件里） ----

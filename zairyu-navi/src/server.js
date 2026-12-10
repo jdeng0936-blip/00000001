@@ -57,6 +57,8 @@ const EMAIL_COOLDOWN_MS = 24 * HOUR;
 // 助手：每问一句最多调 CHAT 次模型（assistant 的 maxTurns），模型的费用按这个算。
 //   chatUser 每个账号；chatIp 每个来源地址（新建账号不要钱，只按账号限的话换个账号就能接着问）；
 //   全站每 24 小时最多 CHAT_DAILY_MAX 句（环境变量，默认 5000），到了先停，运维看日志里的“助手全站限额已用完”。
+//   全站这一条按分钟累计（规则带 perMinute，库里每分钟一行，2026-12-10 负责人同意）：“滚动 24 小时”按分钟取整，往严的方向最多偏 1 分钟
+//   （src/store-common.js 的 rateWaitOf）；每问一句在全站一把锁里最多数 1,441 行，不随每天的句数变慢。别的限流照旧一次一行、按毫秒算。
 // 新建账号：每个来源地址 1 小时 30 个。
 // 咨询：每次提交（一次最多三家）按账号、来源地址计；同一个账号对同一家服务商 24 小时最多 3 次；同样的内容发给同一家、对方还没关掉的，不再收。
 // 事件：每个账号 1 小时 30 条、24 小时 100 条，最多存 EVENTS_MAX 条。
@@ -112,7 +114,7 @@ const UNSUB_DONE = page('已退订', '<p id="unsub-done">已退订。在留导�
 
 // 提醒邮件的设置（npm start 和 npm run remind 共用）。env 是环境变量那样的对象；设置不对就抛错，不启动。
 // APP_URL：邮件里“打开在留导航”和退订链接用的地址。接了真实发信（http、smtp）时必须填，不然发出去的链接指向 localhost。
-// CHAT_DAILY_MAX：助手全站每 24 小时最多回答几句（1 至 1000000，默认 5000）。写错了不启动。
+// CHAT_DAILY_MAX：助手全站每 24 小时最多回答几句（1 至 1000000，默认 5000；滚动 24 小时，按分钟取整）。写错了不启动。
 function chatDailyMaxOf(env) {
   const v = env && env.CHAT_DAILY_MAX;
   if (v == null || v === '') return CHAT_DAILY_MAX;
@@ -1280,7 +1282,8 @@ function createApp(opts) {
           // 账号、来源地址、全站三组一起记：有一条满了就哪一组都不记（全站满了时反复重试不会耗掉自己的次数）。
           // 先看账号和来源地址，都没满再看全站的（全站的满了说明有人在大量调用，记一行错误日志给运维）
           const own = rules(wl.chatUser, 'chat-u', u.id).concat(rules(wl.chatIp, 'chat-ip', limIp(req)));
-          const allRule = [{ key: store.rateKey('chat-all', 'all'), max: chatDailyMax, windowMs: 24 * HOUR }];
+          // 全站的按分钟累计（perMinute：库里每分钟一行，窗口按分钟取整，见文件开头 WRITE_LIMITS 上面的说明）
+          const allRule = [{ key: store.rateKey('chat-all', 'all'), max: chatDailyMax, windowMs: 24 * HOUR, perMinute: true }];
           const ownWait = await store.peek(own);
           if (ownWait) throw tooMany(ownWait, '提问太频繁');
           const allWait = await store.peek(allRule);

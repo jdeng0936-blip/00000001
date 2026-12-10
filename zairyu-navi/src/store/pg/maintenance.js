@@ -1,18 +1,21 @@
 // 限流、留痕、定期清理和保存期限。
 // PostgreSQL 版；SQLite 版是 src/store/sqlite/maintenance.js（同样的方法、参数、返回值和错误，并排看）。
 // 先查再写的办法（编号见 src/store-pg.js 开头）：
-//   - hit（限流：先数再记）：④ 按每个 key 加锁（排好序再加，不会互相等死），锁住之后再数、再记。
+//   - hit（限流：先数再记）：④ 按每个 key 加锁（排好序再加，不会互相等死），锁住之后再数、再记。按行数的规则记一行（rate_events）；
+//     按分钟累计的规则（perMinute，现在只有助手的全站限额 chat-all）在这一分钟那一行上加 1（③ INSERT … ON CONFLICT DO UPDATE，仍在同一把 key 锁里）。
+//     全站一个桶的 chat-all 原来在这把锁里数 24 小时的每一行（和每天的句数成正比），现在最多数 1,441 行（docs/loadtest-2026-12.md 第 4 节）。
 //   - applyRetention 删对话里过期的几轮、过期的咨询：① FOR UPDATE SKIP LOCKED（正在被改的那一行这一轮先跳过，下一轮再删）。
 // 还没有用库的办法、并发时只会多一点无害结果的（docs/TODO.md 第 20 条“还要做”）：限流记录里按账号哈希记的那几行在删号之后可能再写进一行
 // （没有外键，24 小时后 purgeExpired 删掉）。
 // 由 src/store-pg.js 的 ops 拼进 o：c 是各块共用的东西（q、one、all、run、o…，见那里）；o 是拼好的整套方法，o.tx(async (t) => …) 的 t 是绑在事务那个连接上的一套。
 // 连接、事务和重试的规则见 src/store-pg.js 开头。
-const { DAY, KB_GAP_KEEP_FROM, jstToday, RETENTION, monthsBefore, isoOf, hash, trimChat } = require('../../store-common');
+const { DAY, KB_GAP_KEEP_FROM, jstToday, RETENTION, monthsBefore, isoOf, hash, trimChat, minuteOf, rateFromMinute, rateWaitOf } = require('../../store-common');
 
 module.exports = function maintenanceArea(c) {
   const { o, q, one, all, run, log, clock } = c;
   return {
     // ---- 限流 ----
+    // 规则和返回值见 src/store/sqlite/maintenance.js 的 hit；窗口和要等的秒数的算法见 src/store-common.js 的 rateWaitOf（两种存储同一个函数）
     async hit(rules) {
       const keys = [...new Set(rules.map((r) => r.key))];
       return o.tx(async (t) => {
@@ -21,15 +24,20 @@ module.exports = function maintenanceArea(c) {
         const wait = await t.peek(rules);
         if (wait) return wait;
         const ts = clock();
-        for (const k of keys) await t._q('INSERT INTO rate_events (bucket, at) VALUES ($1,$2)', [k, ts]);
+        const rows = new Set(), mins = new Set();
+        for (const r of rules) (r.perMinute ? mins : rows).add(r.key);
+        for (const k of rows) await t._q('INSERT INTO rate_events (bucket, at) VALUES ($1,$2)', [k, ts]);
+        for (const k of mins) await t._q('INSERT INTO rate_minutes (bucket, minute, n) VALUES ($1,$2,1) ON CONFLICT (bucket, minute) DO UPDATE SET n=rate_minutes.n+1', [k, minuteOf(ts)]);
         return 0;
       });
     },
     async peek(rules) {
       const ts = clock(); let wait = 0;
       for (const r of rules) {
-        const x = await one('SELECT COUNT(*) AS n, MIN(at) AS first FROM rate_events WHERE bucket=$1 AND at>$2', [r.key, ts - r.windowMs]);
-        if (x.n >= r.max) wait = Math.max(wait, Math.max(1, Math.ceil((x.first + r.windowMs - ts) / 1000)));
+        const x = r.perMinute
+          ? await one('SELECT COALESCE(SUM(n),0) AS n, MIN(minute) AS first FROM rate_minutes WHERE bucket=$1 AND minute>=$2', [r.key, rateFromMinute(ts, r.windowMs)])
+          : await one('SELECT COUNT(*) AS n, MIN(at) AS first FROM rate_events WHERE bucket=$1 AND at>$2', [r.key, ts - r.windowMs]);
+        wait = Math.max(wait, rateWaitOf(r, x.n, x.first, ts));
       }
       return wait;
     },
@@ -38,6 +46,7 @@ module.exports = function maintenanceArea(c) {
       const ts = clock();
       await q('DELETE FROM email_challenges WHERE expires_at<$1', [isoOf(ts - DAY)]);
       await q('DELETE FROM rate_events WHERE at<$1', [ts - DAY]);
+      await q('DELETE FROM rate_minutes WHERE minute<$1', [rateFromMinute(ts, DAY)]);
       await o.dropStaleCodes();
       await q("UPDATE outbox SET body='' WHERE kind='code' AND status<>'queued' AND body<>'' AND created_at<$1", [isoOf(ts - 60 * 60 * 1000)]);
       await q("UPDATE outbox SET body='', to_addr='', headers=NULL WHERE status<>'queued' AND to_addr<>'' AND created_at<$1", [isoOf(ts - 30 * DAY)]);

@@ -38,6 +38,9 @@ const HOT = [
   ["SELECT id FROM outbox WHERE status='queued' AND next_try_at<=$1 ORDER BY next_try_at, created_at, seq LIMIT 1 FOR UPDATE SKIP LOCKED",
     "SELECT id, user_id FROM outbox WHERE status='queued' AND next_try_at<=? ORDER BY next_try_at, created_at, rowid LIMIT 1", ['nowIso']],
   ['SELECT COUNT(*) AS n, MIN(at) AS first FROM rate_events WHERE bucket=$1 AND at>$2', 'SELECT COUNT(*) AS n, MIN(at) AS first FROM rate_events WHERE bucket=? AND at>?', ['bucket', 'hourAgoMs']],
+  // 限流：全站一个桶（助手每 24 小时最多 CHAT_DAILY_MAX 句，src/server.js 的 chat-all），每问一句在全站一把 advisory lock 里数一次。
+  // 2026-12-10 起按分钟累计（rate_minutes，主键 (bucket, minute)）：24 小时的窗口最多 1,441 行；原来是上面那句数 rate_events 的每一行（docs/loadtest-2026-12.md 第 4 节）
+  ['SELECT COALESCE(SUM(n),0) AS n, MIN(minute) AS first FROM rate_minutes WHERE bucket=$1 AND minute>=$2', 'SELECT COALESCE(SUM(n),0) AS n, MIN(minute) AS first FROM rate_minutes WHERE bucket=? AND minute>=?', ['chatAllBucket', 'dayAgoMinute']],
   ['SELECT * FROM exam_plans WHERE user_id=$1 ORDER BY created_at, id', 'SELECT * FROM exam_plans WHERE user_id=? ORDER BY created_at, id', ['user']],
   ['SELECT * FROM exam_results WHERE user_id=$1', 'SELECT * FROM exam_results WHERE user_id=?', ['user']],
   ['SELECT SUM(cost_micro) AS n FROM ai_usage WHERE day>=$1 AND day<=$2', 'SELECT SUM(cost_micro) AS n FROM ai_usage WHERE day>=? AND day<=?', ['monthAgoDay', 'today']],
@@ -93,8 +96,10 @@ const JOBS = [
   ['读：完成日期', 'SELECT node_id AS "nodeId", done_on AS "doneOn", due_on AS "dueOn" FROM done_log WHERE user_id=$1 ORDER BY node_id', ['user']],
   ['读：提醒发送记录', 'SELECT rkey, due, stage, status, outbox_id AS "outboxId" FROM reminder_sends WHERE user_id=$1 ORDER BY due, stage DESC, rkey', ['user']],
   ['助手：全站正在答的预留', 'SELECT COALESCE(SUM(reserve_micro),0) AS n FROM chat_leases WHERE expires_at>$1', ['nowMs']],
-  // 限流：全站一个桶（助手每 24 小时最多 CHAT_DAILY_MAX 句，src/server.js 的 chat-all），每问一句在全站一把 advisory lock 里数一次
-  ['限流：全站助手句数（chat-all）', 'SELECT COUNT(*) AS n, MIN(at) AS first FROM rate_events WHERE bucket=$1 AND at>$2', ['chatAllBucket', 'dayAgoMs']]
+  // 限流：全站助手句数（chat-all）按分钟累计以后（数的那一句在上面 HOT 里）：记一次是这一分钟那一行加 1；定期清理按 minute 删
+  // （rate_minutes 只有按分钟累计的几个 key，每个最多 1,441 行，不另建 minute 的索引，按小表扫）
+  ['限流：全站助手句数（chat-all）记一次', 'INSERT INTO rate_minutes (bucket, minute, n) VALUES ($1,$2,1) ON CONFLICT (bucket, minute) DO UPDATE SET n=rate_minutes.n+1', ['chatAllBucket', 'nowMinute']],
+  ['定期清理：按分钟累计的限流', 'DELETE FROM rate_minutes WHERE minute<$1', ['dayAgoMinute']]
 ];
 
 module.exports = { HOT, JOBS };

@@ -38,6 +38,19 @@ const jstToday = (ms) => new Date(ms + 9 * 60 * 60 * 1000).toISOString().slice(0
 const RETENTION = { auditMonths: 13, outboxRowMonths: 13, reminderMonthsAfterDue: 13, chatMonths: 12, aiUserSpendDays: 2, aiUsageDays: 400, inquiryMonths: 24 };
 // ms 往前推 n 个月（UTC 的日历月）
 const monthsBefore = (ms, n) => { const d = new Date(ms); d.setUTCMonth(d.getUTCMonth() - n); return d.getTime(); };
+// 限流（store.hit、store.peek）。一条规则是 { key, max, windowMs }，默认每次记一行（rate_events），数窗口里的行。
+// 加上 perMinute: true 的规则按分钟累计（rate_minutes：每个 key 每分钟一行，n 是这一分钟记了几次），窗口里最多 windowMs/1 分钟 + 1 行
+// （2026-12-10 负责人同意，现在只有助手的全站限额 chat-all 用；docs/loadtest-2026-12.md 第 4 节）。两种存储用同一套算法：
+// - 一次记在“分钟号” minuteOf(时刻) = floor(毫秒 / 60000) 那一行；
+// - 窗口数的是分钟号 >= rateFromMinute(现在, windowMs) = floor((现在 - windowMs) / 60000) 的几行：现在往前 windowMs 那一刻所在的那一分钟整个算进来。
+//   按行数的规则数的是“时刻 > 现在 - windowMs”的行；按分钟的多算了那一分钟里早于这一刻的几次，只会多算、不会少算：
+//   往严的方向偏，最多偏 1 分钟（每一次在窗口里多留 0 到 60 秒），任何一段真正的 windowMs 里都不会放过多于 max 次；
+// - 满了时要等的秒数：数到的最早那一分钟离开窗口的时刻是 (那一分钟 + 1) × 60000 + windowMs，离现在还有几秒（向上取整，至少 1）。
+const RATE_MINUTE_MS = 60 * 1000;
+const minuteOf = (ms) => Math.floor(ms / RATE_MINUTE_MS);
+const rateFromMinute = (ts, windowMs) => minuteOf(ts - windowMs);
+// 窗口里数到 n 次、最早的是 first（按行数的规则是毫秒时刻，按分钟的是分钟号）：满了返回要等的秒数，没满返回 0
+const rateWaitOf = (r, n, first, ts) => (n >= r.max ? Math.max(1, Math.ceil(((r.perMinute ? (first + 1) * RATE_MINUTE_MS : first) + r.windowMs - ts) / 1000)) : 0);
 // 一轮的开头：user 的文字消息（和 assistant.trimHistory 下刀的地方一样）
 const isRoundStart = (m) => !!m && m.role === 'user' && typeof m.content === 'string';
 // 参考编号、申请编号用的字符：去掉容易看错的 0 O 1 I L
@@ -152,7 +165,7 @@ const IN_TX_MSG = (k) => 'store.' + k + '：事务回调里不能调用对外的
 
 module.exports = {
   EMPTY_PROFILE, MAX_ATTEMPTS, MAX_SESSIONS, BACKOFF_MIN, LEDGER_MAX, DAY, KB_GAP_DAYS, KB_GAP_KEEP_FROM, CODE_TTL_MS, PROOF_TTL_MS, UNAUTH_PURPOSES,
-  addDays, jstToday, RETENTION, monthsBefore, isRoundStart, safeCode, isoOf, hash, newToken, same, jsonOr,
+  addDays, jstToday, RETENTION, monthsBefore, RATE_MINUTE_MS, minuteOf, rateFromMinute, rateWaitOf, isRoundStart, safeCode, isoOf, hash, newToken, same, jsonOr,
   row, lrow, eprow, errow, reviewKeyOf, arow, irow, prow, pmeta, drow, rrow, draftSummary, aiUsageRow, ledgerVals, chatTimes, trimChat, listingOf,
   fullError, goneError, textError, TEXT_NUL_MSG, CHAT_LEASE_MIN_MS, LIMIT_MSG, KB_GAP_OK, SYNC_METHODS, IN_TX_MSG
 };

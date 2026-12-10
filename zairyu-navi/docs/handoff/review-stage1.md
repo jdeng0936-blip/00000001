@@ -158,3 +158,20 @@
 | `src/scheduler.js`（和 `src/server.js` 的一行日志） | 一页读不出来退回逐个读时不再悄无声息：返回值多 `fallbackPages`（只在出了时才有），一轮写一行错误日志。测试 `test/remind-batch.test.js` 最后一条 |
 | `docs/loadtest-2026-12.md` | 结论加了限定：库整个在内存里、只碰 2 万个账号；合成数据时间和归属对不上的地方；修 ① 的 `reminders()` 数字没重现，换成重量的；修 ④ 的 3.3 毫秒是刚 VACUUM 完的 |
 
+
+### 2026-12-10 全站助手限流改成按分钟累计（负责人同意“滚动 24 小时按分钟取整”，还没有人审；`docs/loadtest-2026-12.md` 第 4 节“报告以后修的”）
+
+| 文件 | 行数 | 看什么 |
+|---|---|---|
+| ★ `src/store/sqlite/maintenance.js`、`src/store/pg/maintenance.js` 的 `hit`、`peek`、`purgeExpired` | +14 −6 / +14 −5 | 规则带 `perMinute` 的记在 `rate_minutes`（`INSERT … ON CONFLICT DO UPDATE SET n=n+1`，PG 上仍在按 key 排好序的 advisory lock 里），别的照旧一次一行、SQL 没改；同一次 hit 有一条满了两张表都不记；同一个 key 两种规则都有时两边各记；清理删整分钟都过了 24 小时的行 |
+| ★ `src/store-common.js` 的 `minuteOf`、`rateFromMinute`、`rateWaitOf` | +14 −1 | 窗口的边界（分钟号 `>= floor((现在 - windowMs) / 60000)`，往严的方向偏最多 1 分钟）和 `retry-after`（最早那一分钟整个离开窗口的时刻）；两种存储同一个函数 |
+| ★ `src/pg/006_rate_minutes.sql`、`src/store/sqlite/schema.js` 的 `lateSql` 和升级时抄旧行 | +17 / +23 −1 | 新表（两边同名、同样的先后）；升级时旧的 `chat-all` 行按分钟合计抄过来、原来的行留着（PG 迁移只跑一次；SQLite 只在第一次补表时、和建表同一个事务，平时只看一眼 `sqlite_master` 不开写事务）：滚动发布时还在跑的旧进程、回滚回去的旧镜像数到的不变；分钟号的向下取整两边同一个式子 |
+| `src/store.js`、`src/store-pg.js` 的 `dropRate`，`src/store/*/email.js` 的 `emailFootprint` | +15 −9（含重新生成的 SQLite 写法清单）/ +5 −1 / 各 ±1 | 删号、换邮箱时两张表都按哈希删（chat-all 的 key 是 `hash('all')`，不会删到；机制是通用的）；测试用的 `rate` 计数两张表的行数相加 |
+| `src/server.js` | +5 −2 | 只有 `chat-all` 这一条加 `perMinute: true`，和注释 |
+| `tools/hot-queries.js`、`tools/pg-scale.js` | +7 −2 / ±1 | 数的那一句进 `HOT`（索引测试查），记一次和清理那两句进 `JOBS`（`rate_minutes` 不另建 `minute` 的索引，按小表扫） |
+| `test/rate-minutes.test.js`（新）、`test/phase0.test.js`、`test/security-audit.test.js`、`test/store-scenario.js`、`test/migrate-sqlite-to-pg.test.js` | +236 / +32 / +8 −1 / +10 / +2 −1 | 计数和上限、分钟边界（注入的时钟）、`retry-after` 等到点正好放行、不带 `perMinute` 的不变、清理、删号、两种存储逐步比对、SQLite 打开旧库和 PG 006 号迁移只抄不删、不重复算、旧代码数的那一句结果不变；数的那一句走 `rate_minutes` 的主键（PG 另查主键的列是 `(bucket, minute)` 这个先后）；HTTP 上 429 的 `retry-after` 是 86460；搬库工具搬 `rate_minutes` |
+
+审查后改的（2026-12-10）：
+
+- 原来升级时把旧的 `chat-all` 行“搬过去、删掉原来的”：006 号迁移跑完以后，滚动发布时还在跑的旧进程、回滚回去的旧镜像在 `rate_events` 里数到 0 行，又能放过一整个 `CHAT_DAILY_MAX`（审查用上一版的代码在临时库上复现：上限 3，旧进程满了以后跑 006，旧进程又放过 3 句）。改成只抄不删（迁移只加不删）；SQLite 只在第一次补上 `rate_minutes` 时抄（和建表同一个事务，几个进程同时打开旧库也只抄一次）。`test/rate-minutes.test.js` 的两条升级测试用旧代码数的那一句核对升级前后一样，改之前两条都不过。
+- `test/phase0.test.js` 在 PG 上原来只查索引名和条件里有这两列，主键写成 `(minute, bucket)` 也能过；改成整个条件按先后比，另从 `pg_index` 查主键的列是 `bucket`、`minute`（在副本上把主键改反，改之前的测试 15 条全过，改之后这一条不过；两个检查单独留一个也都不过）。

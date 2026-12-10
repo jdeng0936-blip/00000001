@@ -136,6 +136,38 @@ test('PostgreSQL：限流记录（rate_events）的 autovacuum 设得勤（005 �
   } finally { await db.close(); }
 });
 
+// 2026-12-10：全站的 chat-all 改成按分钟累计（rate_minutes），数的那一句（tools/hot-queries.js 的 HOT 里）走主键 (bucket, minute)，一个窗口最多 1,441 行
+test('索引：全站助手限流（chat-all）数的是 rate_minutes，用主键 (bucket, minute) 按 bucket 和起始分钟查', async () => {
+  const { HOT } = require('../tools/hot-queries');
+  const hot = HOT.find((x) => /FROM rate_minutes/.test(x[0]));
+  assert.ok(hot, 'HOT 里有按分钟累计的那一句');
+  assert.deepEqual(hot[2], ['chatAllBucket', 'dayAgoMinute']);
+  const file = tmpDb();
+  if (require('./db-helper').onPg()) {
+    const { openRaw } = require('./db-helper');
+    const st = createStore(file); await st.readiness(); await st.close();
+    const db = await openRaw(file);
+    try {
+      await db.exec('SET enable_seqscan = off');
+      const plan = (await db.client.query('EXPLAIN (GENERIC_PLAN, FORMAT JSON) ' + hot[0])).rows[0]['QUERY PLAN'][0].Plan;
+      const scans = [];
+      (function walk(n) { if (n['Index Name']) scans.push(n); for (const c of n.Plans || []) walk(c); })(plan);
+      assert.equal(scans.length, 1); assert.equal(scans[0]['Index Name'], 'rate_minutes_pkey');
+      // 主键的列的先后要是 (bucket, minute)：反过来 (minute, bucket) 时索引名一样，条件也都在，只是先后反了（SQLite 那边的计划会变，PG 要另查）
+      assert.match(scans[0]['Index Cond'], /^\(\(bucket = \$1\) AND \(minute >= \$2\)\)$/);
+      const cols = (await db.client.query("SELECT a.attname FROM pg_index i CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum WHERE i.indexrelid = 'rate_minutes_pkey'::regclass ORDER BY k.ord")).rows.map((r) => r.attname);
+      assert.deepEqual(cols, ['bucket', 'minute']);
+    } finally { await db.close(); }
+    return;
+  }
+  createStore(file).close();
+  const db = new DatabaseSync(file);
+  try {
+    const plan = db.prepare('EXPLAIN QUERY PLAN ' + hot[1]).all().map((r) => r.detail);
+    assert.deepEqual(plan, ['SEARCH rate_minutes USING INDEX sqlite_autoindex_rate_minutes_1 (bucket=? AND minute>?)']);
+  } finally { db.close(); }
+});
+
 test('定期清理不在网页请求里：找回账号的请求不再顺手清理，maintain()（定时任务）才清理', async () => {
   let t = Date.parse('2026-12-01T00:00:00Z');
   const app = createApp({ clock: () => t });

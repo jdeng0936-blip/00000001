@@ -276,7 +276,11 @@ function createPgStore(file, opts) {
     // 按账号写一行、但写的表没有指向 users 的外键（email_challenges、audit）时，先在事务里锁住 users 那一行（FOR SHARE，和 deleteUser 的 FOR UPDATE 互斥）：
     // 账号已经删了就抛 goneError（和有外键的表、SQLite 的 mustUser 一样），删号之后不会再写进带着这个账号编号或邮箱的行
     const mustUser = async (userId) => { if (!await one('SELECT 1 FROM users WHERE id=$1 FOR SHARE', [userId])) throw goneError(); };
-    const dropRate = (v) => q("DELETE FROM rate_events WHERE bucket LIKE '%:' || $1 || '%'", [hash(v)]);
+    // 限流记录里按这个值记的全部删掉：rate_events 和按分钟累计的 rate_minutes 两张表（见 src/store.js 的 dropRate）
+    const dropRate = async (v) => {
+      await q("DELETE FROM rate_events WHERE bucket LIKE '%:' || $1 || '%'", [hash(v)]);
+      await q("DELETE FROM rate_minutes WHERE bucket LIKE '%:' || $1 || '%'", [hash(v)]);
+    };
     const touchInquiry = (id) => q('UPDATE inquiries SET last_at=$1 WHERE id=$2', [now(), id]);
     const inqUser = async (id) => { const r = await one('SELECT user_id FROM inquiries WHERE id=$1', [id]); return r ? r.user_id : null; };
     const ledgerWrite = (userId, it, had) => {

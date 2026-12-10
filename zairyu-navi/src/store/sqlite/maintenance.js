@@ -3,38 +3,46 @@
 // purgeExpired（过期的验证码、限流记录、发完的邮件正文等）和 applyRetention（按 store-common 的 RETENTION 分批删）由定时任务调（src/jobs.js）。
 // 由 src/store.js 的 createSqliteStore 拼进 impl：c 是各块共用的东西（db、now、log、mustUser…，见那里），方法里的 this 是拼好的整个 impl。
 // 规则（事务回调必须同步、有名字的方法、按账号写之前 mustUser）见 src/store.js 开头。
-const { DAY, KB_GAP_KEEP_FROM, jstToday, RETENTION, monthsBefore, isoOf, hash, trimChat } = require('../../store-common');
+const { DAY, KB_GAP_KEEP_FROM, jstToday, RETENTION, monthsBefore, isoOf, hash, trimChat, minuteOf, rateFromMinute, rateWaitOf } = require('../../store-common');
 
 module.exports = function maintenanceArea(c) {
   const { db, clock, log } = c;
   return {
     // ---- 限流 ----
-    // rules：[{ key, max, windowMs }]，key 的冒号后面是哈希（不放来源地址和邮箱的原文）。
+    // rules：[{ key, max, windowMs, perMinute? }]，key 的冒号后面是哈希（不放来源地址和邮箱的原文）。
     // 任何一条满了就返回还要等多少秒，这次不计数；都没满才给每个 key 记一次，返回 0。
+    // 按行数的规则（默认）每次在 rate_events 写一行；perMinute 的规则在 rate_minutes 这一分钟的那一行上加 1（没有就建，INSERT … ON CONFLICT DO UPDATE），
+    // 窗口和要等的秒数的算法见 src/store-common.js 的 rateWaitOf。同一个 key 两种规则都有时两边各记一次（每条规则只数自己那一边）。
     hit(rules) {
       const wait = this.peek(rules);
       if (wait) return wait;
       const t = clock();
-      for (const k of new Set(rules.map((r) => r.key))) db.prepare('INSERT INTO rate_events (bucket, at) VALUES (?,?)').run(k, t);
+      const rows = new Set(), mins = new Set();
+      for (const r of rules) (r.perMinute ? mins : rows).add(r.key);
+      for (const k of rows) db.prepare('INSERT INTO rate_events (bucket, at) VALUES (?,?)').run(k, t);
+      for (const k of mins) db.prepare('INSERT INTO rate_minutes (bucket, minute, n) VALUES (?,?,1) ON CONFLICT (bucket, minute) DO UPDATE SET n=rate_minutes.n+1').run(k, minuteOf(t));
       return 0;
     },
     // 只看不记：有哪条满了就返回要等的秒数，否则 0。用来分清是哪一组满了（hit 是同步的，看完紧接着 hit 中间不会插进别的请求）
     peek(rules) {
       const t = clock(); let wait = 0;
       for (const r of rules) {
-        const q = db.prepare('SELECT COUNT(*) AS n, MIN(at) AS first FROM rate_events WHERE bucket=? AND at>?').get(r.key, t - r.windowMs);
-        if (q.n >= r.max) wait = Math.max(wait, Math.max(1, Math.ceil((q.first + r.windowMs - t) / 1000)));
+        const q = r.perMinute
+          ? db.prepare('SELECT COALESCE(SUM(n),0) AS n, MIN(minute) AS first FROM rate_minutes WHERE bucket=? AND minute>=?').get(r.key, rateFromMinute(t, r.windowMs))
+          : db.prepare('SELECT COUNT(*) AS n, MIN(at) AS first FROM rate_events WHERE bucket=? AND at>?').get(r.key, t - r.windowMs);
+        wait = Math.max(wait, rateWaitOf(r, q.n, q.first, t));
       }
       return wait;
     },
     // 几个值各自哈希后用冒号连起来（例如 来源地址 + 邮箱）；删除账号、解除邮箱时按其中一段找出来删掉
     rateKey(prefix, ...values) { return prefix + ':' + values.map((v) => hash(String(v))).join(':'); },
-    // 定期清理：验证码过期 24 小时后删掉；限流记录留 24 小时；验证码邮件的正文 1 小时后清空（还在排队的不清空，过期就整封不发了）；
+    // 定期清理：验证码过期 24 小时后删掉；限流记录留 24 小时（按分钟累计的留到那一分钟整个过去 24 小时：最长的窗口是 24 小时，见 rateWaitOf）；验证码邮件的正文 1 小时后清空（还在排队的不清空，过期就整封不发了）；
     // 发完或失败的邮件 30 天后清掉正文和收件地址，只留“发过一封什么类型的邮件”。
     purgeExpired() {
       const t = clock();
       db.prepare('DELETE FROM email_challenges WHERE expires_at<?').run(isoOf(t - DAY));
       db.prepare('DELETE FROM rate_events WHERE at<?').run(t - DAY);
+      db.prepare('DELETE FROM rate_minutes WHERE minute<?').run(rateFromMinute(t, DAY));
       this.dropStaleCodes();
       db.prepare("UPDATE outbox SET body='' WHERE kind='code' AND status<>'queued' AND body<>'' AND created_at<?").run(isoOf(t - 60 * 60 * 1000));
       db.prepare("UPDATE outbox SET body='', to_addr='', headers=NULL WHERE status<>'queued' AND to_addr<>'' AND created_at<?").run(isoOf(t - 30 * DAY));
