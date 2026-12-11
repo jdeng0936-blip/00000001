@@ -49,14 +49,14 @@
 // ==== 和 SQLite 的写法对应（docs/TODO.md 第 20 条的清单） ====
 // INSERT OR IGNORE → ON CONFLICT DO NOTHING（rowCount）；INSERT OR REPLACE → ON CONFLICT (…) DO UPDATE；rowid 排序 → seq 列（见 src/pg/001_init.sql）；
 // 按批删用主键；AUTOINCREMENT → identity；.changes → rowCount；多参数 MAX → GREATEST（只在 SQLite 打开旧库时用，PG 没有旧库）；
-// PRAGMA table_info、sqlite_master → pg_catalog；? → $1、$2…；布尔值照旧是 0/1 整数，接口的返回一样。
+// PRAGMA table_info、sqlite_master → pg_catalog；? → $1、$2…；instr → strpos（限流 key 的表达式索引，src/store-common.js 的 rateHashExprs）；布尔值照旧是 0/1 整数，接口的返回一样。
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const pg = require('pg');
 const { migrate, SCHEMA_NAMES, LATEST, quoteIdent, IDENT } = require('./pg/migrate');
 const {
-  EMPTY_PROFILE, isoOf, hash, ledgerVals, goneError, textError, SYNC_METHODS, IN_TX_MSG
+  EMPTY_PROFILE, isoOf, hash, ledgerVals, goneError, textError, SYNC_METHODS, IN_TX_MSG, rateHashWhere
 } = require('./store-common');
 // 按业务分的块（文件开头的清单；顺序就是拼进去的顺序）
 const AREAS = [
@@ -276,10 +276,10 @@ function createPgStore(file, opts) {
     // 按账号写一行、但写的表没有指向 users 的外键（email_challenges、audit）时，先在事务里锁住 users 那一行（FOR SHARE，和 deleteUser 的 FOR UPDATE 互斥）：
     // 账号已经删了就抛 goneError（和有外键的表、SQLite 的 mustUser 一样），删号之后不会再写进带着这个账号编号或邮箱的行
     const mustUser = async (userId) => { if (!await one('SELECT 1 FROM users WHERE id=$1 FOR SHARE', [userId])) throw goneError(); };
-    // 限流记录里按这个值记的全部删掉：rate_events 和按分钟累计的 rate_minutes 两张表（见 src/store.js 的 dropRate）
+    // 限流记录里按这个值记的全部删掉：rate_events 和按分钟累计的 rate_minutes 两张表，按 key 里第一个或第二个哈希的表达式索引找
+    // （src/pg/007_rate_hash_idx.sql；PostgreSQL 没有 instr，式子用 strpos，和建索引的一模一样。见 src/store.js 的 dropRate）
     const dropRate = async (v) => {
-      await q("DELETE FROM rate_events WHERE bucket LIKE '%:' || $1 || '%'", [hash(v)]);
-      await q("DELETE FROM rate_minutes WHERE bucket LIKE '%:' || $1 || '%'", [hash(v)]);
+      for (const t of ['rate_events', 'rate_minutes']) await q('DELETE FROM ' + t + ' WHERE ' + rateHashWhere('strpos', '$1'), [hash(v)]);
     };
     const touchInquiry = (id) => q('UPDATE inquiries SET last_at=$1 WHERE id=$2', [now(), id]);
     const inqUser = async (id) => { const r = await one('SELECT user_id FROM inquiries WHERE id=$1', [id]); return r ? r.user_id : null; };

@@ -175,3 +175,27 @@
 
 - 原来升级时把旧的 `chat-all` 行“搬过去、删掉原来的”：006 号迁移跑完以后，滚动发布时还在跑的旧进程、回滚回去的旧镜像在 `rate_events` 里数到 0 行，又能放过一整个 `CHAT_DAILY_MAX`（审查用上一版的代码在临时库上复现：上限 3，旧进程满了以后跑 006，旧进程又放过 3 句）。改成只抄不删（迁移只加不删）；SQLite 只在第一次补上 `rate_minutes` 时抄（和建表同一个事务，几个进程同时打开旧库也只抄一次）。`test/rate-minutes.test.js` 的两条升级测试用旧代码数的那一句核对升级前后一样，改之前两条都不过。
 - `test/phase0.test.js` 在 PG 上原来只查索引名和条件里有这两列，主键写成 `(minute, bucket)` 也能过；改成整个条件按先后比，另从 `pg_index` 查主键的列是 `bucket`、`minute`（在副本上把主键改反，改之前的测试 15 条全过，改之后这一条不过；两个检查单独留一个也都不过）。
+
+### 2026-12-11 压测报告里没修的三处（负责人选的，还没有人审；`docs/loadtest-2026-12.md` 第 4 节“报告以后修的”，数字和量法在那里）
+
+| 文件 | 行数 | 看什么 |
+|---|---|---|
+| ★ `src/store-common.js` 的 `rateKeyOf`、`assertRateKey`、`rateHashExprs`、`rateHashWhere` | +25 | key 的样子（前缀不含冒号，1 到 2 个 64 位哈希）和“按第一个、第二个哈希的表达式找”与原来 `LIKE '%:哈希%'` 删同样的行的理由；`src/server.js` 里一个 key 最多两个值（来源地址 + 邮箱、账号 + 邮箱、账号 + 服务商），多了 `rateKey` 直接报错，`hit` 不记别的样子的 key |
+| ★ `src/store.js`、`src/store-pg.js` 的 `dropRate`，`src/store/*/email.js` 的 `emailFootprint`，`src/store/*/maintenance.js` 的 `rateKey`、`hit` 开头 | 各几行 | 两种存储的式子只差找冒号的函数（`instr`、`strpos`），要和建索引的式子一模一样（规划器才认）；删号的事务里两张表各一句 |
+| ★ `src/pg/007_rate_hash_idx.sql`、`src/store/sqlite/schema.js` 的 `lateSql` 最后 | +14 / +16 | 四个表达式索引和 `invoices_provider`（008 号），两边同名、同样的先后；SQLite 旧库打开时补上，旧版本写的行不用补数据。迁移在一个事务里建索引，建的时候那张表不能写（007 号在 100 万用户的库上约 1.2 到 1.3 秒） |
+| `src/pg/008_invoices_provider_idx.sql` | +6 | 展示费按服务商取账单 |
+| ★ `src/store-common.js` 的 `RETENTION_TABLES`、`RETENTION_PICKS`、`retentionCuts`、`lastKeyOf`，`src/store/*/maintenance.js` 的 `applyRetention` 和 `retentionSql` | +35 / 约 ±50 各 | 每批一条语句：按（时间列, 主键）删过期的前 batch 行，下一批从上一批删掉的最大的那一行往后（`时间列 >= 它的时间 AND (列…) > (它)`；时间列是日期的两张表审查后改成只按日期，见下面）；`lastKeyOf` 按字节比文字（和 `COLLATE "C"`、SQLite 的 BINARY 一样）；咨询和对话的几轮在 PG 上仍是一批一个事务、`FOR UPDATE SKIP LOCKED`，下一批的位置在事务外面记（事务重做时不会用重做之前的位置）；截止和条件两边同一份；返回值的形状、批数和批的大小不变 |
+| `tools/hot-queries.js`、`tools/pg-scale.js` | +33 −14 / +17 −4 | `dropRate` 两句、展示费三句进 `HOT`；保存期限每张表第一批和后面的批由两边的 `retentionSql` 拼出来（和实际发出去的一字不差）；pg-scale 在库里取“上一批的最后一行”做参数；旧的 `LIKE` 留在 `JOBS` 里对比 |
+| `test/rate-hash.test.js`（新）、`test/retention-order.test.js`（新）、`test/phase0.test.js` | +147 / +90 / +51 | 和原来的 LIKE 删同样的行（两个位置、两张表）、key 的检查、SQLite 旧库和 PG 迁移到 006 号的库升级后照样删得掉；积压时按（时间, 主键）删最早的、两种存储一样、下一轮接着删；灌了数据、不关整表扫描时规划器选新索引 |
+| `test/ops.test.js`、`test/rate-minutes.test.js` | ±1 / ±2 | 旧备份那条删 `lateSql` 的表和索引改成 `IF EXISTS`（表上的索引随表一起没了）；PG 升级那条只迁移到 006 号（后面多了两号） |
+
+要特别看的：保存期限这一处在本机没有量出整轮变快（自动提交的批本来就不越删越慢，死行会被下一次索引扫描标掉），改的是“另有快照开着时后面的批要回表看前面删的行”这一点（`EXPLAIN (ANALYZE, BUFFERS)` 的页数），和积压时两种存储删同样的行。审的时候看这个取舍值不值（代码多了约 30 行，每批的语句多了一个行比较和排序）。
+
+审查后（同一天）改的四处：
+
+| 文件 | 行数 | 看什么 |
+|---|---|---|
+| ★ `src/store-common.js` 的 `RETENTION_TABLES`（`reminderSends`、`aiUserSpend` 两行和上面的说明），`src/store/*/maintenance.js` 的 `afterSql`、SQLite 的 `afterArgs` | 约 +10 / 各 +3 | 提醒记录（到期日）和每人每天的助手花费（日期）原来也按（日期, 主键）排：只有单列索引 `reminder_due`、`ai_user_spend_day`，每批要把同一天的行全读出来排（PG 的 Incremental Sort、SQLite 的临时 B 树），同一天 10 万行时一轮慢 5 到 10 倍。现在只按日期排、下一批从上一批最后的那一天接着删（`日期 >= 那一天`，没有行比较），顺着单列索引读一批就停；同一天的行一轮删不完时删哪几行两边可以不一样（数一样）。另一种改法（加和排序一样的两个索引）量过，仍比原来慢 1.5 到 2.6 倍、还多两个索引，没用；数字在报告第 4 节 |
+| `test/phase0.test.js` 两条（新）、`test/retention-order.test.js` | 约 +85 / ±5 | 灌一组同一天过期的 3,000 行、不关整表扫描：两张表第一批和接着的一批都不排序、顺着日期的索引读，PG 上索引里只读一批的行（用审查前的代码两边都不过）；`pg-scale explain` 过期的不到一批时那几句标“无积压”（用审查前的 `tools/pg-scale.js` 不过）；提醒记录的期望改成“先删早的那天，同一天里删几条” |
+| `tools/pg-scale.js` 的 `explain` | 约 +8 | 保存期限“接着上一批”的几句：库里没有第 500 行（过期的不到一批）时不拿空参数（`时间列 >= NULL`，什么都不找）去跑，表里标“无积压”；导出 `explain` 给测试用 |
+| `src/pg/007_rate_hash_idx.sql` 的注释、`docs/loadtest-2026-12.md` 第 4 节、`docs/ops.md` 11.4 | 几行 | 007 号建索引的用时、索引大小、写一行多花的时间原来是在合成数据的 key（一个值、32 位 md5）上量的，偏小；补了正式样子的 key（sha256、三成两个哈希）的数字，`hit` 等的是整个迁移事务（还没做的几号一起提交） |

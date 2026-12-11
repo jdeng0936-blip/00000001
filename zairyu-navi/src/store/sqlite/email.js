@@ -4,7 +4,7 @@
 // 由 src/store.js 的 createSqliteStore 拼进 impl：c 是各块共用的东西（db、now、log、mustUser…，见那里），方法里的 this 是拼好的整个 impl。
 // 规则（事务回调必须同步、有名字的方法、按账号写之前 mustUser）见 src/store.js 开头。
 const crypto = require('node:crypto');
-const { MAX_ATTEMPTS, UNAUTH_PURPOSES, isoOf, hash, newToken, same } = require('../../store-common');
+const { MAX_ATTEMPTS, UNAUTH_PURPOSES, isoOf, hash, newToken, same, rateHashWhere } = require('../../store-common');
 
 module.exports = function emailArea(c) {
   const { db, clock, now, log, mustUser, dropRate, findProof, useProof } = c;
@@ -130,13 +130,15 @@ module.exports = function emailArea(c) {
     // 测试用：每张新表里和这个账号、这个邮箱有关的行数（rate 是 rate_events 和按分钟累计的 rate_minutes 的行数合计）
     emailFootprint(userId, email) {
       const n = (sql, ...a) => db.prepare(sql).get(...a).n;
+      // 限流记录：key 里第一个或第二个哈希是这个账号或这个邮箱的（和 dropRate 一样按表达式索引找，见 src/store-common.js 的 rateKeyOf）
+      const rateWhere = rateHashWhere('instr', '?1') + ' OR ' + rateHashWhere('instr', '?2');
       return {
         sessions: n('SELECT COUNT(*) AS n FROM sessions WHERE user_id=?', userId),
         emails: n('SELECT COUNT(*) AS n FROM user_emails WHERE user_id=? OR email=?', userId, email || ''),
         challenges: n('SELECT COUNT(*) AS n FROM email_challenges WHERE user_id=? OR email=?', userId, email || ''),
         outbox: n('SELECT COUNT(*) AS n FROM outbox WHERE user_id=? OR to_addr=?', userId, email || ''),
         reminders: n('SELECT COUNT(*) AS n FROM reminder_sends WHERE user_id=?', userId),
-        rate: n("SELECT (SELECT COUNT(*) FROM rate_events WHERE bucket LIKE '%:' || ?1 || '%' OR bucket LIKE '%:' || ?2 || '%') + (SELECT COUNT(*) FROM rate_minutes WHERE bucket LIKE '%:' || ?1 || '%' OR bucket LIKE '%:' || ?2 || '%') AS n", hash(userId), hash(email || '\0'))
+        rate: n('SELECT (SELECT COUNT(*) FROM rate_events WHERE ' + rateWhere + ') + (SELECT COUNT(*) FROM rate_minutes WHERE ' + rateWhere + ') AS n', hash(userId), hash(email || '\0'))
       };
     },
     // ---- 有名字的事务方法：调用方原来自己开事务的几处（第 1a 阶段第 ② 项），都挪进了 store（这里是 email 块的几个，别的块的在各自的文件里） ----

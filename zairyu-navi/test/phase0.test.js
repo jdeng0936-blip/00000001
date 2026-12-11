@@ -168,6 +168,141 @@ test('索引：全站助手限流（chat-all）数的是 rate_minutes，用主�
   } finally { db.close(); }
 });
 
+// 2026-12-11（docs/loadtest-2026-12.md 第 4 节“报告以后修的”）：删号、换邮箱时清限流记录原来是 bucket LIKE '%:哈希%'，100 万用户时整表扫 200 万行；
+// 展示费每小时一轮对每家服务商按服务商取账单原来整表扫。上面那条测试是关掉整表扫描时“有索引能用”；这里按正式库的样子灌一些行、ANALYZE，
+// 不关整表扫描，规划器要选新加的索引（rate_hash1 和 rate_hash2 两个都用上：哈希在第一个或第二个位置；invoices_provider）。语句是 tools/hot-queries.js 里的那几句
+test('索引：删号、换邮箱时清限流记录按 key 里的哈希走 rate_hash1、rate_hash2；展示费按服务商取账单走 invoices_provider（不关整表扫描，规划器自己选）', async () => {
+  const { HOT } = require('../tools/hot-queries');
+  const crypto = require('node:crypto');
+  const sha = (v) => crypto.createHash('sha256').update(String(v)).digest('hex');
+  const drop = HOT.find((x) => /^DELETE FROM rate_events WHERE substr/.test(x[0]));
+  const inv = HOT.filter((x) => /FROM invoices WHERE .*provider_id=\$/.test(x[0]) && !/period=/.test(x[0]));
+  assert.ok(drop); assert.equal(inv.length, 3, 'listInvoices（只给服务商、加上状态）和 providerListing 三句');
+  const rows = [];
+  for (let i = 0; i < 4000; i++) rows.push([i % 3 ? 'ev-u:' + sha(i) : 'req-old-ue:' + sha(i) + ':' + sha('e' + i), 1000 + i]);
+  const invs = [];
+  for (let p = 0; p < 300; p++) for (let m = 1; m <= 13; m++) invs.push(['i' + p + '-' + m, 'p' + p, '2026-' + String(m).padStart(2, '0'), m % 4 ? 'paid' : 'issued']);
+  const file = tmpDb();
+  if (require('./db-helper').onPg()) {
+    const { openRaw } = require('./db-helper');
+    const st = createStore(file); await st.readiness(); await st.close();
+    const db = await openRaw(file);
+    try {
+      await db.client.query('INSERT INTO rate_events (bucket, at) SELECT * FROM unnest($1::text[], $2::bigint[])', [rows.map((r) => r[0]), rows.map((r) => r[1])]);
+      await db.client.query("INSERT INTO invoices (id, provider_id, period, period_start, period_end, plan, amount_yen, tax_yen, plan_version, method, ref_code, status, issued_at, due_date) SELECT id, pid, per, per || '-01', per || '-28', 'p', 1, 0, 'v', 'bank', 'R' || id, st, '2026-01-01', per || '-28' FROM unnest($1::text[], $2::text[], $3::text[], $4::text[]) AS x(id, pid, per, st)",
+        [invs.map((r) => r[0]), invs.map((r) => r[1]), invs.map((r) => r[2]), invs.map((r) => r[3])]);
+      await db.exec('ANALYZE rate_events'); await db.exec('ANALYZE invoices');
+      const plan = async (sql, args) => JSON.stringify((await db.client.query('EXPLAIN (FORMAT JSON) ' + sql, args)).rows[0]['QUERY PLAN']);
+      const p1 = await plan(drop[0], [sha(7)]);
+      assert.match(p1, /"Index Name":"rate_hash1"/, p1); assert.match(p1, /"Index Name":"rate_hash2"/, p1); assert.doesNotMatch(p1, /Seq Scan/, p1);
+      for (const [sql] of inv) {
+        const p2 = await plan(sql, /status=\$1/.test(sql) ? ['issued', 'p7'] : ['p7']);
+        assert.match(p2, /"Index Name":"invoices_provider"/, sql + ' → ' + p2); assert.doesNotMatch(p2, /Seq Scan/, sql);
+      }
+    } finally { await db.close(); }
+    return;
+  }
+  createStore(file).close();
+  const db = new DatabaseSync(file);
+  try {
+    const ins = db.prepare('INSERT INTO rate_events (bucket, at) VALUES (?, ?)');
+    for (const r of rows) ins.run(...r);
+    const ii = db.prepare("INSERT INTO invoices (id, provider_id, period, period_start, period_end, plan, amount_yen, tax_yen, plan_version, method, ref_code, status, issued_at, due_date) VALUES (?, ?, ?, ?, ?, 'p', 1, 0, 'v', 'bank', ?, ?, '2026-01-01', ?)");
+    for (const [id, pid, per, st] of invs) ii.run(id, pid, per, per + '-01', per + '-28', 'R' + id, st, per + '-28');
+    db.exec('ANALYZE');
+    const p1 = db.prepare('EXPLAIN QUERY PLAN ' + drop[1]).all().map((r) => r.detail);
+    assert.ok(p1.includes('SEARCH rate_events USING INDEX rate_hash1 (<expr>=?)') && p1.includes('SEARCH rate_events USING INDEX rate_hash2 (<expr>=?)'), p1.join(' | '));
+    for (const [, sql] of inv) {
+      const p2 = db.prepare('EXPLAIN QUERY PLAN ' + sql).all().map((r) => r.detail);
+      assert.ok(p2.includes('SEARCH invoices USING INDEX invoices_provider (provider_id=?)'), sql + ' → ' + p2.join(' | '));
+    }
+  } finally { db.close(); }
+});
+
+// 2026-12-11 审查：保存期限每批原来按（时间列, 主键）排，提醒记录（到期日 due）和每人每天的助手花费（日期 day）的时间列是日期，同一天的行很多，
+// 只有 reminder_due (due)、ai_user_spend_day (day) 两个单列索引：每批要把同一天的行全读出来排（PG 的 Incremental Sort、SQLite 的临时 B 树）再删 500 行，
+// 同一天 10 万行时一轮慢 5 到 10 倍。现在这两张表只按日期排、下一批从上一批最后的那一天接着删（src/store-common.js 的 RETENTION_TABLES），
+// 顺着单列索引读一批就停。这里按正式库的样子灌一组同一天过期的行（加上没过期的），不关整表扫描：第一批和接着的一批都不排序、索引里只读一批的行
+test('保存期限：提醒记录和每人每天的助手花费同一天的行很多时，每批顺着 reminder_due / ai_user_spend_day 读一批就停（不排序）', async () => {
+  const { HOT } = require('../tools/hot-queries');
+  const stmts = HOT.filter((x) => /^DELETE FROM (reminder_sends|ai_user_spend) WHERE .* ORDER BY /.test(x[0]));
+  assert.equal(stmts.length, 4, '两张表各两句（第一批、接着的一批）');
+  const G = 3000, BATCH = 500, DAYX = '2026-01-05', CUT = '2026-02-01';
+  const file = tmpDb();
+  if (require('./db-helper').onPg()) {
+    const { openRaw } = require('./db-helper');
+    const st = createStore(file); await st.readiness(); await st.close();
+    const db = await openRaw(file);
+    try {
+      await db.exec("INSERT INTO users (id, token_hash, created_at, consent_version, consent_at, profile, done, plan, auth) SELECT 'u' || lpad(((g * 7919) % " + G + ")::text, 6, '0'), 't', 'x', 'v', 'x', '{}', '{}', '{}', '{}' FROM generate_series(0, " + (G - 1) + ') g');
+      await db.exec("INSERT INTO ai_user_spend (user_id, day, cost_micro, chats, created_at) SELECT id, d, 1, 1, 'x' FROM users, unnest(ARRAY['" + DAYX + "', '2026-03-01', '2026-03-02', '2026-03-03', '2026-03-04', '2026-03-05', '2026-03-06']) d");
+      await db.exec("INSERT INTO reminder_sends (user_id, rkey, due, stage, status, created_at) SELECT id, k, CASE k WHEN 'k0' THEN '" + DAYX + "' ELSE '2026-03-0' || substr(k, 2) END, 1, 'sent', 'x' FROM users, unnest(ARRAY['k0', 'k1', 'k2', 'k3', 'k4', 'k5', 'k6']) k");
+      await db.exec('ANALYZE ai_user_spend'); await db.exec('ANALYZE reminder_sends');
+      // 参数按 tools/hot-queries.js 的名字给：截止、上一批最后一行（那一天；主键的列给最小的值，那一天的行都还在）、batch
+      const argOf = (k) => (k === 'batch' ? BATCH : /^cut\./.test(k) ? CUT : /\.(due|day)$/.test(k) ? DAYX : /\.stage$/.test(k) ? 0 : '');
+      for (const [sql, , args] of stmts) {
+        await db.exec('BEGIN');
+        let plan;
+        try { plan = (await db.client.query('EXPLAIN (ANALYZE, FORMAT JSON) ' + sql, args.map(argOf))).rows[0]['QUERY PLAN'][0].Plan; } finally { await db.exec('ROLLBACK'); }
+        const nodes = [];
+        (function walk(n, inLimit) { const lim = inLimit || n['Node Type'] === 'Limit'; if (lim) nodes.push(n); for (const c of n.Plans || []) walk(c, lim); })(plan, false);
+        const desc = nodes.map((n) => n['Node Type'] + ' ' + (n['Index Name'] || '') + ' rows=' + n['Actual Rows']).join(' | ');
+        assert.ok(!nodes.some((n) => /Sort/.test(n['Node Type'])), '排序了：' + sql + ' → ' + desc);
+        const scan = nodes.find((n) => /^Index (Only )?Scan$/.test(n['Node Type']));
+        assert.ok(scan && /^(reminder_due|ai_user_spend_day)$/.test(scan['Index Name']), '没顺着日期的索引读：' + sql + ' → ' + desc);
+        assert.ok(scan['Actual Rows'] <= BATCH, '索引里读了一整天的行：' + sql + ' → ' + desc);
+      }
+    } finally { await db.close(); }
+    return;
+  }
+  createStore(file).close();
+  const db = new DatabaseSync(file);
+  try {
+    db.exec('BEGIN');
+    const iu = db.prepare("INSERT INTO users (id, token_hash, created_at, consent_version, consent_at, profile, done, plan, auth) VALUES (?, 't', 'x', 'v', 'x', '{}', '{}', '{}', '{}')");
+    const is = db.prepare("INSERT INTO ai_user_spend (user_id, day, cost_micro, chats, created_at) VALUES (?, ?, 1, 1, 'x')");
+    const ir = db.prepare("INSERT INTO reminder_sends (user_id, rkey, due, stage, status, created_at) VALUES (?, ?, ?, 1, 'sent', 'x')");
+    for (let i = 0; i < G; i++) {
+      const id = 'u' + String((i * 7919) % G).padStart(6, '0'); iu.run(id);
+      is.run(id, DAYX); ir.run(id, 'k0', DAYX);
+      for (let d = 1; d <= 6; d++) { is.run(id, '2026-03-0' + d); ir.run(id, 'k' + d, '2026-03-0' + d); }
+    }
+    db.exec('COMMIT'); db.exec('ANALYZE');
+    for (const [, sql] of stmts) {
+      const plan = db.prepare('EXPLAIN QUERY PLAN ' + sql).all().map((r) => r.detail);
+      assert.ok(!plan.some((d) => /TEMP B-TREE/.test(d)), '排序了：' + sql + ' → ' + plan.join(' | '));
+      assert.ok(plan.some((d) => /^SEARCH (reminder_sends|ai_user_spend) USING (COVERING )?INDEX (reminder_due|ai_user_spend_day) /.test(d)), '没顺着日期的索引读：' + sql + ' → ' + plan.join(' | '));
+    }
+  } finally { db.close(); }
+});
+
+// 2026-12-11 审查：tools/pg-scale.js explain 给保存期限“接着上一批”的几句的参数是库里按排序的列排的第 500 行；过期的不到 500 行时没有这一行，
+// 原来照样拿空参数（时间列 >= NULL）去跑，表里是一句 0.03 毫秒、0 页的“很快的语句”，看不出其实什么都没找。现在不跑、标“无积压”
+test('tools/pg-scale.js explain：过期的不到一批的表，接着上一批的那句标“无积压”、不拿空参数跑；有积压的照常跑', async (t) => {
+  if (!require('./db-helper').onPg()) { t.skip('只适用于 PostgreSQL：pg-scale 是 PostgreSQL 的压测工具'); return; }
+  const { explain } = require('../tools/pg-scale');
+  const { openRaw } = require('./db-helper');
+  const file = tmpDb();
+  const st = createStore(file); await st.readiness(); await st.close();
+  const db = await openRaw(file);
+  const log = console.log;
+  try {
+    // 留痕有 600 行过期的（多于一批），别的表都是空的
+    await db.exec("INSERT INTO audit (at, user_id, action, detail) SELECT '2020-01-01T00:00:00.' || lpad(g::text, 3, '0') || 'Z', NULL, 'old', NULL FROM generate_series(1, 600) g");
+    console.log = () => {};
+    let out;
+    try { out = await explain(db.client, true); } finally { console.log = log; }
+    const { HOT } = require('../tools/hot-queries');
+    const more = out.filter((r, i) => i < HOT.length && HOT[i][2].some((k) => /^last\./.test(k)));
+    assert.equal(more.length, 8, '六张表和咨询、对话各一句');
+    for (const r of more) {
+      if (/^DELETE FROM audit /.test(r.sql)) { assert.ok(!r.noBacklog && typeof r.ms === 'number' && typeof r.coldMs === 'number', '留痕有积压，照常跑：' + JSON.stringify(r)); continue; }
+      assert.equal(r.noBacklog, true, '没有积压的不跑：' + r.sql);
+      assert.equal(r.ms, null);
+    }
+  } finally { console.log = log; await db.close(); }
+});
+
 test('定期清理不在网页请求里：找回账号的请求不再顺手清理，maintain()（定时任务）才清理', async () => {
   let t = Date.parse('2026-12-01T00:00:00Z');
   const app = createApp({ clock: () => t });

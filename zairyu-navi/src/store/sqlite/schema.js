@@ -5,6 +5,11 @@
 // 由 src/store.js 的 createSqliteStore 拼进 impl：c 是各块共用的东西（db、now、log、mustUser…，见那里），方法里的 this 是拼好的整个 impl。
 // 规则（事务回调必须同步、有名字的方法、按账号写之前 mustUser）见 src/store.js 开头。
 
+const { rateHashExprs } = require('../../store-common');
+// 限流的 key 里第一个、第二个哈希的式子（SQLite 用 instr 找冒号；PostgreSQL 那边是 strpos）。lateSql 对它们建索引，src/store.js 的 dropRate 和
+// email 块的 emailFootprint 按同样的式子查（规划器要认得出是同一个式子，见 src/store-common.js 的 rateKeyOf）
+const RATE_HASH_SQL = rateHashExprs('instr');
+
 // 打开库时调一次（busy_timeout、secure_delete 要在这之前设好，见 src/store.js）：建表、给旧库补列和索引。返回就绪检查和按表查要用的几样
 function openSchema(db) {
   // 建表的语句留在一个变量里：就绪检查（readiness）按它核对每张表和索引都在
@@ -152,6 +157,16 @@ function openSchema(db) {
     -- 每个 key 每分钟一行：minute 是 floor(毫秒 / 60000)，n 是这一分钟记了几次。窗口的算法见 src/store-common.js 的 rateWaitOf。
     -- bucket 和 rate_events 一样只有哈希。和 PostgreSQL 的 src/pg/006_rate_minutes.sql 同一张表（名字和先后一样，放在最后）；旧库打开时补上。
     CREATE TABLE IF NOT EXISTS rate_minutes (bucket TEXT NOT NULL, minute INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (bucket, minute));
+    -- 删号、换绑和解除邮箱时按一个值的哈希删限流记录（dropRate）：原来是 bucket LIKE '%:哈希%' 整表扫（docs/loadtest-2026-12.md 第 4 节），
+    -- 改成对 key 里的第一个、第二个哈希（两个表达式，见 src/store-common.js 的 rateKeyOf）各建一个索引，按“第一个或第二个等于这个哈希”查。
+    -- 式子只看 bucket：旧库打开时补上索引，升级前写的行一起收进去，不用补数据。和 PostgreSQL 的 src/pg/007_rate_hash_idx.sql 同名（名字和先后一样）。
+    CREATE INDEX IF NOT EXISTS rate_hash1 ON rate_events (${RATE_HASH_SQL[0]});
+    CREATE INDEX IF NOT EXISTS rate_hash2 ON rate_events (${RATE_HASH_SQL[1]});
+    CREATE INDEX IF NOT EXISTS rate_minutes_hash1 ON rate_minutes (${RATE_HASH_SQL[0]});
+    CREATE INDEX IF NOT EXISTS rate_minutes_hash2 ON rate_minutes (${RATE_HASH_SQL[1]});
+    -- 展示费（src/billing.js 的每小时一轮）按服务商取账单（listInvoices({ providerId })、providerListing）：原来整表扫（100 万用户的合成库上 1.7 万行，
+    -- 每家 1 到 3 毫秒、一轮 4 到 5 秒）。invoice_period 是只收没作废的部分索引，不带状态条件的查法用不上。和 PostgreSQL 的 src/pg/008_invoices_provider_idx.sql 同名。
+    CREATE INDEX IF NOT EXISTS invoices_provider ON invoices (provider_id);
   `;
   // 升级时不忘掉已经记下的 chat-all（不然改版后的头 24 小时最多会放过 2 倍的 CHAT_DAILY_MAX）：旧库第一次补上 rate_minutes 时，
   // 旧版本记在 rate_events 里的 chat-all 行按分钟合计抄进去，和建表在同一个事务里（几个进程同时打开旧库也只抄一次）。
@@ -193,3 +208,4 @@ module.exports = function schemaArea(c) {
   };
 };
 module.exports.openSchema = openSchema;
+module.exports.RATE_HASH_SQL = RATE_HASH_SQL;

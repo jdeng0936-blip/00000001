@@ -456,7 +456,8 @@ test('升级前做的备份照样核对得过：旧库打开时才补的表和�
     const old = path.join(bdir, 'zairyu-20261201-030000Z.db');
     fs.copyFileSync(dbFile, old);
     const db = new DatabaseSync(old);
-    for (const r of db.prepare("SELECT type, name FROM sqlite_master WHERE type IN ('table','index')").all()) if (LATE_NAMES.includes(r.name)) db.exec('DROP ' + (r.type === 'table' ? 'TABLE ' : 'INDEX ') + r.name);
+    // IF EXISTS：lateSql 里的表上的索引（rate_minutes 的两个，2026-12-11）随表一起删掉了，轮到它们时已经不在
+    for (const r of db.prepare("SELECT type, name FROM sqlite_master WHERE type IN ('table','index')").all()) if (LATE_NAMES.includes(r.name)) db.exec('DROP ' + (r.type === 'table' ? 'TABLE IF EXISTS ' : 'INDEX IF EXISTS ') + r.name);
     db.close();
     const cfg = backupConfig({ DB_FILE: dbFile, BACKUP_DIR: bdir });
     const v = await verify(cfg, old);

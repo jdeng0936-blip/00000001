@@ -1,9 +1,22 @@
 // 限流、留痕、定期清理和保存期限。
 // SQLite 版；PostgreSQL 版是 src/store/pg/maintenance.js（同样的方法、参数、返回值和错误，并排看）。
 // purgeExpired（过期的验证码、限流记录、发完的邮件正文等）和 applyRetention（按 store-common 的 RETENTION 分批删）由定时任务调（src/jobs.js）。
+// applyRetention 每批按（时间列, 主键）接着上一批往后删（时间列是日期的两张表只按日期；2026-12-11，表和条件是 store-common 的 RETENTION_TABLES、RETENTION_PICKS，两种存储同一份；
+// 拼一批的语句的 retentionSql 另外导出给 tools/hot-queries.js）。rateKey 只收 1 到 2 个值（删号时按哈希的表达式索引找，见 store-common 的 rateKeyOf）。
 // 由 src/store.js 的 createSqliteStore 拼进 impl：c 是各块共用的东西（db、now、log、mustUser…，见那里），方法里的 this 是拼好的整个 impl。
 // 规则（事务回调必须同步、有名字的方法、按账号写之前 mustUser）见 src/store.js 开头。
-const { DAY, KB_GAP_KEEP_FROM, jstToday, RETENTION, monthsBefore, isoOf, hash, trimChat, minuteOf, rateFromMinute, rateWaitOf } = require('../../store-common');
+const { DAY, KB_GAP_KEEP_FROM, isoOf, trimChat, minuteOf, rateFromMinute, rateWaitOf, rateKeyOf, assertRateKey, RETENTION_TABLES, RETENTION_PICKS, retentionCuts, lastKeyOf } = require('../../store-common');
+
+// 保存期限一批的语句（tools/hot-queries.js 也用这两个函数拼，索引测试查的就是 applyRetention 发出去的语句）。where 是 RETENTION_TABLES 里的条件，$1 换成 ?；
+// more：接着上一批往后（时间列 >= 上一批最后一行的时间，(时间列, 主键…) 比它大），参数依次是截止、那一行的时间、那一行的（时间列, 主键…），最后是 batch。
+// 排序的列只有时间列一列的（日期的两张表，见 src/store-common.js 的 RETENTION_TABLES）只有“时间列 >= 那一天”，参数是截止、那一天、batch（afterArgs）
+const sqliteWhere = (w) => w.replace(/\$1/g, '?');
+const afterSql = (cols) => ' AND ' + cols[0] + '>=?' + (cols.length > 1 ? ' AND (' + cols.join(', ') + ') > (' + cols.map(() => '?').join(', ') + ')' : '');
+const afterArgs = (cols, last) => (cols.length > 1 ? [last[0], ...last] : last);
+const retentionSql = {
+  del: (table, cols, where, more) => 'DELETE FROM ' + table + ' WHERE rowid IN (SELECT rowid FROM ' + table + ' WHERE ' + sqliteWhere(where) + (more ? afterSql(cols) : '') + ' ORDER BY ' + cols.join(', ') + ' LIMIT ?) RETURNING ' + cols.join(', '),
+  pick: (sql, cols, more) => sqliteWhere(sql) + (more ? afterSql(cols) : '') + ' ORDER BY ' + cols.join(', ') + ' LIMIT ?'
+};
 
 module.exports = function maintenanceArea(c) {
   const { db, clock, log } = c;
@@ -14,6 +27,7 @@ module.exports = function maintenanceArea(c) {
     // 按行数的规则（默认）每次在 rate_events 写一行；perMinute 的规则在 rate_minutes 这一分钟的那一行上加 1（没有就建，INSERT … ON CONFLICT DO UPDATE），
     // 窗口和要等的秒数的算法见 src/store-common.js 的 rateWaitOf。同一个 key 两种规则都有时两边各记一次（每条规则只数自己那一边）。
     hit(rules) {
+      for (const r of rules) assertRateKey(r.key); // 只记 rateKey 生成的样子（删号时按索引找得到）
       const wait = this.peek(rules);
       if (wait) return wait;
       const t = clock();
@@ -34,8 +48,8 @@ module.exports = function maintenanceArea(c) {
       }
       return wait;
     },
-    // 几个值各自哈希后用冒号连起来（例如 来源地址 + 邮箱）；删除账号、解除邮箱时按其中一段找出来删掉
-    rateKey(prefix, ...values) { return prefix + ':' + values.map((v) => hash(String(v))).join(':'); },
+    // 几个值（1 到 2 个）各自哈希后用冒号连起来（例如 来源地址 + 邮箱）；删除账号、解除邮箱时按其中一段找出来删掉（key 的样子和为什么最多两个见 src/store-common.js 的 rateKeyOf）
+    rateKey(prefix, ...values) { return rateKeyOf(prefix, values); },
     // 定期清理：验证码过期 24 小时后删掉；限流记录留 24 小时（按分钟累计的留到那一分钟整个过去 24 小时：最长的窗口是 24 小时，见 rateWaitOf）；验证码邮件的正文 1 小时后清空（还在排队的不清空，过期就整封不发了）；
     // 发完或失败的邮件 30 天后清掉正文和收件地址，只留“发过一封什么类型的邮件”。
     purgeExpired() {
@@ -55,58 +69,51 @@ module.exports = function maintenanceArea(c) {
       // 过期的助手租约（进程崩了没放开的）
       db.prepare('DELETE FROM chat_leases WHERE expires_at<=?').run(t);
     },
-    // 保存期限（RETENTION，见 src/store-common.js）。按批删：每批最多 batch 行、一个短事务，一次最多 maxBatches 批（删不完的下一轮接着删），
+    // 保存期限（RETENTION，见 src/store-common.js）。按批删：每批最多 batch 行、一条语句或一个短事务，一次最多 maxBatches 批（删不完的下一轮接着删），
     // 不会一次锁住库很久。由定时任务（npm start 的每分钟一轮，或 npm run jobs）调；返回每种删了几行（不带内容）。
+    // 哪几张表、什么条件、按什么先后：src/store-common.js 的 RETENTION_TABLES、RETENTION_PICKS（两种存储同一份）。每批按（时间列, 主键）的先后删过期的
+    // 前 batch 行，下一批从上一批删掉的最后一行往后接着删（时间列 >= 那一行的时间，再按（时间列, 主键）比），不再每批从头找。积压时删的是最早的那些，
+    // 两种存储删的是同样的行（时间列是日期的提醒记录和每人每天的助手花费只按日期排：同一天的行一轮删不完时删哪几行两边可以不一样，
+    // 见 src/store-common.js 的 RETENTION_TABLES）（2026-12-11；原来每批都是“过期的前 batch 行”、不排序：PostgreSQL 上后面的批要从头跨过前面刚删的行，
+    // 同一时刻的几行删哪几行两边也不一样（SQLite 按索引里的 rowid、PostgreSQL 按堆里的位置）；docs/loadtest-2026-12.md 第 4 节）。
     applyRetention(o) {
       o = o || {};
-      const batch = o.batch || 500, maxBatches = o.maxBatches || 20, t = clock();
-      const iso = (ms) => isoOf(ms), day = (ms) => jstToday(ms);
-      const del = (sql, ...args) => {
-        let n = 0;
-        for (let i = 0; i < maxBatches; i++) { const c = db.prepare(sql).run(...args, batch).changes; n += c; if (c < batch) break; }
-        return n;
-      };
-      const chatCut = iso(monthsBefore(t, RETENTION.chatMonths));
-      const out = {
-        audit: del('DELETE FROM audit WHERE id IN (SELECT id FROM audit WHERE at<? LIMIT ?)', iso(monthsBefore(t, RETENTION.auditMonths))),
-        // 还在排队的不删（照常发或放弃之后再按期限删）
-        outbox: del("DELETE FROM outbox WHERE id IN (SELECT id FROM outbox WHERE created_at<? AND status<>'queued' LIMIT ?)", iso(monthsBefore(t, RETENTION.outboxRowMonths))),
-        // 到期日（日本时间的日历日）以后 13 个月：这一档早就不会再发，去重用不上了
-        reminderSends: del('DELETE FROM reminder_sends WHERE rowid IN (SELECT rowid FROM reminder_sends WHERE due<? LIMIT ?)', day(monthsBefore(t, RETENTION.reminderMonthsAfterDue))),
-        // 助手对话：最后一次对话已经超过 12 个月的整行删掉；还在用的，删掉超过 12 个月的那几轮
-        chat: del('DELETE FROM chat_history WHERE user_id IN (SELECT user_id FROM chat_history WHERE updated_at<? LIMIT ?)', chatCut),
-        chatRounds: 0,
-        aiUserSpend: del('DELETE FROM ai_user_spend WHERE rowid IN (SELECT rowid FROM ai_user_spend WHERE day<? LIMIT ?)', day(t - (RETENTION.aiUserSpendDays - 1) * DAY)),
-        aiUsage: del('DELETE FROM ai_usage WHERE rowid IN (SELECT rowid FROM ai_usage WHERE day<? LIMIT ?)', day(t - (RETENTION.aiUsageDays - 1) * DAY)),
-        inquiries: 0
-      };
-      // 咨询：最后一次动静之后 24 个月，连同回复和行政书士的核对一起删（一批一个事务）。用户和服务商两边都看不到了；
-      // 操作记录里带咨询 id 的几条只留 13 个月，早就删掉了。
-      const inqCut = iso(monthsBefore(t, RETENTION.inquiryMonths));
-      for (let i = 0; i < maxBatches; i++) {
-        const ids = db.prepare('SELECT id FROM inquiries WHERE last_at<? LIMIT ?').all(inqCut, batch).map((r) => r.id);
-        this.tx(() => {
-          for (const id of ids) {
-            db.prepare('DELETE FROM replies WHERE inquiry_id=?').run(id);
-            db.prepare('DELETE FROM form_reviews WHERE inquiry_id=?').run(id);
-            db.prepare('DELETE FROM inquiries WHERE id=?').run(id);
-          }
-        });
-        out.inquiries += ids.length;
-        if (ids.length < batch) break;
+      const batch = o.batch || 500, maxBatches = o.maxBatches || 20, cuts = retentionCuts(clock());
+      const out = { audit: 0, outbox: 0, reminderSends: 0, chat: 0, chatRounds: 0, aiUserSpend: 0, aiUsage: 0, inquiries: 0 };
+      // 每批一条语句（自动提交），RETURNING 删掉的行的（时间列, 主键）
+      for (const [k, table, cols, , where] of RETENTION_TABLES) {
+        let last = null;
+        for (let i = 0; i < maxBatches; i++) {
+          const rows = db.prepare(retentionSql.del(table, cols, where, !!last)).all(cuts[k], ...(last ? afterArgs(cols, last) : []), batch);
+          out[k] += rows.length;
+          if (rows.length < batch) break;
+          last = lastKeyOf(rows, cols);
+        }
       }
-      for (let i = 0; i < maxBatches; i++) {
-        const rows = db.prepare('SELECT user_id, messages, round_times FROM chat_history WHERE oldest_at<? LIMIT ?').all(chatCut, batch);
-        this.tx(() => {
-          for (const r of rows) {
-            // 超过 12 个月的几轮删掉；一轮都不剩（或对不上）的整行删掉（src/store-common.js 的 trimChat）
-            const k = trimChat(r, chatCut);
-            if (!k) db.prepare('DELETE FROM chat_history WHERE user_id=?').run(r.user_id);
-            else db.prepare('UPDATE chat_history SET messages=?, round_times=?, oldest_at=? WHERE user_id=?').run(JSON.stringify(k.messages), JSON.stringify(k.times), k.times[0], r.user_id);
-            out.chatRounds++;
-          }
-        });
-        if (rows.length < batch) break;
+      // 咨询（最后一次动静之后 24 个月，连同回复和行政书士的核对一起删；用户和服务商两边都看不到了，操作记录里带咨询 id 的几条只留 13 个月，早就删掉了）
+      // 和对话里过期的几轮：每批先按（时间列, 主键）取出接着上一批往后的前 batch 行，一个事务里处理
+      for (const [k, sql, cols] of RETENTION_PICKS) {
+        let last = null;
+        for (let i = 0; i < maxBatches; i++) {
+          const rows = db.prepare(retentionSql.pick(sql, cols, !!last)).all(cuts[k], ...(last ? afterArgs(cols, last) : []), batch);
+          this.tx(() => {
+            for (const r of rows) {
+              if (k === 'inquiries') {
+                db.prepare('DELETE FROM replies WHERE inquiry_id=?').run(r.id);
+                db.prepare('DELETE FROM form_reviews WHERE inquiry_id=?').run(r.id);
+                db.prepare('DELETE FROM inquiries WHERE id=?').run(r.id);
+                continue;
+              }
+              // 超过 12 个月的几轮删掉；一轮都不剩（或对不上）的整行删掉（src/store-common.js 的 trimChat）
+              const kept = trimChat(r, cuts.chatRounds);
+              if (!kept) db.prepare('DELETE FROM chat_history WHERE user_id=?').run(r.user_id);
+              else db.prepare('UPDATE chat_history SET messages=?, round_times=?, oldest_at=? WHERE user_id=?').run(JSON.stringify(kept.messages), JSON.stringify(kept.times), kept.times[0], r.user_id);
+            }
+          });
+          out[k] += rows.length;
+          if (rows.length < batch) break;
+          last = cols.map((c) => rows[rows.length - 1][c]);
+        }
       }
       return out;
     },
@@ -116,3 +123,4 @@ module.exports = function maintenanceArea(c) {
     auditCount() { return db.prepare('SELECT COUNT(*) AS n FROM audit').get().n; },
   };
 };
+module.exports.retentionSql = retentionSql;

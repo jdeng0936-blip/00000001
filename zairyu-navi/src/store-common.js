@@ -51,6 +51,73 @@ const minuteOf = (ms) => Math.floor(ms / RATE_MINUTE_MS);
 const rateFromMinute = (ts, windowMs) => minuteOf(ts - windowMs);
 // 窗口里数到 n 次、最早的是 first（按行数的规则是毫秒时刻，按分钟的是分钟号）：满了返回要等的秒数，没满返回 0
 const rateWaitOf = (r, n, first, ts) => (n >= r.max ? Math.max(1, Math.ceil(((r.perMinute ? (first + 1) * RATE_MINUTE_MS : first) + r.windowMs - ts) / 1000)) : 0);
+// 限流的 key（store.rateKey）：前缀（小写字母、数字、连字符，不含冒号）加 1 到 RATE_KEY_MAX_VALUES 个值，每个值写成 sha256 的 64 位十六进制，
+// 用冒号连起来：“前缀:哈希”或“前缀:哈希:哈希”（src/server.js 里最多两个值：来源地址 + 邮箱、账号 + 邮箱、账号 + 服务商）。库里只有哈希，不放原文。
+// 删号、换绑和解除邮箱时按一个值的哈希删掉它在哪个位置出现的行（两边入口文件的 dropRate）。原来是 bucket LIKE '%:哈希%'，只能整表扫
+// （200 万行 0.12 到 0.24 秒，在删号的事务里；docs/loadtest-2026-12.md 第 4 节）。现在对 bucket 建了两个表达式索引（rate_events、rate_minutes 各两个）：
+// 第一个冒号后面的 64 个字符（第一个哈希）、再往后隔一个冒号的 64 个字符（第二个哈希），按“第一个或第二个等于这个哈希”查（rateHashSql）。
+// 只要 key 是上面的样子，这和原来的 LIKE 删的是同样的行：哈希都是 64 位、前缀里没有冒号，“:哈希”只可能从这两个冒号开始。所以 rateKey 不收别的前缀、
+// 不收 0 个或多于 2 个的值，hit 只记这个样子的 key（assertRateKey），两种存储一样。索引的式子只看 bucket 本身：旧版本写的行（升级前的、滚动发布时
+// 旧进程写的）不用补什么，建索引时就收进去了。
+const RATE_KEY_MAX_VALUES = 2;
+const RATE_KEY_RE = /^[a-z0-9-]+(:[0-9a-f]{64}){1,2}$/;
+function rateKeyOf(prefix, values) {
+  if (typeof prefix !== 'string' || !/^[a-z0-9-]+$/.test(prefix)) throw new Error('rateKey 的前缀只能是小写字母、数字和连字符（不能有冒号）');
+  if (values.length < 1 || values.length > RATE_KEY_MAX_VALUES) throw new Error('rateKey 收 1 到 ' + RATE_KEY_MAX_VALUES + ' 个值（删号时按第一个、第二个哈希的索引找，多了找不到）');
+  return prefix + ':' + values.map((v) => hash(String(v))).join(':');
+}
+const assertRateKey = (k) => { if (typeof k !== 'string' || !RATE_KEY_RE.test(k)) throw new Error('限流的 key 要用 store.rateKey 生成（前缀加 1 到 ' + RATE_KEY_MAX_VALUES + ' 个值的哈希）'); };
+// 取第一个、第二个哈希的两个式子。locate 是这种库里“冒号在第几个字符”的函数：SQLite 是 instr，PostgreSQL 是 strpos（没有冒号时都是 0）。
+// 查的语句要写成和建索引一模一样的式子，规划器才认得出来，所以两边都从这里取（SQLite 的 lateSql、PostgreSQL 的 src/pg/007_rate_hash_idx.sql 是同样的式子）。
+const rateHashExprs = (locate) => ["substr(bucket, " + locate + "(bucket, ':') + 1, 64)", "substr(bucket, " + locate + "(bucket, ':') + 66, 64)"];
+// 按一个哈希找行的条件（p 是那个哈希的占位符，两处用同一个）
+const rateHashWhere = (locate, p) => rateHashExprs(locate).map((e) => e + '=' + p).join(' OR ');
+// 保存期限按批删的几张表（两边的 applyRetention 和 tools/hot-queries.js 都从这里取，两种存储同样的条件、同样的先后）：
+// [返回值的键, 表, 排序的列（时间列, 再是主键的列）, 主键的列（PostgreSQL 按它删；SQLite 按 rowid）, 过期的条件（$1 是截止；SQLite 那边换成 ?）]
+// 截止见 retentionCuts。时间列上都有索引（audit_at、outbox_created、reminder_due、chat_updated、ai_user_spend_day，ai_usage 是主键 (day, model)）。
+// 排序的列只有时间列一列的（提醒记录的到期日、每人每天的助手花费的日期）：时间列是日期，同一天的行很多（ai_user_spend 每天要删的全在同一天，
+// 是那天用过助手的人数；提醒记录同一个到期日几千行），只有单列索引，按（日期, 主键）排就得每批把同一天的行全读出来排（PG 的 Incremental Sort、
+// SQLite 的临时 B 树；同一天 10 万行时一轮慢 5 到 10 倍，2026-12-11 审查）。所以这两张表只按日期排：顺着单列索引读一批就停（同一天里按索引里的
+// 先后，PG 是堆里的位置、SQLite 是 rowid，都是写进去的先后），下一批从上一批最后的那一天接着删（日期 >= 那一天，删掉的行不会再出现）。
+// 先删早的那几天、每轮删的行数两种存储一样；同一天的行一轮删不完时，删的是其中哪几行两边可以不一样（下一轮接着删，最后一样全删光）。
+// 另外建和排序一样的索引（日期, 主键）也试过：一轮仍比原来慢 1.5 到 2.6 倍（按主键删，删的行散在各页里），还要多两个索引，没用（docs/loadtest-2026-12.md 第 4 节）。
+// 别的表的时间列到毫秒，同一时刻的只有几行，按（时间列, 主键）排的代价可以不计。
+const RETENTION_TABLES = [
+  ['audit', 'audit', ['at', 'id'], ['id'], 'at<$1'],
+  // 还在排队的不删（照常发或放弃之后再按期限删）
+  ['outbox', 'outbox', ['created_at', 'id'], ['id'], "created_at<$1 AND status<>'queued'"],
+  // 到期日（日本时间的日历日）以后 13 个月：这一档早就不会再发，去重用不上了
+  ['reminderSends', 'reminder_sends', ['due'], ['user_id', 'rkey', 'due', 'stage'], 'due<$1'], // 只按日期排（见上面）
+  // 助手对话：最后一次对话已经超过 12 个月的整行删掉（还在用的，过期的那几轮另外删，见 RETENTION_PICKS）
+  ['chat', 'chat_history', ['updated_at', 'user_id'], ['user_id'], 'updated_at<$1'],
+  ['aiUserSpend', 'ai_user_spend', ['day'], ['user_id', 'day'], 'day<$1'], // 只按日期排（见上面）
+  ['aiUsage', 'ai_usage', ['day', 'model'], ['day', 'model'], 'day<$1']
+];
+// 一批一个事务、先取出来再处理的两种：[返回值的键, 取的语句（$1 是截止）, 排序的列]。咨询连同回复和核对一起删；对话删掉过期的那几轮（trimChat）
+const RETENTION_PICKS = [
+  ['inquiries', 'SELECT id, last_at FROM inquiries WHERE last_at<$1', ['last_at', 'id']],
+  ['chatRounds', 'SELECT user_id, messages, round_times, oldest_at FROM chat_history WHERE oldest_at<$1', ['oldest_at', 'user_id']]
+];
+// 每种的截止（t 是现在的毫秒）
+const retentionCuts = (t) => {
+  const chat = isoOf(monthsBefore(t, RETENTION.chatMonths));
+  return { audit: isoOf(monthsBefore(t, RETENTION.auditMonths)), outbox: isoOf(monthsBefore(t, RETENTION.outboxRowMonths)), reminderSends: jstToday(monthsBefore(t, RETENTION.reminderMonthsAfterDue)),
+    chat, chatRounds: chat, aiUserSpend: jstToday(t - (RETENTION.aiUserSpendDays - 1) * DAY), aiUsage: jstToday(t - (RETENTION.aiUsageDays - 1) * DAY), inquiries: isoOf(monthsBefore(t, RETENTION.inquiryMonths)) };
+};
+// 保存期限按批删（两边的 applyRetention）：每批删“过期的、按（时间列, 主键）排在上一批最后一行之后的”前 batch 行，下一批从这一批删掉的行里
+// 最大的那个（时间列, 主键）往后接着删（排序的列只有时间列的两张表：从最大的那一天接着删，见上面 RETENTION_TABLES）。
+// rows 是这一批删掉的行（RETURNING 的，不保证先后），cols 是排序的列。按库的排法比：文字按字节
+// （PostgreSQL 的 COLLATE "C"、SQLite 的 BINARY），数字按大小。
+const cmpKey = (a, b) => (typeof a === 'number' || typeof b === 'number' ? Number(a) - Number(b) : Buffer.compare(Buffer.from(String(a)), Buffer.from(String(b))));
+const lastKeyOf = (rows, cols) => {
+  let best = null;
+  for (const r of rows) {
+    const k = cols.map((c) => r[c]);
+    if (!best) { best = k; continue; }
+    for (let i = 0; i < k.length; i++) { const d = cmpKey(k[i], best[i]); if (d > 0) { best = k; break; } if (d < 0) break; }
+  }
+  return best;
+};
 // 一轮的开头：user 的文字消息（和 assistant.trimHistory 下刀的地方一样）
 const isRoundStart = (m) => !!m && m.role === 'user' && typeof m.content === 'string';
 // 参考编号、申请编号用的字符：去掉容易看错的 0 O 1 I L
@@ -165,7 +232,7 @@ const IN_TX_MSG = (k) => 'store.' + k + '：事务回调里不能调用对外的
 
 module.exports = {
   EMPTY_PROFILE, MAX_ATTEMPTS, MAX_SESSIONS, BACKOFF_MIN, LEDGER_MAX, DAY, KB_GAP_DAYS, KB_GAP_KEEP_FROM, CODE_TTL_MS, PROOF_TTL_MS, UNAUTH_PURPOSES,
-  addDays, jstToday, RETENTION, monthsBefore, RATE_MINUTE_MS, minuteOf, rateFromMinute, rateWaitOf, isRoundStart, safeCode, isoOf, hash, newToken, same, jsonOr,
+  addDays, jstToday, RETENTION, monthsBefore, RATE_MINUTE_MS, minuteOf, rateFromMinute, rateWaitOf, RATE_KEY_MAX_VALUES, rateKeyOf, assertRateKey, rateHashExprs, rateHashWhere, RETENTION_TABLES, RETENTION_PICKS, retentionCuts, lastKeyOf, isRoundStart, safeCode, isoOf, hash, newToken, same, jsonOr,
   row, lrow, eprow, errow, reviewKeyOf, arow, irow, prow, pmeta, drow, rrow, draftSummary, aiUsageRow, ledgerVals, chatTimes, trimChat, listingOf,
   fullError, goneError, textError, TEXT_NUL_MSG, CHAT_LEASE_MIN_MS, LIMIT_MSG, KB_GAP_OK, SYNC_METHODS, IN_TX_MSG
 };

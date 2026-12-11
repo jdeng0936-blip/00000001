@@ -9,7 +9,7 @@
 // 由 src/store-pg.js 的 ops 拼进 o：c 是各块共用的东西（q、one、all、run、o…，见那里）；o 是拼好的整套方法，o.tx(async (t) => …) 的 t 是绑在事务那个连接上的一套。
 // 连接、事务和重试的规则见 src/store-pg.js 开头。
 const crypto = require('node:crypto');
-const { MAX_ATTEMPTS, UNAUTH_PURPOSES, isoOf, hash, newToken, same } = require('../../store-common');
+const { MAX_ATTEMPTS, UNAUTH_PURPOSES, isoOf, hash, newToken, same, rateHashWhere } = require('../../store-common');
 
 module.exports = function emailArea(c) {
   const { o, q, one, run, clock, now, findProof, insertChallenge } = c;
@@ -108,13 +108,15 @@ module.exports = function emailArea(c) {
     },
     async emailFootprint(userId, email) {
       const n = async (sql, a) => (await one(sql, a)).n;
+      // 限流记录：key 里第一个或第二个哈希是这个账号或这个邮箱的（和 dropRate 一样按表达式索引找，见 src/store-common.js 的 rateKeyOf）
+      const rateWhere = rateHashWhere('strpos', '$1') + ' OR ' + rateHashWhere('strpos', '$2');
       return {
         sessions: await n('SELECT COUNT(*) AS n FROM sessions WHERE user_id=$1', [userId]),
         emails: await n('SELECT COUNT(*) AS n FROM user_emails WHERE user_id=$1 OR email=$2', [userId, email || '']),
         challenges: await n('SELECT COUNT(*) AS n FROM email_challenges WHERE user_id=$1 OR email=$2', [userId, email || '']),
         outbox: await n('SELECT COUNT(*) AS n FROM outbox WHERE user_id=$1 OR to_addr=$2', [userId, email || '']),
         reminders: await n('SELECT COUNT(*) AS n FROM reminder_sends WHERE user_id=$1', [userId]),
-        rate: await n("SELECT (SELECT COUNT(*) FROM rate_events WHERE bucket LIKE '%:' || $1 || '%' OR bucket LIKE '%:' || $2 || '%') + (SELECT COUNT(*) FROM rate_minutes WHERE bucket LIKE '%:' || $1 || '%' OR bucket LIKE '%:' || $2 || '%') AS n", [hash(userId), hash(email || '\0')])
+        rate: await n('SELECT (SELECT COUNT(*) FROM rate_events WHERE ' + rateWhere + ') + (SELECT COUNT(*) FROM rate_minutes WHERE ' + rateWhere + ') AS n', [hash(userId), hash(email || '\0')])
       };
     },
     // ---- 有名字的事务方法（见 src/store/sqlite/ 下同一块的同名方法；别的块的在各自的文件里） ----

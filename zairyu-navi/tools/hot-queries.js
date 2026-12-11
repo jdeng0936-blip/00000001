@@ -2,6 +2,25 @@
 // EXPLAIN ANALYZE，看实际用时）用同一份。每项是 [PostgreSQL 的写法, SQLite 的写法, 参数]：
 // - 两种写法是同一句（SQLite 按 rowid 排序、按批删的几句在 PG 换成 seq 和主键），必须一一对应；改 store 里的语句时两边一起改。
 // - 参数是 tools/pg-scale.js 里 sample 的键名（在大库上取一个真实的账号、咨询、截止时间…），只给 PG 的 EXPLAIN ANALYZE 用。
+const { rateHashWhere, RETENTION_TABLES, RETENTION_PICKS } = require('../src/store-common');
+const { retentionSql: PG_RET } = require('../src/store/pg/maintenance');
+const { retentionSql: SQLITE_RET } = require('../src/store/sqlite/maintenance');
+
+// 保存期限（applyRetention）每批的语句，用 store 自己拼语句的函数（两边的 retentionSql）拼出来，和实际发出去的一字不差：
+// 每张表第一批（从头）和后面的批（接着上一批最后一行往后）两种。2026-12-11 以前每批是 DELETE … IN (SELECT … LIMIT 500)、不排序，
+// PG 上后面的批要从头跨过前面刚删的行（docs/loadtest-2026-12.md 第 4 节）。参数：截止（cut…）、上一批最后一行（last…，tools/pg-scale.js 在库里取第 500 行）、batch
+const retentionHot = () => {
+  const out = [];
+  const lastArgs = (k, cols) => cols.map((c) => 'last.' + k + '.' + c);
+  for (const [k, table, cols, pk, where] of RETENTION_TABLES) {
+    for (const more of [false, true]) out.push([PG_RET.del(table, cols, pk, where, more), SQLITE_RET.del(table, cols, where, more), ['cut.' + k].concat(more ? lastArgs(k, cols) : [], ['batch'])]);
+  }
+  for (const [k, sql, cols] of RETENTION_PICKS) {
+    for (const more of [false, true]) out.push([PG_RET.pick(sql, cols, more), SQLITE_RET.pick(sql, cols, more), ['cut.' + k].concat(more ? lastArgs(k, cols) : [], ['batch'])]);
+  }
+  return out;
+};
+
 const HOT = [
   // 删除账号（deleteUser）
   ['SELECT id FROM inquiries WHERE user_id=$1 ORDER BY seq', 'SELECT id FROM inquiries WHERE user_id=?', ['user']],
@@ -53,17 +72,18 @@ const HOT = [
   ['DELETE FROM form_pending WHERE created_at<$1', 'DELETE FROM form_pending WHERE created_at<?', ['dayAgoIso']],
   ["DELETE FROM provider_applications WHERE status IN ('rejected','withdrawn') AND updated_at<$1", "DELETE FROM provider_applications WHERE status IN ('rejected','withdrawn') AND updated_at<?", ['days90AgoIso']],
   ['DELETE FROM kb_gaps WHERE day<$1', 'DELETE FROM kb_gaps WHERE day<?', ['kbKeepFrom']],
-  // 保存期限（applyRetention）
-  ['DELETE FROM audit WHERE id IN (SELECT id FROM audit WHERE at<$1 LIMIT $2)', 'DELETE FROM audit WHERE id IN (SELECT id FROM audit WHERE at<? LIMIT ?)', ['cutAudit', 'batch']],
-  ["DELETE FROM outbox WHERE id IN (SELECT id FROM outbox WHERE created_at<$1 AND status<>'queued' LIMIT $2)", "DELETE FROM outbox WHERE id IN (SELECT id FROM outbox WHERE created_at<? AND status<>'queued' LIMIT ?)", ['cutOutbox', 'batch']],
-  ['DELETE FROM reminder_sends WHERE (user_id, rkey, due, stage) IN (SELECT user_id, rkey, due, stage FROM reminder_sends WHERE due<$1 LIMIT $2)',
-    'DELETE FROM reminder_sends WHERE rowid IN (SELECT rowid FROM reminder_sends WHERE due<? LIMIT ?)', ['cutReminderDay', 'batch']],
-  ['DELETE FROM chat_history WHERE user_id IN (SELECT user_id FROM chat_history WHERE updated_at<$1 LIMIT $2)', 'DELETE FROM chat_history WHERE user_id IN (SELECT user_id FROM chat_history WHERE updated_at<? LIMIT ?)', ['cutChat', 'batch']],
-  ['SELECT user_id, messages, round_times FROM chat_history WHERE oldest_at<$1 LIMIT $2 FOR UPDATE SKIP LOCKED', 'SELECT user_id, messages, round_times FROM chat_history WHERE oldest_at<? LIMIT ?', ['cutChat', 'batch']],
-  ['DELETE FROM ai_user_spend WHERE (user_id, day) IN (SELECT user_id, day FROM ai_user_spend WHERE day<$1 LIMIT $2)', 'DELETE FROM ai_user_spend WHERE rowid IN (SELECT rowid FROM ai_user_spend WHERE day<? LIMIT ?)', ['cutSpendDay', 'batch']],
-  ['DELETE FROM ai_usage WHERE (day, model) IN (SELECT day, model FROM ai_usage WHERE day<$1 LIMIT $2)', 'DELETE FROM ai_usage WHERE rowid IN (SELECT rowid FROM ai_usage WHERE day<? LIMIT ?)', ['cutUsageDay', 'batch']],
-  ['SELECT id FROM inquiries WHERE last_at<$1 LIMIT $2 FOR UPDATE SKIP LOCKED', 'SELECT id FROM inquiries WHERE last_at<? LIMIT ?', ['cutInquiry', 'batch']],
-  ['DELETE FROM inquiries WHERE id=$1', 'DELETE FROM inquiries WHERE id=?', ['inquiry']]
+  // 保存期限（applyRetention）：一批的语句由 store 的 retentionSql 拼（下面 retentionHot），这里不另写一遍。
+  ...retentionHot(),
+  ['DELETE FROM inquiries WHERE id=$1', 'DELETE FROM inquiries WHERE id=?', ['inquiry']],
+  // 删号、换邮箱时清这个人的限流记录（store 的 dropRate，2026-12-11 起）：key 里第一个或第二个哈希等于这个值的哈希，走两个表达式索引
+  // （原来是 bucket LIKE '%:哈希%' 整表扫，旧的写法留在下面 JOBS 里对比）。式子从 src/store-common.js 的 rateHashExprs 取，和建索引的一模一样
+  ['DELETE FROM rate_events WHERE ' + rateHashWhere('strpos', '$1'), 'DELETE FROM rate_events WHERE ' + rateHashWhere('instr', '?1'), ['rateHash']],
+  ['DELETE FROM rate_minutes WHERE ' + rateHashWhere('strpos', '$1'), 'DELETE FROM rate_minutes WHERE ' + rateHashWhere('instr', '?1'), ['rateHash']],
+  // 展示费（billing.runOnce 每小时一轮，对每家服务商）：按服务商取账单（listInvoices 只给服务商、加上状态；providerListing）。2026-12-11 起走 invoices_provider
+  ['SELECT * FROM invoices WHERE provider_id=$1 ORDER BY period DESC, issued_at DESC, seq', 'SELECT * FROM invoices WHERE provider_id=? ORDER BY period DESC, issued_at DESC', ['billingProvider']],
+  ['SELECT * FROM invoices WHERE status=$1 AND provider_id=$2 ORDER BY period DESC, issued_at DESC, seq', 'SELECT * FROM invoices WHERE status=? AND provider_id=? ORDER BY period DESC, issued_at DESC', ['issued', 'billingProvider']],
+  ["SELECT period_start, period_end, due_date, status, method FROM invoices WHERE provider_id=$1 AND status IN ('paid','issued') ORDER BY period_start, seq",
+    "SELECT period_start, period_end, due_date, status, method FROM invoices WHERE provider_id=? AND status IN ('paid','issued') ORDER BY period_start", ['billingProvider']]
 ];
 
 // 定时任务里的另外几句（只在 tools/pg-scale.js explain 里看；不在上面的索引测试里：有的本来就是按小表扫，有的要整表看）
@@ -83,12 +103,11 @@ const JOBS = [
   // 展示费（billing.runOnce）
   ['展示费：要收费的服务商', "SELECT p.id, p.category FROM providers p JOIN provider_meta m ON m.provider_id=p.id WHERE p.active=1 AND (m.source='legacy' OR (m.source='apply' AND m.claimed_at IS NOT NULL)) ORDER BY p.created_at, p.seq", []],
   ['展示费：已开出的账单', "SELECT * FROM invoices WHERE status=$1 ORDER BY period DESC, issued_at DESC, seq", ['issued']],
-  ['展示费：一家的账单', 'SELECT * FROM invoices WHERE provider_id=$1 ORDER BY period DESC, issued_at DESC, seq', ['provider']],
   // 发件箱（deliverOutbox → store.claimNext）：整句
   ['发件箱：占一封', "UPDATE outbox o SET next_try_at=$2 WHERE o.id=(SELECT id FROM outbox WHERE status='queued' AND next_try_at<=$1 ORDER BY next_try_at, created_at, seq LIMIT 1 FOR UPDATE SKIP LOCKED) AND o.status='queued' AND o.next_try_at<=$1 RETURNING o.id", ['nowIso', 'tenMinLaterIso']],
   ['发件箱：过期的验证码不再发', "UPDATE outbox SET status='dropped', next_try_at=NULL, body='', to_addr='', headers=NULL, last_error='验证码已过期' WHERE kind='code' AND status='queued' AND created_at<=$1", ['tenMinAgoIso']],
-  // 删号、换邮箱时清限流记录（store 的 dropRate）
-  ['删号、换邮箱：清这个人的限流记录', "DELETE FROM rate_events WHERE bucket LIKE '%:' || $1 || '%'", ['userHash']],
+  // 删号、换邮箱时清限流记录：2026-12-11 以前的写法（整表扫；现在的在上面 HOT 里），留着对比
+  ['删号、换邮箱：清这个人的限流记录（旧）', "DELETE FROM rate_events WHERE bucket LIKE '%:' || $1 || '%'", ['rateHash']],
   // 每个请求都有的几句
   ['每个请求：读账号', 'SELECT * FROM users WHERE id=$1', ['user']],
   ['每个请求：核对令牌', 'SELECT token_hash FROM users WHERE id=$1', ['user']],

@@ -20,7 +20,7 @@ const jstDay = (ms) => new Date(ms + 9 * 3600e3).toISOString().slice(0, 10);
 
 // 参数：在库里挑真实的值（数据最多的那类账号：有咨询、有事件、绑了邮箱）
 async function sample(c) {
-  const { RETENTION, monthsBefore, KB_GAP_KEEP_FROM, hash } = require('../src/store-common');
+  const { KB_GAP_KEEP_FROM, hash } = require('../src/store-common');
   const now = Date.now();
   const one = async (sql) => (await c.query(sql)).rows[0] || {};
   const u = await one("SELECT i.user_id AS id FROM inquiries i JOIN user_emails e ON e.user_id=i.user_id JOIN events v ON v.user_id=i.user_id LIMIT 1");
@@ -32,14 +32,27 @@ async function sample(c) {
   const ch = await one('SELECT code_hash, email, user_id FROM email_challenges LIMIT 1');
   const bucket = (await one('SELECT bucket FROM rate_events LIMIT 1')).bucket || 'x';
   const pageIds = (await c.query("SELECT user_id FROM user_emails WHERE remind_opt_in_at IS NOT NULL AND bounced_at IS NULL AND user_id>'8' ORDER BY user_id LIMIT 500")).rows.map((r) => r.user_id);
+  // 删号时清限流记录：库里真有的一个哈希（key 的第一个哈希；合成数据的 key 是 md5，照样走同一个索引）
+  const rateHash = (await one("SELECT substr(bucket, strpos(bucket, ':') + 1, 64) AS h FROM rate_events LIMIT 1")).h || 'x';
+  // 展示费：账单最多的那家服务商
+  const billingProvider = (await one('SELECT provider_id AS id FROM invoices GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 1')).id || 'none';
+  // 保存期限：每种的截止，和“上一批的最后一行”（按排序的列排的第 500 行；过期的不到 500 行时没有，参数是空的，explain 不跑那一句、标“无积压”）
+  const { retentionCuts, RETENTION_TABLES, RETENTION_PICKS } = require('../src/store-common');
+  const cuts = retentionCuts(now), ret = {};
+  for (const k of Object.keys(cuts)) ret['cut.' + k] = cuts[k];
+  const lastRow = async (k, from, where, cols) => {
+    const r = (await c.query('SELECT ' + cols.join(', ') + ' FROM ' + from + ' WHERE ' + where + ' ORDER BY ' + cols.join(', ') + ' LIMIT 1 OFFSET 499', [cuts[k]])).rows[0];
+    for (const col of cols) ret['last.' + k + '.' + col] = r ? r[col] : null;
+  };
+  for (const [k, table, cols, , where] of RETENTION_TABLES) await lastRow(k, table, where, cols);
+  for (const [k, sql, cols] of RETENTION_PICKS) { const m = /FROM (\w+) WHERE (.*)$/.exec(sql); await lastRow(k, m[1], m[2], cols); }
   return {
     user, email: em ? em.email : 'none@example.invalid', inquiry: inq, inquiryDetail: JSON.stringify({ id: inq }), provider,
-    codeHash: ch.code_hash || 'x', purpose: 'ok-change', bucket, userHash: hash(user), pageIds, pageAfter: '8', chatAllBucket: 'chat-all:' + hash('all'),
+    codeHash: ch.code_hash || 'x', purpose: 'ok-change', bucket, rateHash, billingProvider, pageIds, pageAfter: '8', chatAllBucket: 'chat-all:' + hash('all'),
     nowIso: isoOf(now), nowMs: now, monthAgo: isoOf(now - 30 * DAY), hourAgoMs: now - 3600e3, hourAgoIso: isoOf(now - 3600e3), dayAgoIso: isoOf(now - DAY), dayAgoMs: now - DAY, nowMinute: Math.floor(now / 60000), dayAgoMinute: Math.floor((now - DAY) / 60000),
     fiveMinAgoIso: isoOf(now - 5 * 60e3), tenMinAgoIso: isoOf(now - 10 * 60e3), tenMinLaterIso: isoOf(now + 10 * 60e3), days90AgoIso: isoOf(now - 90 * DAY),
     today: jstDay(now), monthAgoDay: jstDay(now - 30 * DAY), kbKeepFrom: KB_GAP_KEEP_FROM(now), batch: 500, issued: 'issued',
-    cutAudit: isoOf(monthsBefore(now, RETENTION.auditMonths)), cutOutbox: isoOf(monthsBefore(now, RETENTION.outboxRowMonths)), cutReminderDay: jstDay(monthsBefore(now, RETENTION.reminderMonthsAfterDue)),
-    cutChat: isoOf(monthsBefore(now, RETENTION.chatMonths)), cutSpendDay: jstDay(now - (RETENTION.aiUserSpendDays - 1) * DAY), cutUsageDay: jstDay(now - (RETENTION.aiUsageDays - 1) * DAY), cutInquiry: isoOf(monthsBefore(now, RETENTION.inquiryMonths))
+    ...ret
   };
 }
 
@@ -59,6 +72,12 @@ async function explain(c, json) {
   const out = [];
   for (const it of list) {
     const args = it.args.map((k) => { if (!(k in s)) throw new Error('没有这个参数：' + k); return s[k]; });
+    // 保存期限“接着上一批”的那几句：过期的不到一批（500 行）时库里没有“上一批的最后一行”，applyRetention 不会发这一句。
+    // 不拿空参数去跑（时间列 >= NULL 什么都不找，看着像一句很快的语句），表里标“无积压”
+    if (it.args.some((k) => /^last\./.test(k) && s[k] == null)) {
+      out.push({ label: it.label, sql: it.sql, write: true, noBacklog: true, coldMs: null, ms: null, rows: null, hit: null, read: null, seq: [], index: [], flag: false });
+      continue;
+    }
     const write = /^\s*(UPDATE|DELETE|INSERT)/i.test(it.sql) || /FOR UPDATE/i.test(it.sql);
     await c.query('BEGIN');
     try {
@@ -75,7 +94,7 @@ async function explain(c, json) {
   if (json) { console.log(JSON.stringify(out, null, 1)); return out; }
   console.log('| # | 语句 | 热的 ms | 冷的 ms | 行 | 缓存页 | 读盘页 | 整表扫描 | 用的索引 | 标出 |');
   console.log('|---|---|---|---|---|---|---|---|---|---|');
-  out.forEach((r, k) => console.log('| ' + [k + 1, (r.label ? r.label + '：' : '') + '`' + r.sql.replace(/\s+/g, ' ').slice(0, 90) + (r.sql.length > 90 ? '…' : '') + '`', r.ms, r.coldMs, r.rows, r.hit, r.read, r.seq.join(' ') || '—', r.index.join(' ') || '—', r.flag ? '**是**' : ''].join(' | ') + ' |'));
+  out.forEach((r, k) => console.log('| ' + (r.noBacklog ? [k + 1, '`' + r.sql.replace(/\s+/g, ' ').slice(0, 90) + (r.sql.length > 90 ? '…' : '') + '`', '无积压（过期的不到一批，不会发这一句；没跑）', '', '', '', '', '', '', ''] : [k + 1, (r.label ? r.label + '：' : '') + '`' + r.sql.replace(/\s+/g, ' ').slice(0, 90) + (r.sql.length > 90 ? '…' : '') + '`', r.ms, r.coldMs, r.rows, r.hit, r.read, r.seq.join(' ') || '—', r.index.join(' ') || '—', r.flag ? '**是**' : '']).join(' | ') + ' |'));
   return out;
 }
 
@@ -171,5 +190,5 @@ async function main() {
   } finally { await c.end(); }
 }
 
-module.exports = { sample, walk };
+module.exports = { sample, walk, explain };
 if (require.main === module) main().catch((e) => { console.error('pg-scale：' + (e && e.message ? e.message : e)); process.exit(1); });

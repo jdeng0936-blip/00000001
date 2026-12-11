@@ -216,12 +216,12 @@ test('升级（PostgreSQL）：006 号迁移把 chat-all 的行按分钟合计�
       for (const [b, at] of OLD_ROWS) await c.query('INSERT INTO "' + schema + '".rate_events (bucket, at) VALUES ($1, $2)', [b, at]);
       const before = await oldPeek();
       assert.deepEqual(before, { n: 5, first: T0 });
-      assert.deepEqual(await migrate(c, schema), ['006']);
+      assert.deepEqual(await migrate(c, schema, MIGRATIONS.filter((m) => m.version <= '006')), ['006']);
       const m = (await c.query('SELECT bucket, minute, n FROM "' + schema + '".rate_minutes ORDER BY bucket, minute')).rows.map((r) => ({ bucket: r.bucket, minute: Number(r.minute), n: Number(r.n) }));
       assert.deepEqual(m, COPIED);
       assert.deepEqual((await c.query('SELECT bucket FROM "' + schema + '".rate_events ORDER BY bucket')).rows.map((r) => r.bucket), OLD_BUCKETS, '只抄不删（迁移只加不删）');
       assert.deepEqual(await oldPeek(), before, '旧版本（滚动发布时还在跑的、回滚回去的）数到的 chat-all 和升级前一样，不会从零数起');
-      assert.deepEqual(await migrate(c, schema), []);
+      assert.deepEqual(await migrate(c, schema, MIGRATIONS.filter((m) => m.version <= '006')), []);
       assert.equal(Number((await c.query('SELECT SUM(n) AS n FROM "' + schema + '".rate_minutes')).rows[0].n), 6);
     });
     const s = createStore(null, { backend: 'pg', databaseUrl: pg.url, schema, clock: () => clk.t });
