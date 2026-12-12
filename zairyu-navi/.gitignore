@@ -6,3 +6,11 @@ node_modules/
 .env
 .DS_Store
 deploy/db-ca.pem
+# Terraform（deploy/aws）：提供商的下载、状态、计划、各环境自己的设置（backend.hcl、*.tfvars 照 .example 写，里面有账号和邮箱）
+deploy/aws/**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+deploy/aws/envs/*/backend.hcl
+deploy/aws/envs/*/*.tfvars
+loadtest-results/

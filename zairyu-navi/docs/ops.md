@@ -1,6 +1,6 @@
 # 运维手册（部署、备份、压力测试、应急）
 
-适用于第一期：一台虚拟机，`compose.yaml` 起两个容器（应用 `app` + 反向代理 `caddy`），数据库是应用容器里卷上的一个 SQLite 文件。换成托管 PostgreSQL（方案 H，2026-12-08 决定）以后的做法见第 11 节“PostgreSQL”：库交给托管服务，定时任务交给 pg-boss，备份交给托管服务的时间点恢复。这份手册写于 2026-11-28；这一会话没有真实的云账号，下面的内容在本机的 Docker 上跑过（见各节的“验证过的”），真实上线时按“部署”一节从头走一遍。
+适用于第一期：一台虚拟机，`compose.yaml` 起两个容器（应用 `app` + 反向代理 `caddy`），数据库是应用容器里卷上的一个 SQLite 文件。换成托管 PostgreSQL（方案 H，2026-12-08 决定）以后的做法见第 11 节“PostgreSQL”：库交给托管服务，定时任务交给 pg-boss，备份交给托管服务的时间点恢复。这份手册写于 2026-11-28；这一会话没有真实的云账号，下面的内容在本机的 Docker 上跑过（见各节的“验证过的”），真实上线时按“部署”一节从头走一遍。正式上线用 AWS（东京，大阪放备份副本）：Terraform 写在 `deploy/aws/`，从空账号建起来的步骤见第 12 节“AWS 上建起来”（2026-12-12，还没有在 AWS 上 apply 过）；第 3 至 5 节单台虚拟机的做法留着给本机和没有云账号时用。
 
 ## 1. 组成
 
@@ -11,6 +11,7 @@
 | `deploy/journald-zairyu.conf` | 主机 journald 的设置：`MaxRetentionSec=89day`、`MaxFileSec=1day`（每天换一个文件、删掉最新一条也早于 89 天的文件，任何一条最多留 90 天）。**部署时必须装**（“部署”第 1 步）：Docker 的 `json-file` 只能按大小轮换，按大小留的话人少的时候会留好几个月，和隐私政策第 2 条“保存 90 天”不符。这是整台主机的设置，主机自己的系统日志也按这个期限删 |
 | `deploy/Caddyfile` | 自动申请和续期证书（Let's Encrypt）、80 跳到 443、gzip/zstd、给每个请求加 `X-Request-Id`（应用在 `TRUST_PROXY=1` 时沿用它）、主动健康检查 `/api/ready`（10 秒一次，应用没就绪或在停机收尾时不往那边转）。Caddy 不写访问日志（完整地址里可能有退订令牌），访问日志由应用写 |
 | `deploy/env.example` | 环境变量的样板，复制成 `deploy/.env`（`chmod 600`，不要提交；`.gitignore` 已挡 `.env`，`.dockerignore` 挡住 `deploy/.env`） |
+| `deploy/aws/` | AWS 上的部署（Terraform：ECS Fargate 的 web 和 worker、ALB、RDS PostgreSQL 16、KMS 多区域密钥、Secrets Manager、告警），三个环境（正式、压测、大阪演练）和运维脚本。见第 12 节。AWS 上不用 Caddy 和 journald：HTTPS 由 ALB 做，日志进 CloudWatch Logs（60 天） |
 
 ### 环境变量
 
@@ -24,6 +25,8 @@
 | `ANTHROPIC_API_KEY` | `deploy/.env` | 助手用；见“轮换 API key” |
 | `MAIL_*`、`SMTP_*`、`BILLING_*`、`REMINDERS_ENABLED` 等 | `deploy/.env` | 见 README。`MAIL_SENDER=http` 时 `APP_URL`、`BILLING_PLANS`、`BILLING_BANK_TEXT` 不填不启动（有意的） |
 | `PORT`、`DB_FILE`、`BACKUP_DIR`、`TRUST_PROXY`、`SHUTDOWN_TIMEOUT_MS` | `compose.yaml` | 由部署方式决定，不放进 `.env` |
+| `PROXY_REQUEST_ID`、`KEEPALIVE_TIMEOUT_MS`、`DEPLOY_ENV` | AWS 上由 Terraform 设（`deploy/aws/modules/zairyu/ecs.tf`） | ALB 后面：`PROXY_REQUEST_ID=0`（ALB 不生成请求编号，客户端带的不用）、`KEEPALIVE_TIMEOUT_MS=160000`（比 ALB 的空闲超时 150 秒长）、`DEPLOY_ENV` 是环境名。compose 不设（和以前一样）。见 12.7 |
+| `LOADTEST_FAKE_LLM`、`FAKE_LLM_MS` | 只在压测环境（`deploy/aws/envs/loadtest`） | 助手用假模型（`src/fake-llm.js`）；`DEPLOY_ENV` 不是 `loadtest`、配了 `ANTHROPIC_API_KEY` 或会真的发信时不启动。见 12.5 |
 | `DATABASE_URL` | `deploy/.env`（换成 PostgreSQL 时） | 设了就用 PostgreSQL（README“数据库”），不设用 `/data` 里的 SQLite。托管 PG 写 `sslmode=verify-full&sslrootcert=/run/secrets/db-ca.pem`（CA 文件由下一行的 `DB_CA_FILE` 只读挂进容器）。连的不是本机或 compose 里的 `postgres` 时，没写 `sslmode=verify-full` 的（没写、`require`、`no-verify` 等）应用、worker、迁移工具都不启动，报一行原因；本地开发确实不加密时设 `PG_ALLOW_INSECURE=1`（正式环境不设）。含密码：只放在 `.env` 或密钥管理里，`.env` 权限 600、不进仓库；应用的日志和报错里密码一律换成 `***`。换密码时先在数据库加新密码、改 `.env`、重启容器，再删旧密码 |
 | `PG_POOL_MAX`、`PG_SCHEMA`、`PG_MIGRATE`、`PG_*_TIMEOUT_MS` | `deploy/.env`（可选） | 连接池大小（默认 10）、schema、打开时是否自动迁移、几个超时（README“数据库”）。几个进程的连接池合计不超过数据库的 `max_connections` |
 | `LOG_REQUESTS` | `deploy/.env`（可选） | 请求日志，默认 `1`，`0` 关 |
@@ -61,6 +64,8 @@
 - **限流**（README“写进代码的合规规则”里的“限流”）：次数存在库里的 `rate_events`（全站的助手限额按分钟累计，存在 `rate_minutes`），重启、发布新版本都不清零，每分钟清掉 24 小时以前的。改成按分钟累计的那一版（2026-12-10，`src/pg/006_rate_minutes.sql`）升级时把旧的全站助手限额的记录按分钟抄进 `rate_minutes`，原来的留着（24 小时内清掉）；之后两边各记各的（滚动发布时新旧进程互相数不到那几分钟记的）：回滚到它之前的版本时，旧版本数得到升级前记的，数不到新版本这段时间记的（最多再放过新版本跑的那段时间里问的句数），回滚以后再升级也不再抄回滚期间记的。删号、换绑和解除邮箱时按账号和邮箱的哈希删掉它们的限流记录，走 key 里第一个、第二个哈希的两个表达式索引（2026-12-11，`src/pg/007_rate_hash_idx.sql`，SQLite 旧库打开时补上；以前是整表扫）。放在 Caddy 后面要开 `TRUST_PROXY=1`（`compose.yaml` 已开），否则所有人的来源地址都是 Caddy、一起被限。
 
 ## 3. 部署
+
+这一节是单台虚拟机（compose）的做法。AWS 上（正式上线用的）见第 12 节：第一次从空账号建起来是 12.2，发布和回滚是 12.3（先跑迁移的一次性任务，再滚动换 web 和 worker）。
 
 第一次：
 
@@ -198,7 +203,7 @@ PostgreSQL 和合成的 100 万用户库上的压测（`SYNTH_USERS`，加上 `t
 
 ## 11. PostgreSQL（托管 PG 和 pg-boss）
 
-方案 H（2026-12-08 负责人决定，`docs/tech-stack-options.md`“四之三”）：上线前换成托管 PostgreSQL 16。代码这边已经能用（`npm run test:pg`、`npm run e2e:pg` 全过）；云账号还没有（负责人 12-11 定云厂商），下面的托管设置是要求，开好账号后按它配，**每一项配好后在这一节记下实际的值和日期**。数字后面写“待核实”的，要在云厂商的文档或控制台上确认。
+方案 H（2026-12-08 负责人决定，`docs/tech-stack-options.md`“四之三”）：上线前换成托管 PostgreSQL 16。代码这边已经能用（`npm run test:pg`、`npm run e2e:pg` 全过）；云是 AWS（东京，大阪放备份副本），下面的托管设置是要求，已经逐项写进 `deploy/aws/` 的 Terraform（第 12 节，12.7 有逐项的对应；账号还没开，没有 apply 过），**开好账号建好以后在这一节记下实际的值和日期**。数字后面写“待核实”的，要在云厂商的文档或控制台上确认。
 
 ### 11.1 托管 PG 的设置（要求）
 
@@ -210,11 +215,11 @@ PostgreSQL 和合成的 100 万用户库上的压测（`SYNTH_USERS`，加上 `t
 | 跨区域备份复制 | 复制到**大阪**，保留 **14 天** | 大阪那边要能解开：存储加密用 KMS 多区域密钥（或在大阪有副本密钥），演练时确认（11.4） |
 | 手动快照 | 发布前做的手动快照 **14 天内删除**；不留长期快照；删除实例时**不保留**最终快照和自动备份；AWS Backup 一类只用连续备份或保留不超过 14 天的计划 | 手动快照、最终快照、复制出的快照不会自动过期（待核实），不这样做“最迟约 15 天”就不成立。每周查一次快照列表，超过 14 天的删掉（P2 告警） |
 | 存储加密 | 打开（KMS 客户管理的多区域密钥） | |
-| TLS | 服务器强制 TLS（例如 `rds.force_ssl=1`）；应用一律 `sslmode=verify-full&sslrootcert=/run/secrets/db-ca.pem` | `verify-full` 同时校验证书链和主机名。不用 `require`（只加密、不校验对方）、`prefer`、`disable`（`disable` 只用于本机的 `--profile pg`）。CA 文件（云厂商的根证书包）只读挂进容器；换 CA 时先把新旧两份合在一个文件里 |
+| TLS | 服务器强制 TLS（例如 `rds.force_ssl=1`）；应用一律 `sslmode=verify-full&sslrootcert=/run/secrets/db-ca.pem`（AWS 上证书包在镜像里，写 `sslrootcert=/etc/zairyu/rds-ca.pem`，12.7） | `verify-full` 同时校验证书链和主机名。不用 `require`（只加密、不校验对方）、`prefer`、`disable`（`disable` 只用于本机的 `--profile pg`）。CA 文件（云厂商的根证书包）只读挂进容器；换 CA 时先把新旧两份合在一个文件里 |
 | 网络 | 只在私有子网，只允许应用机和运维机的安全组连 5432，不开公网访问 | |
-| 账号 | 应用用的账号（`app`）对应用的表只有读写（`PG_MIGRATE=0`，没有建表权限）；迁移用另一个账号（`migrator`，应用的表的属主），只在部署时用。`pgboss` schema 归 `app`：建库时由管理员账号（不是 `migrator`，它不是 `app` 的成员）执行一次 `CREATE SCHEMA pgboss AUTHORIZATION app`。pg-boss 维护时要建按天的分区表、重建自己的索引，它的迁移也由 `app` 做：进程启动时（和 `PG_MIGRATE` 无关；`PGBOSS_MIGRATE=0` 才不做），或部署时 `db-migrate` 带 `PGBOSS_MIGRATE_URL`（11.4）。schema 已经在时 pg-boss 不再执行 `CREATE SCHEMA`（那一句要库上建 schema 的权限，`app` 没有）。没先建的话 `db-migrate` 用 `migrator` 建出来归 `migrator`，`app` 的 worker 起不来（报 permission denied，并提示看这一行） | 两个账号的密码放密钥管理，进 `deploy/.env` 的只有 `app` 的。`migrator` 给 `app` 授权：`GRANT USAGE ON SCHEMA public TO app; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app; ALTER DEFAULT PRIVILEGES FOR ROLE migrator IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app`（identity 列另要 `GRANT USAGE ON ALL SEQUENCES …`）。上线前用 `app` 账号跑一遍 `npm run test:pg` 的子集确认权限够。这一套（管理员建 pgboss、`migrator` 迁移并授权、`app` 的 worker 在 `PG_MIGRATE=0` 下起来）在本机的 PostgreSQL 16 上由 `test/pg-jobs.test.js` 最后一条按原样跑 |
-| 参数组 | `idle_in_transaction_session_timeout` 60 秒（兜底；应用自己设 30 秒）、`log_min_duration_statement` 1000 毫秒、`log_connections`/`log_disconnections` 打开、`shared_preload_libraries` 含 `pg_stat_statements` | 数据库的日志里有语句文字，没有参数值（参数化查询）；日志保留期不超过 90 天（和请求日志一样，隐私政策第 2 条） |
-| 监控和告警 | CPU、连接数（超过 `max_connections` 的 80% 时 P2）、可用存储、复制延迟、死锁数、慢查询数；PITR 最新可恢复时间落后 15 分钟以上时 P1 | 和 `docs/tech-stack-options.md` 第六部分的 P1、P2 一致 |
+| 账号 | 应用用的账号（`app`）对应用的表只有读写（`PG_MIGRATE=0`，没有建表权限）；迁移用另一个账号（`migrator`，应用的表的属主），只在部署时用。`pgboss` schema 归 `app`：建库时由管理员账号（不是 `migrator`，它不是 `app` 的成员）执行一次 `CREATE SCHEMA pgboss AUTHORIZATION app`。pg-boss 维护时要建按天的分区表、重建自己的索引，它的迁移也由 `app` 做：进程启动时（和 `PG_MIGRATE` 无关；`PGBOSS_MIGRATE=0` 才不做），或部署时 `db-migrate` 带 `PGBOSS_MIGRATE_URL`（11.4）。schema 已经在时 pg-boss 不再执行 `CREATE SCHEMA`（那一句要库上建 schema 的权限，`app` 没有）。没先建的话 `db-migrate` 用 `migrator` 建出来归 `migrator`，`app` 的 worker 起不来（报 permission denied，并提示看这一行） | 两个账号的密码放密钥管理，进 `deploy/.env` 的只有 `app` 的。`migrator` 给 `app` 授权：`GRANT USAGE ON SCHEMA public TO app; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app; ALTER DEFAULT PRIVILEGES FOR ROLE migrator IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app`（identity 列另要 `GRANT USAGE ON ALL SEQUENCES …`）。上线前用 `app` 账号跑一遍 `npm run test:pg` 的子集确认权限够。这一套（管理员建 pgboss、`migrator` 迁移并授权、`app` 的 worker 在 `PG_MIGRATE=0` 下起来）在本机的 PostgreSQL 16 上由 `test/pg-jobs.test.js` 最后一条按原样跑。AWS 上建账号、建库、建 pgboss、授权和默认权限由 `tools/db-bootstrap.js` 一次做完（ECS 的一次性任务，12.2 第 6 步；`test/db-bootstrap.test.js`） |
+| 参数组 | `idle_in_transaction_session_timeout` 60 秒（兜底；应用自己设 30 秒）、`log_min_duration_statement` 1000 毫秒、`log_connections`/`log_disconnections` 打开、`shared_preload_libraries` 含 `pg_stat_statements` | 数据库的日志里有语句文字；**参数值要另外关掉**：PostgreSQL 13 起慢查询和出错的日志默认把绑定的参数整个写进去（邮箱、令牌的哈希），所以另设 `log_parameter_max_length=0`、`log_parameter_max_length_on_error=0`（2026-12-12 补，原来写的“参数化查询所以没有参数值”不对；`deploy/aws` 已设）。**出错的日志还要 `log_error_verbosity=terse`**：违反唯一、非空、CHECK 约束时 `DETAIL` 一行里是整行或键的值（`Key (email)=(…) already exists`、`Failing row contains (…)`），只关参数值挡不住（2026-12-12 在本机 PostgreSQL 16 上试过；`terse` 去掉 `DETAIL`、`HINT`、`QUERY`、`CONTEXT`，`ERROR` 那一行和带占位符的语句照留，应用收到的错误不变；`deploy/aws` 已设，RDS 能不能改这一项待核实）。这样设了以后日志里一般没有个人信息，但不能打包票（例如出错时的语句文字是不带参数的 SQL 时照样记），所以仍按含个人信息管：日志保留期不超过 90 天（和请求日志一样，隐私政策第 2 条；AWS 上 60 天，12.7） |
+| 监控和告警 | CPU、连接数（超过 `max_connections` 的 80% 时 P2）、可用存储、复制延迟、死锁数、慢查询数；PITR 最新可恢复时间落后 15 分钟以上时 P1 | 和 `docs/tech-stack-options.md` 第六部分的 P1、P2 一致。AWS 上做了哪些、没做到哪些见 12.7 的“告警” |
 
 ### 11.2 连接数、超时
 
@@ -243,6 +248,7 @@ PostgreSQL 和合成的 100 万用户库上的压测（`SYNTH_USERS`，加上 `t
 1. 先迁移，再换版本：`docker compose --env-file deploy/.env run --rm --no-deps -e DATABASE_URL="$MIGRATOR_URL" -e PGBOSS_MIGRATE_URL="$APP_URL" app node tools/db-migrate.js`（`MIGRATOR_URL` 是迁移账号的连接串，从密钥管理取，不写进 `.env`；`APP_URL` 是 `app` 账号的，和 `.env` 里的 `DATABASE_URL` 一样）。应用的表用 `migrator` 迁移，pg-boss 的表用 `app` 迁移（pgboss 归 `app`，11.1）；不带 `PGBOSS_MIGRATE_URL` 时 pg-boss 的表跳过，由 `app` 的进程启动时迁移（升级 pg-boss 版本时要带上，先升级好再换版本）。迁移在一个事务里，失败整个回滚；建索引的那几号（004、007、008）从建索引到整个迁移事务提交，那张表只能读不能写（007 号：100 万用户的合成库上约 1.3 秒，但合成数据的 key 偏短；按正式样子的 key 每百万行 `rate_events` 约 1.1 到 1.3 秒，有旧进程一直在写时审查量到它最长等了 2.1 秒；这期间限流的 `hit` 等着，`lock_timeout` 是 10 秒；008 号约 0.01 秒，数字见 `docs/loadtest-2026-12.md` 第 4 节），表很大时要改成另写 `CREATE INDEX CONCURRENTLY` 的步骤。迁移只加不删：还在跑的旧版本看到库比自己新仍算就绪；要删的旧列、旧表等旧版本全换掉以后再写下一号迁移。
 2. 再滚动换网页机（一台一台：摘下、`SIGTERM` 收尾、起新版本、`/api/ready` 200 再挂回去）和 worker（`SIGTERM` 时做完手上的那一轮再退出，`stop_grace_period` 35 秒）。
 3. 回滚：换回上一版的镜像；库不用动（只加不删；全站助手限额回滚到按分钟累计以前的版本时的情况见第 2 节“限流”）。改了数据写法、旧代码读不了时，按 11.5 用发布前的时刻做时间点恢复，并说明这期间的写入会丢。
+4. AWS 上的同一套步骤（迁移是 ECS 的一次性任务，`image_tag` 和 `service_image_tag` 分两步改）见 12.3。
 
 ### 11.5 恢复和演练（计时，留一次重做）
 
@@ -256,7 +262,7 @@ PostgreSQL 和合成的 100 万用户库上的压测（`SYNTH_USERS`，加上 `t
 4. 真的出事要切过去时：把正式的 `DATABASE_URL` 换成新实例、`db:migrate`、起网页机，确认没问题后再起 worker（这时排着的邮件会发出去）。看第 4 节“恢复的副作用”：T 之后删掉的账号会回来。
 5. 演练结束删掉新实例（不留最终快照、不留自动备份）。
 
-**大阪完整恢复**
+**大阪完整恢复**（AWS 上用 `deploy/aws/envs/osaka-drill`，步骤见 12.6）
 
 1. 用复制到大阪的自动备份（或快照）在大阪恢复一个实例；确认大阪那边能用 KMS 的多区域密钥（或副本密钥）解开。解不开就是演练失败，先修密钥再重做。
 2. 用 IaC 在大阪起一套应用（网页机、worker 先不起），同上第 3 步核对。
@@ -279,3 +285,161 @@ PostgreSQL 和合成的 100 万用户库上的压测（`SYNTH_USERS`，加上 `t
 - `docker compose config`（这台机器有 compose 命令 v5.7.1、没有 Docker 服务）：不设 `DB_CA_FILE` 时 `app`、`worker` 的 `/run/secrets/db-ca.pem` 挂的是 `/dev/null`，设了时挂 `deploy/db-ca.pem`；带上 `--profile worker --profile pg` 也通过校验。
 - 两个数据库账号（11.1）：本机 PostgreSQL 16 上建 `migrator`、`app` 和一个归 `migrator` 的库，管理员建归 `app` 的 `pgboss`，`migrator` 跑 `db-migrate`（pg-boss 的表跳过）、授权，`app` 的 worker 在 `PG_MIGRATE=0` 下起来并自己迁移 pgboss，再带 `PGBOSS_MIGRATE_URL` 迁移一次（`test/pg-jobs.test.js` 最后一条）。
 - 没有验证的：托管 PG 上的 `sslmode=verify-full`、多可用区切换时的重连、PITR 和大阪恢复（没有云账号）、PgBouncer、多台机器的压测。
+- 2026-12-12：AWS 的 Terraform（第 12 节）离线检查过（`validate`、`terraform test`、checkov，12.9），建账号和库的 `tools/db-bootstrap.js` 在本机 PostgreSQL 16 上用不是超级用户的管理员账号跑过（`test/db-bootstrap.test.js`）。
+
+## 12. AWS 上建起来（Terraform）
+
+方案 B（2026-12-12 负责人同意）：AWS 账号开好以前先把部署写成代码（`deploy/aws/`），账号开好的当天照这一节从空账号一步一步建出正式环境，并能马上起云上压测（`docs/loadtest-2026-12.md` 第 7 节）。决定照旧：东京（`ap-northeast-1`）是主区域，大阪（`ap-northeast-3`）只放备份的副本；数据都在日本；数据库的备份和时间点恢复最长 14 天，不留长期的手动快照和最终快照；请求日志最长 90 天；数据库两个账号 `migrator`、`app`，`pgboss` 归 `app`；连数据库一律 `verify-full`。**这一会话没有 AWS 账号：下面的东西没有在 AWS 上 apply 过**，只做了离线的检查（12.9）。第一次真的建时，每一步记下实际的值和日期，“待核实”的逐项核对后改掉。
+
+### 12.1 组成
+
+| 部分 | 说明 |
+|---|---|
+| `deploy/aws/modules/zairyu/` | 一整套环境的模块。`network.tf`：VPC（两个可用区，子网分 public／private／db 三种）、NAT 网关、S3 网关端点、安全组（ALB → web 8787；web、worker、一次性任务 → 数据库 5432；任务出网只开 443）。`kms.tf`：一把客户管理的**多区域**密钥（数据库存储和备份、Performance Insights、Secrets Manager、日志、SNS、ECR 都用它），复制备份时在大阪建副本密钥。`rds.tf`：RDS PostgreSQL 16（参数组、导出日志的日志组、增强监控的日志组 `RDSOSMetrics`、自动备份复制到大阪）。`secrets.tf`：空的 Secrets Manager 密钥（值在 Terraform 之外填）。`ecr.tf`：镜像仓库（tag 不可改写、推上去时扫漏洞、留 50 个）和复制到大阪。`ecs.tf`：Fargate 的 web、worker 两个服务和一次性任务（建账号、迁移、压测工具）。`alb.tf`：ALB、证书、监听。`iam.tf`：任务执行角色（每种任务只能读自己的密钥）、可选的 GitHub OIDC 推镜像角色。`alarms.tf`：P1、P2 两个告警主题和告警、预算（预算直接发邮件，不经告警主题）。`main.tf` 的 `guards`：不合规的组合在 plan 时就停下（见 12.7） |
+| `deploy/aws/envs/prod` | 正式环境（`zairyu-prod`）。`prod.tfvars`（照 `prod.tfvars.example`）、`backend.hcl`（照 `backend.hcl.example`）不进仓库（里面有账号和邮箱，没有机密） |
+| `deploy/aws/envs/loadtest` | 云上压测的一次性环境（`zairyu-lt`），用完 `destroy`。步骤在 `deploy/aws/loadtest.sh` |
+| `deploy/aws/envs/osaka-drill` | 大阪完整恢复演练（`zairyu-drill`，11.5）：用复制到大阪的自动备份在大阪起一套 |
+| `deploy/aws/bootstrap` | 放 Terraform 状态的 S3 桶（东京，KMS 加密、开版本、只收 HTTPS）。锁用 S3 后端自带的锁文件（`use_lockfile`，Terraform 1.11 起；以前的 DynamoDB 锁表已经不推荐用，所以不建） |
+| `deploy/aws/*.sh` | `run-task.sh`（跑一次性任务、等它结束、存下日志）、`build-image.sh`（构建 `linux/arm64` 的镜像推到 ECR）、`secret.sh`（填密钥的值，不经过命令行参数）、`loadtest.sh`（云上压测的各步）、`fetch-rds-ca.sh`（核对、更新 RDS 的根证书包） |
+| `deploy/aws/ca/` | RDS 的根证书包（东京、大阪两个区域，2026-12-12 从 `truststore.pki.rds.amazonaws.com` 下载，校验值在 `SHA256SUMS`）。Dockerfile 把它复制到镜像的 `/etc/zairyu/rds-ca.pem`，AWS 上的连接串写 `sslrootcert=/etc/zairyu/rds-ca.pem` |
+| `tools/db-bootstrap.js` | 建账号和库（11.1 的“账号”）：用 RDS 的主账号建 `migrator`、`app`（密码先在这里算成 SCRAM-SHA-256 的校验值再交给库，库的日志里不会有密码原文）、归 `migrator` 的库 `zairyu`、归 `app` 的 `pgboss`、`migrator` 以后建的表自动给 `app` 读写；能重跑（重跑就是按密钥里的连接串改密码）。`test/db-bootstrap.test.js` 用一个不是超级用户的管理员账号在本机 PostgreSQL 16 上跑过，接着 `migrator` 迁移、`app`（`PG_MIGRATE=0`）读写 |
+| `.github/workflows/zairyu-navi-image.yml` | 可选：GitHub Actions 推镜像（只能手动触发、只在 main 上，OIDC 换 1 小时的临时凭据，不放长期密钥）。不用它就用 `build-image.sh` |
+
+### 12.2 第一次：从空账号开始
+
+要的东西（负责人给，`docs/handoff/owner-inputs.md` 第 5 项的 2026-12-12 补充）：AWS 账号和付款方式、域名、告警的邮箱、每月预算。本机：Terraform 1.11 以上（验证用的是 1.17.2）、aws CLI v2、jq、Docker（带 buildx）、openssl。
+
+1. **账号**：根用户开 MFA、不再日常使用；建一个给运维用的管理员（IAM Identity Center 的用户，或开 MFA 的 IAM 用户），本机 `aws configure sso` 登录。开 Cost Explorer 和账单告警。Service Quotas 里看东京的 Fargate vCPU（正式环境约 3 个、压测约 8 到 20 个）、弹性 IP（NAT 用 2 个）够不够，不够先申请（待核实新账号的默认值）。
+2. **状态桶**：`cd deploy/aws/bootstrap && terraform init && terraform apply -var account_id=<12 位>`。这一份的状态是本地文件（不进仓库，丢了可以 `terraform import`）。
+3. **正式环境（服务个数 0）**：`cd ../envs/prod`，`cp backend.hcl.example backend.hcl`、`cp prod.tfvars.example prod.tfvars` 填好（`image_tag` 和 `service_image_tag` 先写下一步要推的提交号 `git rev-parse --short=12 HEAD`，`web_desired_count`、`worker_desired_count` 是 0），`terraform init -backend-config=backend.hcl`，`terraform apply -var-file=prod.tfvars`。第一次联网 `init` 时 Terraform 往四个 `.terraform.lock.hcl` 里补 registry 签名的 `zh:` 哈希（仓库里的只有离线生成的 `h1:`），`git status` 里看到锁文件改了就先提交（`build-image.sh` 只放过锁文件的改动，别的没提交的改动照旧不构建）。账号里以前开过 RDS 的增强监控、已经有日志组 `RDSOSMetrics` 时 apply 会报已存在：`terraform import 'module.zairyu.aws_cloudwatch_log_group.rds_os_metrics[0]' RDSOSMetrics` 后再 apply。这一步建多区域密钥和大阪的副本密钥、网络、数据库（约 15 到 30 分钟，待核实）、空的密钥、仓库、任务定义、ALB、告警。
+   - 证书：域名在 Route 53（`route53_zone_id` 填了）时验证记录自动加；在别家时，apply 会停在 `aws_acm_certificate_validation` 等（最多 2 小时），另开一个终端 `aws acm list-certificates --region ap-northeast-1` 找到证书，`aws acm describe-certificate --certificate-arn … --query 'Certificate.DomainValidationOptions[].ResourceRecord'` 看要加的 CNAME，在 DNS 那边加上。
+   - 没有域名时 apply 不过去（`domain_name` 必填）：正式环境只走 HTTPS。
+4. **填密钥**（值不经过 Terraform，状态文件里没有）：`cd ../..`（回到 `deploy/aws`；第 5 到 8 步也在这里），
+   - `./secret.sh prod db-urls`：随机生成 `migrator`、`app` 的密码，按数据库的地址写好两个连接串（`…?sslmode=verify-full&sslrootcert=/etc/zairyu/rds-ca.pem`）。
+   - `./secret.sh prod admin-token ops-a`：生成一个管理员令牌（第 6 节），只打印一次，交给本人。
+   - `./secret.sh prod set anthropic_api_key`：粘贴 Console 里新建的 key（第 7 节）。发信服务商定了以后 `mail_sender` 改成 `http` 或 `smtp`、apply，再 `./secret.sh prod set mail_http_key`（或 `smtp_pass`）。
+   - `./secret.sh prod status`：每个都是“有值”。
+5. **镜像**：`./build-image.sh prod`（打印出 tag，要和 `prod.tfvars` 里的一样；不一样就改 tfvars 再 apply）。ECR 推上去时扫漏洞，看一眼结果。
+6. **建账号和库**：`./run-task.sh prod bootstrap`。输出一行 `{"msg":"db.bootstrap","roles":{"migrator":"created","app":"created"},"databaseAction":"created","pgboss":"created","pgStatStatements":"ok"}`。`pgStatStatements` 不是 `ok` 时记下来（RDS 的主账号能不能装这个扩展待核实；不影响应用）。
+7. **迁移**：`./run-task.sh prod migrate`。输出 `db.migrate`，`applied` 是全部编号，`queue.version` 有数（pg-boss 的表用 `app` 迁移，11.4）。
+8. **起服务**：`prod.tfvars` 里 `web_desired_count = 2`、`worker_desired_count = 1`，`terraform -chdir=envs/prod apply -var-file=prod.tfvars`；`aws ecs wait services-stable --cluster zairyu-prod --services web worker`。
+9. **DNS**：Route 53 时 A 记录（别名）已经指向 ALB；在别家时加 CNAME 到输出的 `alb_dns_name`。
+10. **告警**：订阅的邮箱各自点确认邮件（不点收不到）。试一下：`aws cloudwatch set-alarm-state --alarm-name zairyu-prod-alb-5xx-p2 --state-value ALARM --state-reason test`，确认 P2 的邮箱收到，再改回 `OK`。预算的邮件同样要确认能收到。
+11. **第一天的检查**（逐项记下结果）：
+    - `curl -s -D - -o /dev/null https://域名/api/ready`：200，带 `strict-transport-security`、`x-request-id`（用 GET；`/api/ready`、`/api/health` 只认 GET，`curl -I` 发的 HEAD 是 404）；`curl -s -D - -o /dev/null http://域名/` 是 301 到 https。
+    - 来源地址伪造不了：`curl -s -o /dev/null -H 'X-Forwarded-For: 198.51.100.1' https://域名/api/nodes`，web 的日志（CloudWatch 的 `/zairyu/zairyu-prod/web`）里这一行的 `ip` 是自己真实地址的前三段，不是 `198.51.100.0`。
+    - 请求编号不用客户端的：`curl -s -D - -o /dev/null -H 'X-Request-Id: client-chosen-12345' https://域名/api/health` 回来的 `x-request-id` 是一个 UUID。
+    - `/tmp` 能写（Fargate 的临时卷归谁待核实；应用在 PostgreSQL 时本来不写 `/tmp`）：`./run-task.sh prod web -- node -e "require('fs').writeFileSync('/tmp/x','1')"` 退出码 0。
+    - 数据库：`aws rds describe-db-instances --db-instance-identifier zairyu-prod` 里 `MultiAZ`、`StorageEncrypted`、`BackupRetentionPeriod: 14`、`DeletionProtection`；`aws rds describe-db-instance-automated-backups --region ap-northeast-3` 有一条、`BackupRetentionPeriod: 14`；参数组的 `rds.force_ssl` 是 1（`aws rds describe-db-parameters --db-parameter-group-name zairyu-prod-pg16 --query "Parameters[?ParameterName=='rds.force_ssl']"`）。
+    - 日志的期限：`aws logs describe-log-groups --log-group-name-prefix /zairyu/ --query 'logGroups[].[logGroupName,retentionInDays]'` 和 `/aws/rds/instance/zairyu-prod/` 的都是 60，`RDSOSMetrics` 是 14、带 `kmsKeyId`。参数组的 `log_error_verbosity` 是 `terse`（同上 `describe-db-parameters`）。
+    - worker 在跑（11.3 的心跳查询，用 web 的任务定义和 `app` 账号连库）：`./run-task.sh prod web -- node -e "const c=new (require('pg').Client)(process.env.DATABASE_URL);c.connect().then(()=>c.query('SELECT name, host, heartbeat_on FROM pgboss.instance WHERE stopped_on IS NULL AND heartbeat_on > now() - make_interval(secs => 90)')).then(r=>{console.log(JSON.stringify(r.rows));return c.end()})"`，至少一行。
+    - 在页面上建账号、问助手一句（日志里 `chat.usage`），管理后台用新令牌登录。
+12. **大阪演练**：限量公开前按 12.6 做一次（11.5）。
+
+### 12.3 发布、回滚
+
+镜像的 tag 不可改写，`image_tag`（迁移和建账号的任务用）和 `service_image_tag`（web、worker 用）平时一样。按 11.4“先迁移、再换版本”分两步：
+
+1. 本机 `npm test`（两个时区）、`npm run test:pg`、`npm run e2e` 通过；`./build-image.sh prod` 推新镜像（打印出新 tag）。
+2. `prod.tfvars` 只改 `image_tag` 为新的，`terraform -chdir=envs/prod apply -var-file=prod.tfvars`（只有一次性任务的定义变了，服务不动）。
+3. `./run-task.sh prod migrate`（退出码 0；失败时整个回滚，库保持原样，服务照旧是旧版本）。
+4. `service_image_tag` 也改成新的，apply：ECS 滚动换 web 和 worker（先起新的、`/api/ready` 过了再摘旧的；摘下后等 100 秒再发 SIGTERM，助手正在答的那一句答得完；新版本起不来时自动回到上一版）。`aws ecs wait services-stable`，看 web 的日志有没有“没有启动”。
+5. 回滚：`service_image_tag` 改回上一版、apply（库不用动：迁移只加不删，11.4）。
+
+### 12.4 换密钥
+
+- 管理员令牌：`./secret.sh prod admin-token <新名字>`，再 `aws ecs update-service --cluster zairyu-prod --service web --force-new-deployment`（任务启动时读密钥，换了要重起）；确认新的能用后，旧名字从 `admin_tokens` 里删掉（`./secret.sh prod set admin_tokens` 整个重写）再重起一次。
+- Anthropic 的 key、发信的密钥：`./secret.sh prod set …`，web（和 worker）`--force-new-deployment`，其余照第 7 节。
+- 数据库的两个密码：`./secret.sh prod db-urls --rotate` → `./run-task.sh prod bootstrap`（改密码）→ web、worker 都 `--force-new-deployment`。改密码到服务重起之间旧连接照常能用，新建连接会失败（连接池满了要新连时那几个请求报错），选人少的时间做。主账号的密码由 RDS 自己轮换。
+
+### 12.5 压测环境（`docs/loadtest-2026-12.md` 第 7 节）
+
+和正式环境同一个模块，`envs/loadtest` 里换成：数据库 `db.m7g.large`（内存约 8 GB，比 100 万用户的合成库约 12 GB 小，第 7 节第 4 步）、单可用区、备份 1 天不复制、没有删除保护、`apply_immediately`；ALB 只在 VPC 里（发压的任务在同一个 VPC，不对外、不经 NAT），没有证书走 80；ALB 的 `X-Forwarded-For` 用 `preserve`（发压的程序给每个请求一个假的来源地址，按来源地址的限流才和真实的多用户一样分散；只有压测环境能这样设）；助手用假模型（`LOADTEST_FAKE_LLM=1`，等 800 毫秒回一句固定的话，`src/fake-llm.js`；只有 `DEPLOY_ENV=loadtest` 并且没有 `ANTHROPIC_API_KEY`、邮件只进发件箱时应用才肯启动），所以没有 Anthropic 的密钥；`CHAT_DAILY_MAX`、`AI_DAILY_USD`、`AI_MONTHLY_USD` 放到最大（假模型不花钱，不然几轮以后助手全是 429）；`REMINDERS_ENABLED=1`（第 5 步看提醒那一小时）。
+
+1. 设置：`envs/loadtest/backend.hcl` 照 `.example`，`loadtest.tfvars` 照 `.example`（两个 tag 先写成要推的提交号：`image_tag` 是 `git rev-parse --short=12 HEAD`，`loadtest_image_tag` 前面加 `lt-`）。
+2. `./loadtest.sh up`：`terraform apply`（服务个数 0，还用不到镜像），填随机的连接串和管理员令牌。已经有值的不动，所以中途断了可以重跑。
+3. 推镜像（仓库是上一步建的 `zairyu-lt`）：`./build-image.sh loadtest` 和 `./build-image.sh loadtest --loadtest`（压测工具的镜像，Dockerfile 的 `loadtest` 目标多带 `tools/gen-dataset.js`、`pg-scale.js`、`hot-queries.js`、`loadtest.js`）。打印出的 tag 和 `loadtest.tfvars` 不一样时改 tfvars、再 `./loadtest.sh up`。
+4. `./loadtest.sh prepare`：先查两个镜像在仓库里，再建账号和库、迁移。压测环境建账号时另外给 `migrator` 看统计的权限（`pg_monitor`、`pg_stat_statements_reset` 的 EXECUTE；`tools/db-bootstrap.js` 第 6 步，只在 `DEPLOY_ENV=loadtest` 时做）：输出里 `loadtestStats` 是 `{"pgMonitor":"ok","reset":"ok"}` 最好；`no-permission`（RDS 的主账号能不能转授这两样待核实）时压测照样跑，只是少了“同时在执行的连接数”和“每个请求在库里的时间”。
+5. `./loadtest.sh all`（或一步一步）：`gen`（灌 100 万个合成账号）→ `explain` → `jobs` → `run`（web 起 `WEB` 个，默认 4；worker 1 个；`POOL=300000`；`CONCURRENCY` 默认 `50,100,200,400,800,1200` 一级一级加）→ `cold`（重启数据库清掉缓存后马上跑一级）→ `collect`（数据库的 CPU、连接数、读写，web、worker 的 CPU，发压任务的 CPU）。输出都在 `./loadtest-results/<日期>/`（合成数据，没有真人的信息）。
+   - 压测工具都用 **`migrator`** 连库：应用的表归它；RDS 的主账号不是真正的超级用户，读不了归 `migrator` 的表（本机用同样的账号模型试过：主账号查 `user_emails` 是 `permission denied`，`pg-scale.js explain` 和 `loadtest.js` 都退出 1）。压测工具的任务不带主账号的密码。
+   - 发压是单独的 Fargate 任务（4 vCPU、8 GB），不和网页任务挤。`loadtest.js` 一个线程最多用满一个核（本机每秒不到 1,000 次时用 0.3 到 0.5 个核），所以云上开 3 个发压线程（`GEN_THREADS=3`）；每一级报的 `genCores` 接近线程数时（输出里会提示）是发压这一头满了，那一级的数字偏低。
+   - **按默认规格大概到不了每秒 2,000 次，先有心理准备**：按本机的比例，4 个网页任务约 2,400 次/秒，但数据库 `db.m7g.large` 只有 2 个 vCPU，本机 910 次/秒时库用了约 1.1 个核，照这个比例约 1,600 次/秒库就满了（`db-cpu` 的 80% 告警约在 1,300 次/秒）。所以“库的 CPU 先到顶”很可能就是这次的结论；要看 2,000 次/秒能不能过，再用 `db_instance_class = "db.m7g.xlarge"`（4 vCPU，`loadtest.tfvars` 里改、`./loadtest.sh up`）跑一轮 `run`（多花约 5 美元/天，待核实）。
+6. 数字写进 `docs/loadtest-2026-12.md`，和容量模型比。
+7. **`./loadtest.sh teardown`**（先停掉还在跑的一次性任务——`run-task.sh` 被 Ctrl-C 或断网丢下的，有任务在跑时集群和子网删不掉；`run-task.sh` 自己被中断时也会先停掉它起的任务——服务改成 0，`terraform destroy`：库不留快照、自动备份一起删、日志和镜像一起删、密钥马上删）。密钥（KMS）按 AWS 的规则 30 天后才真正删掉，这期间每月约 1 美元。
+
+### 12.6 大阪完整恢复演练（11.5）
+
+1. 正式环境的输出里取 `kms_replica_key_arn`（大阪的副本密钥）、`db_backup_replication_arn`（或 `aws rds describe-db-instance-automated-backups --region ap-northeast-3` 的 `DBInstanceAutomatedBackupsArn`），镜像仓库是复制到大阪的 `<账号>.dkr.ecr.ap-northeast-3.amazonaws.com/zairyu-prod`。
+2. `envs/osaka-drill` 里照 `drill.tfvars.example` 写 `drill.tfvars`（`account_id`、上面三样、`image_tag`、`restore_time`：要恢复到的时刻，空串是最新）和 `backend.hcl`（东京整个用不了时改成本地状态），`terraform apply`。数据库从备份恢复（库、账号、密码都来自备份）；解不开（副本密钥不对）就是演练失败。
+3. 填密钥：`./secret.sh osaka-drill set app_database_url`（**正式的 `app` 密码**，地址换成演练库的 `db_endpoint`；`migrator_url` 同样），`./secret.sh osaka-drill admin-token drill`。
+4. `./run-task.sh osaka-drill migrate`（应输出 `applied: []`）；`web_desired_count = 1` 再 apply（不起 worker、不发信：`mail_sender` 是 `outbox`、`REMINDERS_ENABLED=0`）；`./run-task.sh osaka-drill web -- node -e "fetch('http://<输出的 alb_dns_name>/api/ready').then(r=>{console.log(r.status);process.exit(r.ok?0:1)})"` 是 200；核对 11.5 第 1 步记下的数。
+5. 记下 RPO、RTO 写进 11.5，`terraform destroy`（不留最终快照）。
+
+### 12.7 设计里的决定（和默认做法不一样的地方写了原因）
+
+- **Fargate、ARM64**：没有主机要打补丁；同样的规格 ARM64（Graviton）比 x86 便宜约两成，镜像是 `node:22.23.5-bookworm-slim`（多架构），运行时依赖 `pg`、`pg-boss` 都是纯 JS、没有原生模块。镜像要按 `linux/arm64` 构建（`build-image.sh`；x86 的机器上靠 QEMU，慢）。云上压测的数字也是 ARM 上的，和本机（x86）不能直接比。
+- **容器加固**（对应 `compose.yaml`）：uid 1000、根目录只读、`/tmp` 是任务自己的临时卷（Fargate 没有 tmpfs）、去掉全部 capabilities、不是特权容器、有 init 进程、`stopTimeout` 35 秒（`SHUTDOWN_TIMEOUT_MS` 25 秒加 10 秒）。Fargate 不支持 `no-new-privileges` 这一项（已确认：ECS API 的 `dockerSecurityOptions` 写明 Fargate 上不能用；同一份 API 说明里 Fargate 的 `stopTimeout` 最多 120 秒、capabilities 只能加 `SYS_PTRACE`，去掉全部没问题），进程本来就不是 root、没有 capabilities。任务没有 AWS 的角色（应用不调 AWS 的接口）。`/tmp` 的临时卷由 AWS 自己的密钥加密，没有用这里的多区域密钥（要用得在集群上设 `fargate_ephemeral_storage_kms_key_id`，密钥策略另给 Fargate 授权，写法待核实，没做）；应用在 PostgreSQL 时不往 `/tmp` 写东西。
+- **来源地址（`TRUST_PROXY`）**：应用取 `X-Forwarded-For` 的最后一段。ALB 用 `append` 模式时把它看到的对端地址追加在最后，客户端自己带的在前面，所以最后一段伪造不了；前提是只有 ALB 能连到任务（web 的安全组只放行 ALB）、不带端口（`enable_xff_client_port = false`）。**应用不用改**（`test/deploy-aws-app.test.js` 按 ALB 转过来的样子验证了限流的 key 和日志）。以后前面再加 CloudFront 一类时就是两层代理，要另外处理（取倒数第二段，并限定只让 CloudFront 连 ALB），到时候改。
+- **请求编号**：Caddy 每个请求自己生成 `X-Request-Id`，ALB 不生成、会把客户端带的原样转过来。新加 `PROXY_REQUEST_ID=0`：AWS 上一律由应用生成（默认 `1`，Caddy 的部署不变）。
+- **空闲连接**：助手一轮最长 120 秒、中间不发字节，ALB 的空闲超时设 150 秒；Node 默认 5 秒就关空闲的长连接，比 ALB 短会偶尔 502，所以新加 `KEEPALIVE_TIMEOUT_MS`（AWS 上 160000，`headersTimeout` 跟着设）。
+- **摘下和停机**：ALB 摘下任务后等 100 秒（`deregistration_delay`）再让 ECS 发 SIGTERM，加上应用收尾的 25 秒，发版时正在答的助手（最长 120 秒）答得完；代价是每次发版多约 2 分钟。健康检查打 `/api/ready`。
+- **ALB 的其余设置**：TLS 用 `ELBSecurityPolicy-TLS13-1-2-Res-2021-06`（TLS 1.3 和 1.2 的强套件；大陆的老手机能不能连待实测）；不合规的头丢掉；不开访问日志（完整地址里可能有退订令牌，访问日志由应用写，只有路由模板）；没有 WAF（和机器人防护一起选，`docs/tech-stack-options.md` 1a 第 ⑪ 项）。
+- **日志 60 天**：隐私政策第 2 条写的是请求日志保存 90 天。CloudWatch Logs 的保留期只能取固定的几档（…30、60、90…），到期后还要一段时间才真正删掉（约 72 小时，待核实），设 90 会超；所以 web、worker、一次性任务、RDS 导出的日志都是 60 天（比承诺的短，不违反）。RDS 导出的日志组和 Container Insights 的日志组先自己建（带期限和加密），不让 AWS 建成永不过期。
+- **数据库**（11.1 逐项）：PostgreSQL 16、小版本自动升级、维护窗口日本时间周二 3:00 到 4:00、自动备份日本时间 1:30 到 2:00；多可用区、私有子网、只让 ECS 的任务连；存储、Performance Insights（7 天）、主账号的密钥都用多区域密钥；自动备份 14 天并复制到大阪 14 天（用大阪的副本密钥）；删除保护；删除实例时不留最终快照、自动备份一起删；不建任何手动快照。参数组：`rds.force_ssl=1`、`idle_in_transaction_session_timeout` 60 秒、`log_min_duration_statement` 1 秒、`log_connections`、`log_disconnections`、`log_lock_waits`、`pg_stat_statements`、`max_connections` 写死 200（11.2 的公式：1b 是 38，留足余量；告警的 80% 是 160）。**另加 `log_parameter_max_length=0`、`log_parameter_max_length_on_error=0`、`log_error_verbosity=terse`**：PostgreSQL 13 起慢查询的日志默认会把绑定的参数值整个写进去（邮箱、令牌的哈希），出错时的 `DETAIL` 里还有违反约束的整行或键的值（例如邮箱），11.1 原来那句“没有参数值”不对；三项都设了以后日志里一般没有个人信息，但仍按 60 天管（11.1）。增强监控（每 60 秒的操作系统指标和进程列表，没有访问者的数据）写到区域共用的日志组 `RDSOSMetrics`，模块自己建（多区域密钥加密、14 天），同一个账号、同一个区域只能有一个，所以只有正式环境开（`db_enhanced_monitoring`），压测和演练不开。**不进 RDS 的延长支持**（`engine_lifecycle_support` 设成 `open-source-rds-extended-support-disabled`）：默认是进的，PostgreSQL 16 的标准支持结束（日期待核实，社区的支持到 2028 年 11 月）时没升大版本就开始按 vCPU 小时另收钱；关掉以后到那天 RDS 会自己把大版本升上去，所以要在那之前按 11.5 的演练方式先在恢复出来的库上试过、自己升。连接一律 `verify-full`，根证书是 `rds-ca-rsa2048-g1`（2061 年到期），包在镜像里。
+- **CA 证书包放进镜像**：东京、大阪的包（各 3 张根证书）连在一起提交在 `deploy/aws/ca/`，Dockerfile 复制进去；`fetch-rds-ca.sh --check` 每次构建前核对 AWS 现在发布的和仓库里的一样。比运行时从密钥管理写文件简单，应用“不是 verify-full 就不启动、CA 文件不在就不启动”的检查照旧。
+- **两个账号用 ECS 的一次性任务建**（`tools/db-bootstrap.js`），不用跳板机：任务从 RDS 管的主账号密钥取密码，连接串里的密码先算成 SCRAM 校验值再交给库。
+- **连数据库的 `verify-full` 不能从环境变量绕过去**：`app_env` 不收 `NODE_*`（`NODE_TLS_REJECT_UNAUTHORIZED=0` 会让 Node 不校验证书，`NODE_OPTIONS` 能换掉镜像里的设置）、libpq 风格的 `PGHOST`、`PGSSLMODE` 一类、`OPENSSL_*`、`SSL_CERT_*`（`guards.tftest.hcl` 有一条）；应用自己也在 `NODE_TLS_REJECT_UNAUTHORIZED=0` 时不启动（`src/store-pg.js` 的 `tlsProblem`，连本机的库和 `PG_ALLOW_INSECURE=1` 时不管）。
+- **密钥策略只给在用的服务**：CloudWatch Logs（加密日志组）、CloudWatch 告警和 RDS 事件（往加密的 SNS 主题发）。预算的通知直接发邮件、没有 EventBridge 规则，所以 `budgets`、`events.amazonaws.com` 不给（这把密钥还加密数据库和备份）。
+- **密钥的值不进 Terraform**：只建空的 Secrets Manager 密钥，值用 `secret.sh` 填（从标准输入或随机生成，写进 600 的临时文件、`file://` 交给 aws CLI）；主账号密码由 RDS 自己管（`manage_master_user_password`）。没有值的密钥被引用时任务起不来，所以第一次 apply 时服务的个数是 0。每种任务的执行角色只能读自己要的密钥。不自动轮换（12.4 手动）。
+- **NAT 网关**：任务在私有子网，取镜像、读密钥、写日志、调 Anthropic、发信都经 NAT。正式环境每个可用区一个（一个可用区出事另一个还能出网），限量公开想省可以 1 个（`nat_gateway_count`，约省 45 美元/月）。镜像的层走 S3 网关端点（不收费）。没有用 ECR、Secrets Manager、日志的接口端点（每个每可用区约 7 到 10 美元/月，比省下的 NAT 流量费贵）。
+- **不开 VPC 流日志**：对外 ALB 的流日志里有每个访问者的地址，又是一份要管期限的个人信息；要开时保留不超过 60 天。
+- **告警**（11.1、11.3、第六部分）：P1 主题——ALB 后面没有健康的 web、web 一个都没在跑、数据库剩余存储不到 5 GB、RDS 的故障、切换、存储不足、恢复事件、web 启动报“没有启动”；P2 主题——有不健康的 web、ALB 和应用的 5xx、p95 超过 1 秒、数据库 CPU 和连接数（80%）、突发型规格（`db.t4g` 一类）开始为 CPU 积分另付钱（`CPUSurplusCreditsCharged`，只在 `db.t` 开头的规格时建）、可用内存、读延迟、死锁（数据库日志里的 `deadlock detected`）、worker 没在跑（Container Insights 的 `RunningTaskCount`）、`job.failed`、“助手全站限额已用完”、“助手全站花费上限已到”、RDS 的备份、维护、通知类事件。每月预算（整个账号）80% 实际和 100% 预测各发一封。**没做到的**：外部拨测（从外网打首页；要另选一家，或 Route 53 的健康检查，它的指标在 us-east-1）、PITR 最新可恢复时间落后 15 分钟（CloudWatch 没有这个指标，要定时查 `LatestRestorableTime`）、worker 卡住但进程还在（心跳在库里，按 11.3 的查询看，或靠 `zn-*` 的 `job.failed`）、快照的周检（这里不建手动快照；有人手动做了的要 14 天内删）。
+- **guards（`main.tf`）**：plan 时就拒绝的——区域不在东京、大阪；正式环境没有多可用区、删除保护、14 天、复制到大阪、证书，或者 80 不跳 443、`X-Forwarded-For` 不是 `append`、开了假模型；假模型不在压测环境、或同时有真 key、或会真的发信；没有证书却对外。变量本身另有：备份只收 1 到 14 天、日志只收不超过 60 天的那几档、`app_env` 不收机密和部署决定的那几项。
+- **状态的锁**：用 S3 后端自带的锁文件，不建 DynamoDB 表（Terraform 1.11 起推荐这样，`dynamodb_table` 已经不推荐用），所以 `required_version >= 1.11.0`（不是 1.9）。
+
+### 12.8 费用估算（每月，美元，东京）
+
+**价格都是待核实**：这一会话打不开 AWS 的价格页，下面的单价是按 2025 年前后公开的东京价目记的，2026-12-12 写；开账号后在 AWS Pricing Calculator 上逐项核对，改掉这张表。不含 Anthropic（另按 `AI_MONTHLY_USD` 控制）、发信服务商、税。
+
+三列都按 `envs/prod` 的默认部署算（web 2 个分在两个可用区、worker 1 个、NAT 2 个），只换规格和个数。每列能扛多少按本机的比例推（`docs/loadtest-2026-12.md` 第 5 节：一个网页进程约 620 次/秒用满一个核；910 次/秒时库用约 1.1 个核），云上压测（12.5）以后改成实测的数。
+
+| 项 | 单价（待核实） | 限量公开（约 5 千用户） | 1b（1 万用户或第一个季节高峰前） | 每秒 2,000 次（阶段 3，约 10 万用户） |
+|---|---|---|---|---|
+| 规格 | | web 2 × 1 vCPU、db.t4g.medium 多可用区 | web 2 × 1 vCPU、db.m7g.large 多可用区 | web 4 × 1 vCPU、db.m7g.xlarge 多可用区 |
+| 约能扛 | | 网页约 1,200 次/秒，远超限量公开要的量；库是突发型（基线每个 vCPU 20%），长时间忙要另付钱，见下面 | 约 1,200 到 1,300 次/秒（网页 2 × 620；库 2 vCPU 约 1,600 次/秒到顶，80% 告警约 1,300） | 约 2,000 到 2,400 次/秒（网页 4 × 620；库 4 vCPU 约 3,200） |
+| Fargate ARM64 | 每 vCPU 小时 0.04045、每 GB 小时 0.00442 | web 2 个（1 vCPU、2 GB，每个 36）72 + worker（0.5、1 GB）18 = 90 | 90 | web 4 个 144 + worker 18 = 162 |
+| RDS PostgreSQL 多可用区 | db.t4g.medium 约 0.19/小时、db.m7g.large 约 0.44/小时、db.m7g.xlarge 约 0.88/小时（都是两台的价） | 139 | 320 | 640 |
+| RDS 存储 gp3（多可用区两份） | 每 GB 月 0.138 × 2 | 50 GB 14 | 100 GB 28 | 100 GB 28 |
+| 备份复制到大阪 | 跨区域传输每 GB 0.09、大阪的备份存储每 GB 月 0.095 | 约 2 | 约 10 | 约 10 |
+| ALB | 每小时 0.0243 + 每 LCU 小时 0.008 | 24 | 35 | 50 |
+| NAT 网关 | 每个每小时 0.062 + 每 GB 0.062 | 2 个 92 | 2 个 97 | 2 个 97 |
+| 公网 IPv4 地址 | 每个每小时 0.005（2024 年 2 月起，用着的、闲着的都收） | 4 个（NAT 的弹性 IP 2、对外 ALB 每个可用区至少 1）15 | 4 个 15 | ALB 扩出来的更多，约 6 个 22 |
+| CloudWatch Logs | 写入每 GB 0.76、存储每 GB 月 0.033 | 约 2 | 约 25 | 约 25 |
+| Container Insights、告警（约 25 个，每个 0.10）、增强监控 | — | 约 10 | 约 15 | 约 20 |
+| KMS（主密钥、大阪副本、状态桶各 1） | 每把每月 1 + 请求 | 4 | 4 | 4 |
+| Secrets Manager（5 到 6 个） | 每个每月 0.40 | 3 | 3 | 3 |
+| ECR、Route 53（托管区 0.50） | — | 1 | 1 | 1 |
+| 流出到互联网 | 每 GB 0.114 | 20 GB 2 | 300 GB 34 | 300 GB 34 |
+| **合计（约）** | | **400** | **680** | **1,100** |
+
+- 1b 和第三列的日志、流出流量是按 10 万用户估的（1b 在 1 万用户时会少一些），只是同一个量级。
+- **限量公开想省**：`web_desired_count = 1`、`nat_gateway_count = 1`（`prod.tfvars` 里写）约 **310**（Fargate 54、NAT 46、IPv4 3 个 11），代价是 web 只在一个可用区（那个可用区出事或发版出错时网站就停）、一个可用区的 NAT 出事时任务出不了网。
+- **突发型的库（db.t4g.medium）**：RDS 上是 Unlimited 模式，24 小时平均 CPU 超过基线（每个 vCPU 20%）的部分按 vCPU 小时另收钱（东京的单价待核实；按约 0.075 算，平均 50% 时每月多约 30 美元），上面的表没算。开始收这笔钱时有 P2 告警（12.7）；长期超过 20% 就换 `db.m7g.large`。
+- **延长支持**：不进（12.7），所以没有这笔钱；代价是 PostgreSQL 16 标准支持结束前要自己升大版本。
+
+压测一天（`envs/loadtest`，环境开 24 小时、压 8 小时）：数据库 db.m7g.large 单可用区约 0.22/小时 × 24 = 5、存储 100 GB 约 0.5；网页任务 4 个 × 8 小时约 1.6、worker 0.6、发压的任务（4 vCPU、8 GB）约 0.2/小时 × 8 = 1.6；NAT 1 个 1.5；内部 ALB 0.6 加 LCU（每秒 2,000 次、每次约 5 KB 时约 36 LCU，8 小时约 2.3）；请求日志（每秒 2,000 行 × 8 小时约 12 GB）约 9；公网 IPv4 只有 NAT 的 1 个（ALB 在 VPC 里）约 0.12；合计**约 25 到 35 美元**。加一轮 `db.m7g.xlarge`（12.5 第 5 步）多约 5 美元。用完不 `teardown` 的话每天照样花约 10 美元（数据库和 NAT）。
+
+### 12.9 验证过的（2026-12-12，没有 AWS 账号）和没有验证的
+
+验证过的（都在本机，离线）：
+
+- Terraform 1.17.2（`linux_amd64`）、`hashicorp/aws` 6.74.0（2026-11-23 发布），都从 `releases.hashicorp.com` 下载并核对了 `SHA256SUMS`（没有核对 GPG 签名：拿不到 HashiCorp 的公钥）。provider 放在本机的 filesystem mirror 里，`TF_CLI_CONFIG_FILE` 指过去。四个根配置（`bootstrap`、`envs/prod`、`envs/loadtest`、`envs/osaka-drill`）`terraform init -backend=false` 和 `terraform validate` 通过，`terraform fmt -recursive -check` 通过。锁文件（`.terraform.lock.hcl`，四个根配置一样）用 `terraform providers lock -fs-mirror=… -platform=linux_amd64 -platform=linux_arm64 -platform=darwin_arm64` 生成，带这三个平台的 `h1:` 哈希；别的平台（例如 Intel 的 Mac）第一次 init 时要联网补哈希。
+- `terraform test`（假的 AWS provider，`mock_provider`，不连 AWS）：模块 15 条（正式环境能 plan，并检查 14 天、不留快照、多区域密钥和副本、日志 60 天、ALB 的 `append`、80 跳 443、健康检查、环境变量、不进延长支持、`RDSOSMetrics` 自己建、突发型的库有 CPU 积分的告警、建账号时不给 `migrator` 看统计的权限；没证书、单可用区、7 天、不复制、`preserve`、假模型、15 天、日志 90 天、`app_env` 放机密、`app_env` 放 `NODE_TLS_REJECT_UNAUTHORIZED`／`NODE_OPTIONS`／`PGSSLMODE` 都被拒，应用自己的 `PG_POOL_MAX`、`PGBOSS_SCHEMA` 照收；压测环境能 plan，压测工具只有 `migrator` 的连接串；压测开假模型又给真 key、对外的明文 80 都被拒），三个环境各 1 到 2 条。跑这些的时候找出一处 `validate` 查不出的错（告警的说明取错了下标），已改。
+- checkov 3.4.14（`deploy/aws/.checkov.yaml`）：263 项通过、0 项失败、61 项跳过（每一项跳过都写在对应资源里，`#checkov:skip=编号:原因`，例如日志不到 1 年、访问日志、流日志、IAM 数据库认证、密钥不自动轮换、压测和演练没有删除保护、多可用区和增强监控）。注意：`for_each` 的表写成 `merge(…条件…)` 时 checkov 展不开，那张表里的告警一个都不查（2026-12-12 试出来的），所以按条件建的告警另写成带 `count` 的资源。
+- `test/deploy-aws.test.js`（按文字查 `.tf` 和脚本的关键设置）、`test/deploy-aws-app.test.js`、`test/db-bootstrap.test.js`：两种存储都通过。
+- 2026-12-12 审查后补的（本机）：`log_error_verbosity=terse` 在 PostgreSQL 16 上去掉了违反约束时带邮箱的 `DETAIL`（`default` 时有）；压测的账号模型（管理员是带 `pg_monitor` ADMIN 的非超级用户）下 `db-bootstrap`（`LOADTEST_STATS_GRANTS=1`）→ `db-migrate` → `gen-dataset`（3,000 个账号）→ `pg-scale.js explain`、`jobs` → `loadtest.js`（`GEN_THREADS=2`）都用 `migrator` 跑通，管理员读表是 `permission denied`；`/api/ready`、`/api/health` 用 HEAD 是 404、GET 是 200（12.2 第 11 步改成 GET）。
+- `fetch-rds-ca.sh --check`：AWS 现在发布的证书包和仓库里的一样。`shellcheck` 0.11 查五个脚本没有问题；`run-task.sh` 用假的 `aws`、`terraform` 跑过一遍，拼出来的 `run-task` 参数（换掉的命令、加的环境变量）对。
+
+没有验证的（要账号）：任何 `apply`、`plan`；RDS 能不能接受这几个参数（`log_parameter_max_length`、`log_error_verbosity` 在 RDS 的参数组里能不能改）、多区域密钥的自动轮换、恢复（`restore_to_point_in_time`）时同时设 `manage_master_user_password`、大阪的自动备份复制和副本密钥解得开；`engine_lifecycle_support` 设成不进延长支持以后的实际表现和 PostgreSQL 16 标准支持结束的日期；Fargate 临时卷的属主（uid 1000 能不能写 `/tmp`）；ALB 的 `preserve`、`append` 的实际表现（按 AWS 文档的说法写的，待核实）；`pg_stat_statements` 由主账号装，主账号能不能把 `pg_monitor` 和 `pg_stat_statements_reset` 转授给 `migrator`（压测环境）；Container Insights 按 `TaskDefinitionFamily` 的 CPU 指标（`loadtest.sh collect`）；RDS 突发型的 CPU 积分单价；ECR 复制到大阪的仓库的加密方式；GitHub Actions 的 ARM runner 和 aws CLI；价格。镜像没有真正构建过（这台机器没有 Docker 服务）。
+
+已经确认、不用再核的：Fargate 不支持 `no-new-privileges`（ECS API 的说明，12.7）。

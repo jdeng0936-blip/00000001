@@ -56,7 +56,11 @@ npm run db:from-sqlite -- 库文件  # 换库那一次：把 SQLite 库搬进空
 | `REMINDERS_ENABLED` | 关 | 设为 `1` 时 `npm start` 在进程里定时跑期限提醒。不开的话用 cron 跑 `npm run remind`，或者调 `POST /api/admin/reminders/run`；两种一起用也不会重复发 |
 | `REMINDER_INTERVAL_MIN` | 60 | 定时器隔多少分钟看一次（1 到 1440）。轮到的时候还没到 `REMINDER_HOUR` 点，会另外等到那个点再跑一次，所以间隔设得再长（例如 1440）每天也至少跑一次 |
 | `REMINDER_HOUR` | 9 | 日本时间几点以后才发（0 到 23）。只管进程里的定时器；`npm run remind` 什么时候跑由 cron 决定 |
-| `TRUST_PROXY` | 关 | 设为 `1` 时，来源地址取 `X-Forwarded-For` 的最后一段（放在一层反向代理后面时开；直接对外时不要开，否则限流能被伪造的头绕过）。开了以后还会：`X-Forwarded-Proto` 的最后一段是 `https` 时带 HSTS；沿用代理给的 `X-Request-Id`；请求日志里写截短的来源地址 |
+| `TRUST_PROXY` | 关 | 设为 `1` 时，来源地址取 `X-Forwarded-For` 的最后一段（放在一层反向代理后面时开；直接对外时不要开，否则限流能被伪造的头绕过）。开了以后还会：`X-Forwarded-Proto` 的最后一段是 `https` 时带 HSTS；沿用代理给的 `X-Request-Id`（`PROXY_REQUEST_ID=0` 时不用）；请求日志里写截短的来源地址。AWS 的 ALB 后面也是 `1`（ALB 用 append 模式把对端地址追加在最后，`docs/ops.md` 第 12 节） |
+| `PROXY_REQUEST_ID` | `1` | `TRUST_PROXY=1` 时用不用代理给的 `X-Request-Id`。Caddy 每个请求自己生成一个（`1`）；ALB 不生成、会把客户端带的原样转过来，AWS 上设 `0`（一律自己生成）。写错了不启动 |
+| `KEEPALIVE_TIMEOUT_MS` | Node 的默认（5000） | 空闲的长连接多久后由服务器关掉（1000 到 290000 毫秒）。放在 ALB 后面时要比 ALB 的空闲超时长（AWS 上 ALB 是 150 秒，这里 160000），不然偶尔 502。写错了不启动 |
+| `LOADTEST_FAKE_LLM`、`FAKE_LLM_MS` | 关、800 | 只给云上压测：设 `1` 时助手不调用真实的模型，等 `FAKE_LLM_MS` 毫秒后回一句固定的话（`src/fake-llm.js`）。只有 `DEPLOY_ENV=loadtest`、没配 `ANTHROPIC_API_KEY`、`MAIL_SENDER` 是 `outbox` 时能开，否则不启动 |
+| `DEPLOY_ENV` | 无 | 部署的环境（AWS 上由 Terraform 设：`prod`、`loadtest`、`drill`）。现在只用来挡住在正式环境开假模型 |
 | `CHAT_DAILY_MAX` | 5000 | 助手全站每 24 小时最多回答几句（1 到 1000000；滚动 24 小时，按分钟取整：库里每分钟记一个数，窗口的起点按整分钟算，往严的方向最多偏 1 分钟），到了以后谁问都是 429，并在标准错误里记一行“助手全站限额已用完”（一小时最多一行，运维据此告警）。模型的费用上限按它算：每句最多调 6 次模型。写错了不启动 |
 | `FORMS_ENABLED` | 开 | 设为 `0` 时关掉“文书准备”（见下面“文书准备”）。关着时相关接口 404，助手看不到相关工具 |
 | `LOG_REQUESTS` | `1` | 请求日志（标准输出一行一个 JSON：时间、请求编号、方法、路由模板、状态码、耗时；不写地址里的编号和查询参数、请求体、令牌、邮箱），`0` 关。只有 `npm start` 读，`createApp()` 默认不记 |
@@ -149,6 +153,7 @@ SQLite：打开时先设 `busy_timeout`（10 秒）和 `secure_delete`，再建�
 | `tools/pg-dev.js` | `npm run pg:dev`、`npm run test:pg`：本机起一个用完就删的 PostgreSQL 16（以 root 运行时用 postgres 用户起），或用已经设好的 `DATABASE_URL` |
 | `tools/db-migrate.js` | `npm run db:migrate`：把 PostgreSQL 的表结构迁移到最新，再建或升级 pg-boss 的表（pgboss 归别的账号时跳过，或用 `PGBOSS_MIGRATE_URL` 迁移） |
 | `tools/migrate-sqlite-to-pg.js` | `npm run db:from-sqlite`：把 SQLite 库搬进空的 PostgreSQL（换库那一次；见“数据库”） |
+| `tools/db-bootstrap.js` | 托管 PostgreSQL 建好后用管理员账号建 `migrator`、`app` 两个账号（密码先算成 SCRAM 校验值）、库和归 `app` 的 `pgboss` schema、默认权限；能重跑（重跑就是换密码）。AWS 上是 ECS 的一次性任务（`docs/ops.md` 第 12 节）；云上压测的环境另给 `migrator` 看统计的权限（`LOADTEST_STATS_GRANTS=1`，只在 `DEPLOY_ENV=loadtest` 时肯做） |
 | `src/queue.js` | PostgreSQL 时的定时任务（pg-boss）：五个队列和定时、重试、只记数量的日志；`startJobRunner` 给网页进程和 `npm run jobs` 用 |
 | `test/pg-jobs.test.js`、`test/migrate-sqlite-to-pg.test.js`、`test/store-scenario.js` | pg-boss 的定时任务、搬库工具的测试；两种存储共用的一串操作 |
 | `test/store-parity.test.js`、`test/store-pg.test.js`、`test/pg-helper.js` | 两种存储逐步比对、并发时的上限和锁、PostgreSQL 的连接设置和迁移（没有 PostgreSQL 时跳过 PG 那一半） |
@@ -183,12 +188,14 @@ SQLite：打开时先设 `busy_timeout`（10 秒）和 `secure_delete`，再建�
 | `eval/questions.json` | 98 道边界测试题（含 P1 至 P18 人物旅程题，每题带人物的 `profile`；O1–O4 多方案比较、J1–J8 日语考试），其中 39 道必须全部通过才能上线 |
 | `eval/run.js` | 跑题脚本（见“用真实模型跑题集”） |
 | `tools/backup.js` | `npm run backup`、`npm run backup:verify`：在线备份、轮换（份数，并且超过 14 天的一律删）、核对和恢复演练；`--prune` 只删不备份（主机 cron 每小时跑） |
-| `tools/loadtest.js` | `npm run loadtest`：压力测试。`SYNTH_USERS=账号数` 时打合成库（起 `SERVERS` 个网页进程或打 `BASE` 的几个地址，假模型，逐级加并发，报每种请求的 p50/p95/p99、PG 和网页进程的 CPU、连接数、连接池等待、每个请求在库里的时间；`docs/loadtest-2026-12.md`） |
+| `tools/loadtest.js` | `npm run loadtest`：压力测试。`SYNTH_USERS=账号数` 时打合成库（起 `SERVERS` 个网页进程或打 `BASE` 的几个地址，假模型，逐级加并发，报每种请求的 p50/p95/p99、PG 和网页进程的 CPU、连接数、连接池等待、每个请求在库里的时间；`GEN_THREADS` 个发压线程，默认 1；`docs/loadtest-2026-12.md`） |
 | `tools/gen-dataset.js` | 往空的 PostgreSQL 库里灌合成数据（默认 100 万个账号和 13 个月的数据，分布的假设写在开头；同一个 `--seed` 生成同样的数据；邮箱都是 `@example.invalid`）。只给压测用的库 |
 | `tools/pg-scale.js` | 在合成的大库上：`explain`（热点语句和定时任务语句的 `EXPLAIN (ANALYZE, BUFFERS)`，写语句回滚）、`jobs`（定时任务各跑一次，记用时、改的行和锁） |
 | `tools/hot-queries.js` | 热点语句的清单（PostgreSQL 和 SQLite 两种写法一一对应）：`test/phase0.test.js` 的索引测试和 `tools/pg-scale.js explain` 共用 |
 | `tools/sqlite-constructs.js` | 列出 `src/store.js`、`src/store/sqlite/*.js`（新加的块自动算进来）、`tools/backup.js` 里的 SQLite 专用写法（“文件:行”；对应的 PostgreSQL 写法见 `src/store-pg.js` 开头）。`--write` 重写 `src/store.js` 开头的清单；`test/store-async.test.js` 把 `src/store.js` 开头和 `docs/TODO.md` 第 20 条的清单按种类取出每个位置，和现扫的逐条比（条数、位置、先后），整段文字也要和生成的一样 |
-| `Dockerfile`、`.dockerignore`、`compose.yaml`、`deploy/` | 容器镜像、单台虚拟机上的部署（应用 + Caddy 的 HTTPS）、Caddy 的设置、环境变量的样板 `deploy/env.example`（见 `docs/ops.md`） |
+| `Dockerfile`、`.dockerignore`、`compose.yaml`、`deploy/` | 容器镜像（默认是正式用的；`--target loadtest` 多带压测工具）、单台虚拟机上的部署（应用 + Caddy 的 HTTPS）、Caddy 的设置、环境变量的样板 `deploy/env.example`（见 `docs/ops.md`） |
+| `deploy/aws/` | AWS 上的部署（Terraform）：模块 `modules/zairyu`（VPC、KMS 多区域密钥、RDS PostgreSQL 16、Secrets Manager、ECR、ECS Fargate 的 web 和 worker、ALB、告警、预算），三个环境 `envs/prod`（东京，备份和副本密钥在大阪）、`envs/loadtest`（云上压测，用完删）、`envs/osaka-drill`（大阪恢复演练），状态桶 `bootstrap/`，运维脚本（`run-task.sh`、`build-image.sh`、`secret.sh`、`loadtest.sh`、`fetch-rds-ca.sh`）和镜像里的 RDS 根证书包 `ca/`。步骤见 `docs/ops.md` 第 12 节；`test/deploy-aws.test.js` 守住保存期限、加密、区域等设置 |
+| `src/fake-llm.js` | 云上压测用的假模型（`LOADTEST_FAKE_LLM=1`，只有 `DEPLOY_ENV=loadtest` 能开；`tools/loadtest.js --serve` 也用它） |
 | `test/ops.test.js`、`test/web-source.js` | 上线准备的测试（响应头、CSP、缓存、存活和就绪、停机收尾、请求日志、备份、部署文件）；读网页源码（HTML 加上它引用的脚本）的测试工具 |
 | `test/security-audit.test.js` | 2026-11-28 只读安全检查那 6 条的回归测试（限流、跨站写请求、冷静期、提示注入和改数据要确认） |
 | `docs/` | 合规自查记录、待办、运维手册 `docs/ops.md` |

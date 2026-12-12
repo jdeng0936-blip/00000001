@@ -147,6 +147,10 @@ function tlsProblem(url, env) {
     return 'DATABASE_URL 连的不是本机，要加 sslmode=verify-full（校验证书和主机名；云厂商的 CA 用 sslrootcert 指到文件），现在是 ' +
       (mode ? 'sslmode=' + mode : '没写 sslmode（不加密）') + '。本地开发确实不加密时设 PG_ALLOW_INSECURE=1';
   }
+  // 连接串写着 verify-full，但 NODE_TLS_REJECT_UNAUTHORIZED=0 会让 Node 不再校验对方的证书（pg 只把 CA 交给 Node，校验不校验由 Node 的默认值定）
+  if (env.NODE_TLS_REJECT_UNAUTHORIZED === '0') {
+    return '设了 NODE_TLS_REJECT_UNAUTHORIZED=0：Node 不再校验数据库的证书，sslmode=verify-full 就不起作用了。去掉这个环境变量';
+  }
   return null;
 }
 function assertTls(url, env) { const why = tlsProblem(url, env); if (why) throw new Error(why); }

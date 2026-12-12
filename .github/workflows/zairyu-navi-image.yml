@@ -1,0 +1,64 @@
+# 在留导航（zairyu-navi/）：构建镜像推到 AWS 的 ECR（docs/ops.md 第 12 节“发布”）。**只能手动触发**（workflow_dispatch），只在 main 分支上跑；
+# 不推就不用它：手动用 deploy/aws/build-image.sh 也一样。推完以后的发布（先迁移、再换服务的镜像）照旧由人做，不在这里。
+# - AWS 的凭据用 GitHub 的 OIDC 换临时的（1 小时），不存长期的密钥。要先在正式环境的 Terraform 里给 github_repository（建 OIDC 身份提供商和只能往这个仓库推的角色），
+#   再在 GitHub 仓库的 Variables（不是 Secrets，都不是机密）里设 ZAIRYU_AWS_PUSH_ROLE_ARN（terraform output 的 github_push_role_arn）和 ZAIRYU_ECR_REPOSITORY（ecr_repository_url）。
+# - 不用第三方的 AWS action：凭据用 runner 自带的 curl 和 aws CLI 换（ubuntu-24.04-arm 的镜像里有没有 aws CLI 待核实，没有时这一步报错）；
+#   checkout 和 zairyu-navi.yml 一样固定到提交号、persist-credentials: false。
+# - 在 ARM 的 runner 上原生构建 linux/arm64（Fargate 用 ARM64；私有仓库能不能用 ubuntu-24.04-arm 待核实，不能时换 ubuntu-24.04 加 QEMU）。
+# - tag 是提交号的前 12 位，ECR 的 tag 不可改写：同一个提交推第二次会失败（这时不用再推）。
+name: zairyu-navi image
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "app（正式用）或 loadtest（带压测工具，tag 前加 lt-）"
+        type: choice
+        options: [app, loadtest]
+        default: app
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: zairyu-navi-image
+  cancel-in-progress: false
+
+defaults:
+  run:
+    working-directory: zairyu-navi
+
+jobs:
+  push:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      AWS_REGION: ap-northeast-1
+      ROLE_ARN: ${{ vars.ZAIRYU_AWS_PUSH_ROLE_ARN }}
+      REPO: ${{ vars.ZAIRYU_ECR_REPOSITORY }}
+      TARGET: ${{ inputs.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: build and push
+        run: |
+          set -euo pipefail
+          [ -n "$ROLE_ARN" ] && [ -n "$REPO" ] || { echo "先在仓库的 Variables 里设 ZAIRYU_AWS_PUSH_ROLE_ARN、ZAIRYU_ECR_REPOSITORY" >&2; exit 1; }
+          case "$TARGET" in app) prefix="";; loadtest) prefix="lt-";; *) exit 1;; esac
+          tag="${prefix}$(git rev-parse --short=12 HEAD)"
+          # GitHub 的 OIDC 令牌换 AWS 的临时凭据（只在这一步的进程里，不写进 GITHUB_ENV）
+          jwt="$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)"
+          creds="$(aws sts assume-role-with-web-identity --role-arn "$ROLE_ARN" --role-session-name "gh-$GITHUB_RUN_ID" --web-identity-token "$jwt" --duration-seconds 3600 --query Credentials --output json)"
+          unset jwt
+          AWS_ACCESS_KEY_ID="$(jq -r .AccessKeyId <<<"$creds")"; AWS_SECRET_ACCESS_KEY="$(jq -r .SecretAccessKey <<<"$creds")"; AWS_SESSION_TOKEN="$(jq -r .SessionToken <<<"$creds")"
+          echo "::add-mask::$AWS_SECRET_ACCESS_KEY"; echo "::add-mask::$AWS_SESSION_TOKEN"
+          export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN; unset creds
+          aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "${REPO%%/*}"
+          target_arg=(); [ "$TARGET" = loadtest ] && target_arg=(--target loadtest)
+          docker buildx build --platform linux/arm64 "${target_arg[@]}" --provenance=false \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$REPO:$tag" --push .
+          docker logout "${REPO%%/*}"
+          echo "pushed $REPO:$tag" >> "$GITHUB_STEP_SUMMARY"

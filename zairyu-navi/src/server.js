@@ -16,6 +16,7 @@ const { createScheduler, startReminderTimer } = require('./scheduler');
 const { createBilling, billingConfig, prepareFor, CHECK_METHODS, FREE, NO_REG_NO } = require('./billing');
 const { createNotifier, notifyConfig } = require('./notifier');
 const aicost = require('./aicost');
+const { fakeLlmConfig, fakeLlm } = require('./fake-llm');
 const { maintain, jobsConfig, retentionText } = require('./jobs');
 const forms = require('./forms');
 const compare = require('./compare');
@@ -142,13 +143,21 @@ const PUNSUB_DONE = page('已关闭通知', '<p id="punsub-done">已关闭。在
 // 管理员令牌。ADMIN_TOKENS 写成“名字:令牌,名字:令牌”（也可以传 { 名字: 令牌 } 对象），名字记进留痕和审核记录（谁批准、谁核对、谁确认入账）。
 // 名字是 1 至 32 个小写字母、数字、横线、下划线，令牌至少 24 个字符。写错了就抛错，不启动。ADMIN_TOKEN 继续可用，名字记为 admin。
 // 运维相关的设置（npm start 读）：LOG_REQUESTS（1 或 0，默认 1）写请求日志；SHUTDOWN_TIMEOUT_MS（1000 至 120000，默认 25000）停机时最多等手上的请求多久。
-// compose.yaml 的 stop_grace_period 要比它长，不然没等完就被强制结束。
+// compose.yaml 的 stop_grace_period（ECS 的 stopTimeout）要比它长，不然没等完就被强制结束。
+// KEEPALIVE_TIMEOUT_MS（1000 至 290000，不设时用 Node 的默认 5 秒）：连接空闲多久后由服务器关掉。放在 AWS 的负载均衡（ALB）后面时
+//   要比 ALB 的空闲超时长（deploy/aws 里 ALB 是 150 秒、这里设 160000）：不然服务器先关了 ALB 还在复用的连接，用户偶尔看到 502。
+//   headersTimeout 跟着设成它加 1 秒（Node 的说明：要比 keepAliveTimeout 长）。
+// PROXY_REQUEST_ID（1 或 0，默认 1）：TRUST_PROXY=1 时用不用反向代理给的 X-Request-Id。Caddy 每个请求都自己生成一个（deploy/Caddyfile），
+//   ALB 不生成、会把客户端自己带的原样转过来，所以 AWS 上设 0：一律自己生成（docs/ops.md 第 12 节）。
 function opsConfig(env) {
   env = env || {};
   if (env.LOG_REQUESTS != null && !['', '0', '1'].includes(env.LOG_REQUESTS)) throw new Error('LOG_REQUESTS 须是 1 或 0');
   let t = 25000;
   if (env.SHUTDOWN_TIMEOUT_MS != null && env.SHUTDOWN_TIMEOUT_MS !== '') { t = Number(env.SHUTDOWN_TIMEOUT_MS); if (!Number.isInteger(t) || t < 1000 || t > 120000) throw new Error('SHUTDOWN_TIMEOUT_MS 须是 1000 到 120000 的整数（毫秒）'); }
-  return { logRequests: env.LOG_REQUESTS !== '0', shutdownTimeoutMs: t };
+  let ka = null;
+  if (env.KEEPALIVE_TIMEOUT_MS != null && env.KEEPALIVE_TIMEOUT_MS !== '') { ka = Number(env.KEEPALIVE_TIMEOUT_MS); if (!Number.isInteger(ka) || ka < 1000 || ka > 290000) throw new Error('KEEPALIVE_TIMEOUT_MS 须是 1000 到 290000 的整数（毫秒）'); }
+  if (env.PROXY_REQUEST_ID != null && !['', '0', '1'].includes(env.PROXY_REQUEST_ID)) throw new Error('PROXY_REQUEST_ID 须是 1 或 0');
+  return { logRequests: env.LOG_REQUESTS !== '0', shutdownTimeoutMs: t, keepAliveTimeoutMs: ka, proxyRequestId: env.PROXY_REQUEST_ID !== '0' };
 }
 
 function adminTokens(v) {
@@ -225,6 +234,7 @@ function truncateIp(ip) {
   return '';
 }
 // 请求编号：TRUST_PROXY=1 时沿用反向代理给的 X-Request-Id（只收字母、数字和 . _ : -，8 至 128 个字符），否则自己生成。响应头里带回去。
+// PROXY_REQUEST_ID=0（opts.proxyRequestId=false）时 TRUST_PROXY=1 也一律自己生成（ALB 不生成这个头，客户端带的会原样转过来）。
 const REQ_ID = /^[A-Za-z0-9._:-]{8,128}$/;
 
 function createApp(opts) {
@@ -238,6 +248,7 @@ function createApp(opts) {
   const limits = Object.assign({}, EMAIL_LIMITS, opts.emailLimits || {});
   const cooldownMs = opts.emailCooldownMs != null ? opts.emailCooldownMs : EMAIL_COOLDOWN_MS;
   const trustProxy = opts.trustProxy != null ? !!opts.trustProxy : process.env.TRUST_PROXY === '1';
+  const proxyRequestId = opts.proxyRequestId != null ? !!opts.proxyRequestId : process.env.PROXY_REQUEST_ID !== '0';
   const wl = Object.assign({}, WRITE_LIMITS, opts.writeLimits || {});
   // 文书准备（README“文书准备”）：默认打开（2026-12-07 负责人决定），环境变量 FORMS_ENABLED=0 或 opts.forms=false 关掉。关着时相关接口一律 404，助手看不到相关工具，用旧的 D 类口径。
   // formPolicy：覆盖 forms.FORM_POLICY（测试用）；allowDirectConfirm：允许管理员直接入驻的服务商（source direct，只在测试和 e2e 里有）确认文书准备
@@ -254,6 +265,8 @@ function createApp(opts) {
   const usageLog = opts.usageLog || opts.log || null;
   const newAddrPerHour = opts.newAddrCodesPerHour != null ? opts.newAddrCodesPerHour : NEW_ADDR_CODES_PER_HOUR;
   // 来源地址。TRUST_PROXY=1 时取 X-Forwarded-For 的最后一段（紧挨着的那层反向代理写的），否则取连接的对端地址。
+  // 前面只能有一层代理（Caddy，或 AWS 的 ALB），并且应用只让这一层连（ECS 的安全组只放行 ALB）：客户端自己带的 X-Forwarded-For
+  // 排在前面，最后一段是代理按连接的对端地址追加的，伪造不了（ALB 要用 append 模式、不带端口，deploy/aws 里写死了；test/deploy-aws-app.test.js）。
   const clientIp = (req) => {
     if (trustProxy) { const last = String(req.headers['x-forwarded-for'] || '').split(',').pop().trim(); if (last) return last; }
     return req.socket.remoteAddress || '';
@@ -1455,7 +1468,7 @@ function createApp(opts) {
   let inflight = 0, draining = false, drained = null;
   const server = http.createServer((req, res) => {
     const t0 = process.hrtime.bigint();
-    const given = trustProxy ? String(req.headers['x-request-id'] || '') : '';
+    const given = trustProxy && proxyRequestId ? String(req.headers['x-request-id'] || '') : '';
     const rid = REQ_ID.test(given) ? given : crypto.randomUUID();
     inflight++;
     res.on('close', () => {
@@ -1498,6 +1511,8 @@ function createApp(opts) {
     handle(req, res, send).catch((e) => { console.error(e); send(500, { error: '服务器内部错误' }); });
   });
   server.on('close', () => { closed = true; });
+  // 连接空闲多久关掉（KEEPALIVE_TIMEOUT_MS，见 opsConfig）：放在 ALB 后面时要比 ALB 的空闲超时长
+  if (opts.keepAliveTimeoutMs) { server.keepAliveTimeout = opts.keepAliveTimeoutMs; server.headersTimeout = opts.keepAliveTimeoutMs + 1000; }
   // 停机收尾（SIGTERM）：不再接新连接，就绪检查变成 503；手上的请求在 timeoutMs 之内照常回答完（之后强制断开）；
   // 等正在发的那一轮邮件发完（同样有时限），再关数据库。定时器由启动的地方（文件末尾的 main）先停掉。多次调用返回同一个 Promise。
   let shutting = null;
@@ -1552,9 +1567,13 @@ if (require.main === module) {
   // 运维相关：请求日志（默认开，LOG_REQUESTS=0 关）、停机收尾最多等几秒（SHUTDOWN_TIMEOUT_MS）。写错了不启动
   let ops;
   try { ops = opsConfig(process.env); } catch (e) { console.error('运维设置不对，没有启动：' + e.message); process.exit(1); }
+  // 压测用的假模型（LOADTEST_FAKE_LLM=1，src/fake-llm.js）：只有压测环境能开，用错了地方不启动
+  let fake;
+  try { fake = fakeLlmConfig(process.env); } catch (e) { console.error('助手的设置不对，没有启动：' + e.message); process.exit(1); }
+  if (fake) console.error('提示：压测用的假模型（LOADTEST_FAKE_LLM=1，每句等 ' + fake.delayMs + ' 毫秒）：助手不调用真实的模型');
   // 库文件（有邮箱等个人信息）只给运行服务器的用户读写
   process.umask(0o077);
-  app = createApp({ dbFile: process.env.DB_FILE || path.join(__dirname, '..', 'zairyu.db'), sender, appUrl: rem.appUrl, billing: bc, notify: nc, log: ops.logRequests ? (o) => process.stdout.write(JSON.stringify(o) + '\n') : null });
+  app = createApp({ dbFile: process.env.DB_FILE || path.join(__dirname, '..', 'zairyu.db'), sender, appUrl: rem.appUrl, billing: bc, notify: nc, log: ops.logRequests ? (o) => process.stdout.write(JSON.stringify(o) + '\n') : null, keepAliveTimeoutMs: ops.keepAliveTimeoutMs, proxyRequestId: ops.proxyRequestId, llm: fake ? fakeLlm(fake.delayMs) : undefined });
   app.server.listen(port, () => console.log('在留导航 后端已启动： http://localhost:' + port + ' （数据库：' + (app.store.backend === 'pg' ? 'PostgreSQL' : 'SQLite') + '；邮件：' + sender.name + '；提醒邮件：' + (rem.enabled ? '每 ' + rem.intervalMin + ' 分钟检查一次，日本时间 ' + rem.hour + ' 点以后发' : '定时任务没开') + (app.store.backend === 'pg' ? (jobs.inWeb ? '；定时任务：pg-boss，本进程也领任务' : '；定时任务：pg-boss，由 npm run jobs 领任务（JOBS_IN_WEB=0）') : (jobs.inWeb ? '' : '；定时任务在单独的进程里跑（JOBS_IN_WEB=0）')) + '）'));
   // 每分钟（JOBS_IN_WEB=1，默认）：重试没发出去的邮件，清理过期的验证码和限流记录，按保存期限分批删除
   // 服务商：新咨询通知每分钟看一次，展示费（开账单、付款提醒、过了宽限期不再展示）每小时一轮；日志只有数量和错误说明

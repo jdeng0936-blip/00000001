@@ -1,0 +1,11 @@
+# 复制成 drill.tfvars（没有机密）。值从正式环境的输出取：terraform -chdir=../prod output -json zairyu
+account_id                   = "123456789012"
+osaka_replica_key_arn        = "arn:aws:kms:ap-northeast-3:123456789012:key/mrk-…"
+source_automated_backups_arn = "arn:aws:rds:ap-northeast-3:123456789012:auto-backup:ab-…"
+image_repository_url         = "123456789012.dkr.ecr.ap-northeast-3.amazonaws.com/zairyu-prod"
+image_tag                    = "0123456789ab"
+service_image_tag            = "0123456789ab"
+# 恢复到的时刻（UTC）；空串用最新能恢复到的时刻
+restore_time = ""
+# 核对时改成 1
+web_desired_count = 0

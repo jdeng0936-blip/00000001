@@ -5,7 +5,8 @@
 # 版本固定到具体的 tag（升级 Node 时改这一行，并跑一遍 npm test、npm run e2e）。node:sqlite 要 22.13 以上才不用开实验开关。
 # NODE_OPTIONS 只关掉 node:sqlite 的“实验性功能”提示（ExperimentalWarning），别的警告照常打印：例如 pg 对 sslmode 写法的安全提示（SECURITY WARNING）
 # 要能在日志里看到（原来是 --no-warnings，全部关掉）。
-FROM node:22.23.5-bookworm-slim
+# 两个构建目标：默认（最后一段，正式用）和 loadtest（多带几个压测工具，只给 deploy/aws 的压测环境，docker buildx build --target loadtest）。
+FROM node:22.23.5-bookworm-slim AS app
 
 ENV NODE_ENV=production \
     PORT=8787 \
@@ -21,7 +22,10 @@ RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 COPY src ./src
 COPY web ./web
 COPY data ./data
-COPY tools/backup.js tools/db-migrate.js tools/migrate-sqlite-to-pg.js ./tools/
+COPY tools/backup.js tools/db-migrate.js tools/migrate-sqlite-to-pg.js tools/db-bootstrap.js ./tools/
+# AWS RDS 的根证书包（东京、大阪两个区域，deploy/aws/ca/，来源和校验值见那里的 SHA256SUMS 和 deploy/aws/fetch-rds-ca.sh）。
+# AWS 上 DATABASE_URL 写 sslrootcert=/etc/zairyu/rds-ca.pem（sslmode=verify-full）；compose 照旧把 DB_CA_FILE 挂到 /run/secrets/db-ca.pem，不用这一份。
+COPY --chmod=444 deploy/aws/ca/rds-ca.pem /etc/zairyu/rds-ca.pem
 
 # 库和备份放在卷上；根目录可以只读（compose.yaml 里 read_only: true，/tmp 另挂 tmpfs）
 RUN mkdir -p /data /backups && chown node:node /data /backups && chmod 700 /data /backups
@@ -37,3 +41,10 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 
 # 直接跑 node（不经过 npm），docker stop 的 SIGTERM 直接到服务器，服务器做完手上的请求再退出
 CMD ["node", "src/server.js"]
+
+# 压测用（docs/loadtest-2026-12.md 第 7 节、deploy/aws/loadtest.sh）：同一个镜像加上灌合成数据、看语句和发压的工具。正式环境不用这个目标
+FROM app AS loadtest
+COPY tools/gen-dataset.js tools/pg-scale.js tools/hot-queries.js tools/loadtest.js ./tools/
+
+# 默认的构建目标：正式用的（和上面 app 一样，不带压测工具）
+FROM app

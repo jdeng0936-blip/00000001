@@ -1,0 +1,7 @@
+# 复制成 backend.hcl。状态桶在东京；东京整个用不了时改成本地状态（删掉 main.tf 的 backend "s3" {} 再 init），演练完删掉
+bucket       = "zairyu-tfstate-<账号>"
+key          = "osaka-drill/terraform.tfstate"
+region       = "ap-northeast-1"
+encrypt      = true
+kms_key_id   = "alias/zairyu-tfstate"
+use_lockfile = true

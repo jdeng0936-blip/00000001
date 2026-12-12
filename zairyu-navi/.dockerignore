@@ -19,6 +19,15 @@ tools
 !tools/backup.js
 !tools/db-migrate.js
 !tools/migrate-sqlite-to-pg.js
+!tools/db-bootstrap.js
+!tools/gen-dataset.js
+!tools/pg-scale.js
+!tools/hot-queries.js
+!tools/loadtest.js
+deploy/aws/**/.terraform
+deploy/aws/**/*.tfstate
+deploy/aws/**/*.tfstate.*
+deploy/aws/**/*.tfplan
 README.md
 Dockerfile
 compose.yaml

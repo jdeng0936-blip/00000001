@@ -1,0 +1,7 @@
+# 复制成 backend.hcl（和正式环境同一个桶，不同的 key）
+bucket       = "zairyu-tfstate-<账号>"
+key          = "loadtest/terraform.tfstate"
+region       = "ap-northeast-1"
+encrypt      = true
+kms_key_id   = "alias/zairyu-tfstate"
+use_lockfile = true

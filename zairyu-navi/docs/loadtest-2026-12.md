@@ -209,6 +209,8 @@
 
 ## 7. 云上要重做的（用真实的机器规格）
 
+2026-12-12：下面这几步已经写成 AWS 上的一次性环境和脚本：`deploy/aws/envs/loadtest`（Terraform）和 `deploy/aws/loadtest.sh`（`up`、推镜像、`prepare`、`gen`、`explain`、`jobs`、`run`、`cold`、`collect`、`teardown`），做法和每一步的设置见 `docs/ops.md` 12.5。和下面写的不同的地方：工具都用 `migrator` 连库（应用的表归它，RDS 的主账号读不了）；`run` 默认 4 个网页任务；发压的程序是单独的 Fargate 任务（不在网页任务上，3 个发压线程 `GEN_THREADS`，一个线程最多用满一个核）；按默认的 `db.m7g.large`（2 vCPU）库大概在每秒 1,600 次左右先满，要看 2,000 次再用 `db.m7g.xlarge` 跑一轮（12.5 第 5 步），打的是只在 VPC 里的 ALB（不是逐台的地址，`BASE` 只有一个）；ALB 的 `X-Forwarded-For` 用 `preserve`，假的来源地址原样到应用（`TRUST_PROXY=1`）；网页任务里的假模型由 `LOADTEST_FAKE_LLM=1` 打开（`src/fake-llm.js`，和 `--serve` 用的是同一个；只有压测环境能开）。账号开了以后按脚本跑，数字写回这一页。
+
 1. 按 `docs/ops.md` 11.1 建托管 PG（正式的规格、`verify-full`），在同区的应用机上 `DATABASE_URL=… node tools/gen-dataset.js --users=1000000`（约 11 分钟、约 12 GB；只给压测用的库，跑完删掉）。
 2. `node tools/pg-scale.js explain` 和 `node tools/pg-scale.js jobs --undo-remind`：语句和定时任务在托管 PG 上的用时（有网络来回）。
 3. 压测程序放在**另一台**机器上：按正式部署起 2 到 4 台应用机（`TRUST_PROXY=1`，限流才按假的来源地址分散），`DATABASE_URL=… SYNTH_USERS=1000000 BASE=http://应用机1,http://应用机2 CONCURRENCY=… node tools/loadtest.js`（给了 `BASE` 时不起网页进程，轮流打这几个地址；压测机要能连到同一个库读账号和统计；`CHAT_DAILY_MAX` 要在应用机上调高，不然连着跑几轮以后助手全是 429；助手要换成不花钱的假模型，`tools/loadtest.js` 的 `--serve` 就是那样起的）。按 6 月高峰的形态（四之三 04-19 到 04-23）、每秒 2,000 次为目标逐级加。

@@ -1,0 +1,38 @@
+# 复制成 prod.tfvars 填好（没有机密：密钥的值不写在这里，见 docs/ops.md 第 12 节“填密钥”）。
+account_id      = "123456789012"
+domain_name     = "navi.example.jp"
+route53_zone_id = ""
+
+# git rev-parse --short=12 HEAD。两个平时一样；发布时分两步（docs/ops.md 12.3）：先只改 image_tag、apply、跑迁移，再把 service_image_tag 改成同一个、apply
+image_tag         = "0123456789ab"
+service_image_tag = "0123456789ab"
+
+# 第一次 apply 用 0，迁移做完后 2 和 1
+web_desired_count    = 0
+worker_desired_count = 0
+
+db_instance_class = "db.t4g.medium"
+
+# NAT 网关默认每个可用区一个（2 个）。限量公开想省钱可以 1 个，同时 web_desired_count 用 1（约省 90 美元/月，docs/ops.md 12.8）；
+# 代价是一个可用区出事时网站停或任务出不了网
+# nat_gateway_count = 1
+
+mail_sender = "outbox"
+app_env = {
+  APP_URL = "https://navi.example.jp"
+  # MAIL_FROM          = "在留导航 <no-reply@navi.example.jp>"
+  # MAIL_HTTP_URL      = "https://mail-provider.example/v1/send"
+  # BILLING_PLANS      = "{\"regulated\":11000,\"other\":5500}"
+  # BILLING_BANK_TEXT  = "…"
+  REMINDERS_ENABLED = "1"
+  AI_DAILY_USD      = "300"
+  AI_MONTHLY_USD    = "6000"
+  AI_USER_DAILY_USD = "1"
+}
+
+alarm_emails_p1    = ["ops@example.jp"]
+alarm_emails_p2    = ["ops@example.jp"]
+monthly_budget_usd = 1000
+budget_emails      = ["owner@example.jp"]
+
+# github_repository = "owner/repo"

@@ -1,0 +1,11 @@
+# checkov 的设置（docs/ops.md 第 12 节“验证过的”）：在 deploy/aws 下跑 checkov --config-file .checkov.yaml。
+# 没有修、按设计不改的检查都写在对应资源里（#checkov:skip=编号:原因），这里不整类跳过，新加的资源照样会被查。
+directory:
+  - .
+framework:
+  - terraform
+compact: true
+quiet: true
+# 不上传、不下载（离线也能跑）
+skip-download: true
+download-external-modules: false

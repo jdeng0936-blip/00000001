@@ -199,3 +199,31 @@
 | `test/phase0.test.js` 两条（新）、`test/retention-order.test.js` | 约 +85 / ±5 | 灌一组同一天过期的 3,000 行、不关整表扫描：两张表第一批和接着的一批都不排序、顺着日期的索引读，PG 上索引里只读一批的行（用审查前的代码两边都不过）；`pg-scale explain` 过期的不到一批时那几句标“无积压”（用审查前的 `tools/pg-scale.js` 不过）；提醒记录的期望改成“先删早的那天，同一天里删几条” |
 | `tools/pg-scale.js` 的 `explain` | 约 +8 | 保存期限“接着上一批”的几句：库里没有第 500 行（过期的不到一批）时不拿空参数（`时间列 >= NULL`，什么都不找）去跑，表里标“无积压”；导出 `explain` 给测试用 |
 | `src/pg/007_rate_hash_idx.sql` 的注释、`docs/loadtest-2026-12.md` 第 4 节、`docs/ops.md` 11.4 | 几行 | 007 号建索引的用时、索引大小、写一行多花的时间原来是在合成数据的 key（一个值、32 位 md5）上量的，偏小；补了正式样子的 key（sha256、三成两个哈希）的数字，`hit` 等的是整个迁移事务（还没做的几号一起提交） |
+
+## 2026-12-12 AWS 的部署（`deploy/aws`，E2 主审；还没有人审，**没有在 AWS 上 apply 过**）
+
+方案 B：账号开好以前先把 AWS 的部署写成 Terraform，账号开好当天照 `docs/ops.md` 第 12 节建。约 3,300 行 Terraform、离线测试和脚本，约 770 行应用代码和测试。★ 的几处和隐私政策、数据安全直接相关，E4 也看一遍。
+
+| 文件 | 行数 | 看什么 |
+|---|---|---|
+| ★ `deploy/aws/modules/zairyu/rds.tf`、`kms.tf` | 189 / 87 | 备份 14 天、复制到大阪 14 天（用大阪的副本密钥）、`skip_final_snapshot`、`delete_automated_backups`、不建任何快照；存储、Performance Insights、主账号密钥都用多区域密钥；参数组（`rds.force_ssl`、`log_parameter_max_length=0`：原来 11.1 说日志里没有参数值是错的）；导出日志的日志组先自己建（60 天）；`restore_to_point_in_time` 给大阪演练用 |
+| ★ `deploy/aws/modules/zairyu/main.tf` 的 `guards`、`variables.tf` 的校验 | 90 / 406 | 正式环境的硬要求（多可用区、删除保护、14 天、复制、证书、`append`、不开假模型）是不是都挡住了；有没有漏掉能绕过的组合（`tests/guards.tftest.hcl` 的 15 条） |
+| ★ `deploy/aws/modules/zairyu/secrets.tf`、`iam.tf`、`deploy/aws/secret.sh` | 36 / 123 / 64 | 状态文件里没有密钥的值；每种任务的执行角色只能读自己的密钥；`secret.sh` 不把值放在命令行参数里；任务没有 AWS 的角色；GitHub OIDC 角色只能往一个仓库推、只认 main |
+| ★ `deploy/aws/modules/zairyu/alb.tf`、`network.tf` | 152 / 240 | `X-Forwarded-For` 的 `append`、不带端口、只有 ALB 能连 web（应用取最后一段，伪造不了，`test/deploy-aws-app.test.js`）；80 只跳 443；空闲 150 秒、摘下后等 100 秒；任务出网只开 443；数据库子网没有出网的路由 |
+| `deploy/aws/modules/zairyu/ecs.tf` | 311 | 容器加固和 `compose.yaml` 对得上（uid 1000、只读根目录、`/tmp` 临时卷、去掉 capabilities、init、`stopTimeout`）；web 和 worker 的环境变量、密钥；一次性任务（建账号、迁移、压测工具）用的账号对不对；日志 60 天、KMS |
+| `deploy/aws/modules/zairyu/alarms.tf` | 234 | P1、P2 分得对不对；阈值；日志里的固定说法（“助手全站限额已用完”等）和应用写的一字不差；没做到的几项写在文件开头和 12.7 |
+| `deploy/aws/envs/*`、`bootstrap/` | 约 650 | 三个环境的取值（正式、压测、大阪演练）；状态桶（KMS、版本、只收 HTTPS）；锁文件 |
+| `deploy/aws/run-task.sh`、`build-image.sh`、`loadtest.sh`、`fetch-rds-ca.sh` | 96 / 45 / 137 / 38 | 第 7 节的压测步骤走全了没有；`teardown` 删干净；构建前核对 CA；工作区不干净不构建 |
+| ★ `tools/db-bootstrap.js`、`test/db-bootstrap.test.js` | 172 / 205 | 建账号、建库、pgboss 归 app、默认权限；SCRAM 校验值（测试按 pg 的客户端握手核过）；重跑只改密码；临时给管理员的权限收回；不是超级用户的管理员（像 RDS 的主账号）能跑 |
+| `src/server.js`（`opsConfig`、`PROXY_REQUEST_ID`、`KEEPALIVE_TIMEOUT_MS`、启动时的假模型）、`src/fake-llm.js`、`tools/loadtest.js` | +27 / 38 / ±4 | 默认值和以前一样（Caddy 的部署不变）；假模型只有 `DEPLOY_ENV=loadtest`、没有真 key、只进发件箱时能开，正式环境开了不启动 |
+| `test/deploy-aws.test.js`、`test/deploy-aws-app.test.js` | 288 / 178 | 按文字守住的设置够不够（改一个数会不会红：审查时可以自己改几处试） |
+| `Dockerfile`、`.dockerignore`、`.github/workflows/zairyu-navi-image.yml` | +15 / +9 / 64 | 默认的构建目标仍是正式用的（最后一段 `FROM app`）；RDS 根证书包进镜像；工作流只能手动触发、权限最小、只用固定提交号的 checkout |
+
+2026-12-12 第一轮审查（17 条）后改的，复审时看这些：
+- 压测工具（`explain`、`jobs`、`run`、`cold`）原来用 RDS 主账号连库，主账号读不了归 `migrator` 的表，第二步就会失败（本机按同样的账号模型复现过）：改成任务定义的 `DATABASE_URL` 就是 `migrator` 的，不再给主账号的密码；压测环境建账号时另给 `migrator` `pg_monitor` 和清 `pg_stat_statements` 的权限（`tools/db-bootstrap.js` 第 6 步，只在 `DEPLOY_ENV=loadtest`），给不了只记下来；`loadtest.js` 清不了统计时不再退出。
+- `loadtest.sh`：`up` 只建环境、填密钥（已有的不动，能重跑），推镜像以后 `prepare` 才建账号和迁移（原来 `up` 一口气跑完，镜像还不存在）；`teardown` 先停还在跑的一次性任务，`run-task.sh` 被中断时停掉自己起的任务；`run` 默认 4 个网页任务、3 个发压线程（`loadtest.js` 新加 `GEN_THREADS`），`collect` 加 web、worker、发压任务的 CPU。
+- 数据库日志：`log_error_verbosity=terse`（违反约束时 `DETAIL` 里有邮箱，本机试过）；增强监控的 `RDSOSMetrics` 日志组自己建（加密、14 天，只在正式环境）；不进收费的延长支持；突发型的库有 CPU 积分另收费的告警（单独的资源：写进 `merge()` 的 `for_each` checkov 会整张表都不查）。
+- `app_env` 不收 `NODE_*`、`PGSSLMODE` 一类、`OPENSSL_*`、`SSL_CERT_*`；应用在 `NODE_TLS_REJECT_UNAUTHORIZED=0` 时也不启动。密钥策略和告警主题去掉了没在用的 `budgets`、`events.amazonaws.com`。
+- 文档：费用表按默认部署（web 2、NAT 2）重算，加公网 IPv4 的费用、1b 改成“1 万用户或第一个季节高峰前”并加“每秒 2,000 次”一列（约 400 / 680 / 1,100）；12.2 的 `cd ../..`、第一天的检查改用 GET（HEAD 是 404）、第一次联网 init 后提交锁文件（`build-image.sh` 只放过锁文件的改动）；`no-new-privileges` 从待核实改成已确认。
+
+要特别看的：费用表（`docs/ops.md` 12.8）的单价没有核对过；12.9 列的“没有验证的”几项要在第一次 apply 时逐项确认；`deregistration_delay` 100 秒让每次发版多约 2 分钟，换来发版时正在答的助手答得完，这个取舍要不要。

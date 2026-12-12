@@ -1,0 +1,6 @@
+# 复制成 loadtest.tfvars（没有机密）。两个 tag 先写成要推的提交号（git rev-parse --short=12 HEAD；压测工具的前面加 lt-），
+# ./loadtest.sh up 以后用 ./build-image.sh loadtest 和 ./build-image.sh loadtest --loadtest 推（打印出的 tag 要和这里一样），再 ./loadtest.sh prepare（docs/ops.md 12.5）
+account_id         = "123456789012"
+image_tag          = "0123456789ab"
+loadtest_image_tag = "lt-0123456789ab"
+db_instance_class  = "db.m7g.large"

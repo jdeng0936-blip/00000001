@@ -19,3 +19,19 @@ test('压力测试汇总：429 记在“限流 429”一列，不算非 2xx，�
   assert.equal(md[2], '| POST event | 5 | 1 {"500":1} | 2 | 5 | 20 | 30 | 30 | 30 |');
   assert.match(md[4], /^\| 合计 \| 8 \| 1 \| 2 \|/);
 });
+
+test('压力测试的发压线程（GEN_THREADS）：并发数平均分（差最多 1 个），几个线程的统计合在一起和一个线程的算法一样', () => {
+  const { mergeStats, splitConc } = require('../tools/loadtest');
+  assert.deepEqual(splitConc(10, 3), [4, 3, 3]);
+  assert.deepEqual(splitConc(2, 3), [1, 1, 0]);
+  assert.deepEqual(splitConc(1200, 3), [400, 400, 400]);
+  const merged = mergeStats([
+    { 'GET plan': { n: 3, bad: 1, codes: { 500: 1 }, limited: 1, ms: [10, 30] } },
+    {},
+    { 'GET plan': { n: 2, bad: 0, codes: {}, ms: [20, 40] }, 'PUT state': { n: 1, bad: 1, codes: { 0: 1 }, ms: [5] } }
+  ]);
+  assert.deepEqual(merged['GET plan'], { n: 5, bad: 1, codes: { 500: 1 }, limited: 1, ms: [10, 30, 20, 40] });
+  assert.deepEqual(merged['PUT state'], { n: 1, bad: 1, codes: { 0: 1 }, limited: 0, ms: [5] });
+  const { total } = summarize(merged, 1);
+  assert.equal(total.n, 6); assert.equal(total.bad, 2); assert.equal(total.limited, 1); assert.equal(total.max, 40);
+});

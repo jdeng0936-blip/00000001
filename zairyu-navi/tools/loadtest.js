@@ -20,6 +20,8 @@
 //   - 每一级另外报：PostgreSQL 和网页进程、压测进程各用了几个核（读 /proc，Linux 才有）、库的连接数（每秒看一次 pg_stat_activity 的最大值）、
 //     连接池等连接的时间（网页进程里量的 p95、最大值和同时在等的最多几个）、每个请求花在库里的时间（pg_stat_statements 的合计 ÷ 请求数；
 //     库里没装这个扩展就不报）和最费时的几条语句。
+//   - GEN_THREADS（默认 1）：发请求的线程数（worker_threads，并发数平均分给它们；主线程只管计时和读库的统计）。一个线程最多用满一个核，
+//     每秒上千次时压测这一头会先满（每一级报的 genCores 接近线程数时会提示），云上的发压任务（4 vCPU）用 3 个（deploy/aws/loadtest.sh）。
 //   - 压测进程用 nice 起会更公平：nice -n 10 node tools/loadtest.js（网页进程是它的子进程，会继承 nice；所以这个模式下网页进程用 renice 改回 0）。
 //   本机上网页进程、PostgreSQL 和压测进程挤在同几个核上，绝对数字比正式部署低，看的是形状和瓶颈。
 //
@@ -29,6 +31,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const net = require('node:net');
 const { spawn, spawnSync } = require('node:child_process');
+const { Worker, isMainThread, workerData, parentPort } = require('node:worker_threads');
 
 const env = process.env;
 const num = (name, def, min, max) => { const v = env[name] == null || env[name] === '' ? def : Number(env[name]); if (!Number.isInteger(v) || v < min || v > max) { console.error(name + ' 须是 ' + min + ' 到 ' + max + ' 的整数'); process.exit(1); } return v; };
@@ -78,6 +81,69 @@ function caller(stats, headersOf) {
     }
   };
 }
+
+// 一级压力：conc 个并发的“用户”一直发请求，直到 endMs（Date.now() 的毫秒）。ctx 里是挑好的账号、服务商、地址（BASE），
+// 主线程和发压的线程（GEN_THREADS）都用这一个。返回每种请求的统计（caller 的格式）
+async function driveLevel(ctx, conc, endMs) {
+  const stats = {};
+  const { users, mailUsers, providers, today, month, bases } = ctx;
+  let rr = Math.floor(Math.random() * bases.length);
+  const baseOf = () => bases[(rr++) % bases.length];
+  const call = caller(stats, () => ({ 'x-forwarded-for': fakeIp() }));
+  const U = (u) => '/api/users/' + u.id;
+  const randUser = () => users[Math.floor(Math.random() * users.length)];
+  const randMailUser = () => mailUsers[Math.floor(Math.random() * mailUsers.length)] || randUser();
+  // [名称, 权重, 做法]。权重按“每次打开网站调几个接口”的比例定（容量模型：页面 + 路线 + 提醒是每次都有的，写约两成）
+  const MIX = [
+    ['GET /', 4, () => call('GET /', 'GET', baseOf(), '/')],
+    ['GET /index.js', 4, () => call('GET /index.js', 'GET', baseOf(), '/index.js')],
+    ['GET /api/nodes?full=1', 2, () => call('GET /api/nodes?full=1', 'GET', baseOf(), '/api/nodes?full=1')],
+    ['GET plan', 14, (u) => call('GET plan', 'GET', baseOf(), U(u) + '/plan', null, u.token)],
+    ['GET reminders', 10, (u) => call('GET reminders', 'GET', baseOf(), U(u) + '/reminders', null, u.token)],
+    ['GET advice', 4, (u) => call('GET advice', 'GET', baseOf(), U(u) + '/advice', null, u.token)],
+    ['GET pr-check', 3, (u) => call('GET pr-check', 'GET', baseOf(), U(u) + '/pr-check', null, u.token)],
+    ['GET options/phone', 3, (u) => call('GET options/phone', 'GET', baseOf(), U(u) + '/options/phone', null, u.token)],
+    ['GET ledger', 4, (u) => call('GET ledger', 'GET', baseOf(), U(u) + '/ledger', null, u.token)],
+    ['GET events', 3, (u) => call('GET events', 'GET', baseOf(), U(u) + '/events', null, u.token)],
+    ['GET inquiries', 2, (u) => call('GET inquiries', 'GET', baseOf(), U(u) + '/inquiries', null, u.token)],
+    ['GET chat', 2, (u) => call('GET chat', 'GET', baseOf(), U(u) + '/chat', null, u.token)],
+    ['GET email', 2, (u) => call('GET email', 'GET', baseOf(), U(u) + '/email', null, u.token)],
+    ['PUT state', 4, (u) => call('PUT state', 'PUT', baseOf(), U(u) + '/state', { profile: PROFILE, done: { '1-1': true } }, u.token)],
+    ['PATCH profile', 2, (u) => call('PATCH profile', 'PATCH', baseOf(), U(u) + '/profile', { exp: Math.random() < 0.5 ? '2027-04-01' : '2027-05-01' }, u.token)],
+    ['PUT task done', 3, (u) => call('PUT task done', 'PUT', baseOf(), U(u) + '/tasks/1-1/done', { done: true }, u.token, (s) => s === 200 || s === 409)],
+    ['POST+DELETE event', 2, async (u) => {
+      const r = await call('POST event', 'POST', baseOf(), U(u) + '/events', { type: 'move', date: today }, u.token, (s) => s === 201 || s === 409);
+      if (r.status === 201) await call('DELETE event', 'DELETE', baseOf(), U(u) + '/events/' + JSON.parse(r.text).id, null, u.token);
+    }],
+    ['PUT ledger', 2, (u) => call('PUT ledger', 'PUT', baseOf(), U(u) + '/ledger/pension/' + month, { via: 'self', paidOn: today, method: 'conbini' }, u.token)],
+    ['PUT reminders', 1, () => { const u = randMailUser(); return call('PUT reminders', 'PUT', baseOf(), U(u) + '/email/reminders', { on: Math.random() < 0.8 }, u.token); }],
+    ['POST inquiry', 0.5, (u) => call('POST inquiry', 'POST', baseOf(), U(u) + '/inquiries', { consent: true, category: 'gyosei', nodeId: '4-1', summary: '（压测）想咨询在留更新的材料，第 ' + Math.floor(Math.random() * 1e9) + ' 号。', providerIds: [providers[Math.floor(Math.random() * providers.length)]] }, u.token, (s) => s === 201 || s === 409 || s === 422)],
+    // 409：同一个账号上一句还没答完（每个账号同时只答一句，src/server.js），账号少、并发高时会碰上，那是规则，不算出错
+    ['POST chat', 1.5, (u) => call('POST chat', 'POST', baseOf(), U(u) + '/chat', { message: '（压测）在留更新要提前多久准备？' }, u.token, (s) => s === 200 || s === 409)],
+    ['POST auth/recover', 1, () => { const u = randMailUser(); return call('POST auth/recover', 'POST', baseOf(), '/api/auth/recover', { email: u.email || 'none@example.invalid' }); }]
+  ];
+  const total = MIX.reduce((a, m) => a + m[1], 0);
+  const pick = () => { let x = Math.random() * total; for (const m of MIX) { x -= m[1]; if (x < 0) return m; } return MIX[0]; };
+  await Promise.all(Array.from({ length: conc }, async () => { while (Date.now() < endMs) await pick()[2](randUser()); }));
+  return stats;
+}
+
+// 几个线程的统计合在一起（次数、非 2xx、限流相加，耗时的样本接在一起）
+function mergeStats(list) {
+  const out = {};
+  for (const stats of list) {
+    for (const [name, s] of Object.entries(stats || {})) {
+      const o = out[name] || (out[name] = { n: 0, bad: 0, ms: [], codes: {}, limited: 0 });
+      o.n += s.n; o.bad += s.bad; o.limited += s.limited || 0;
+      for (const x of s.ms) o.ms.push(x);
+      for (const [c, k] of Object.entries(s.codes || {})) o.codes[c] = (o.codes[c] || 0) + k;
+    }
+  }
+  return out;
+}
+// 并发数分给几个线程（差最多 1 个）
+const splitConc = (conc, threads) => Array.from({ length: threads }, (_, k) => Math.floor(conc / threads) + (k < conc % threads ? 1 : 0));
+const fakeIp = () => '10.' + Math.floor(Math.random() * 250) + '.' + Math.floor(Math.random() * 250) + '.' + (1 + Math.floor(Math.random() * 250));
 
 // ==== 模式一：默认 ====
 async function basic() {
@@ -170,8 +236,8 @@ function serve() {
   };
   const { createApp } = require('../src/server');
   const { createSender } = require('../src/mailer');
-  const delay = num('FAKE_LLM_MS', 800, 0, 60000);
-  const llm = async () => { await new Promise((ok) => setTimeout(ok, delay)); return { stop_reason: 'end_turn', content: [{ type: 'text', text: '【A】（压测用的假回答）好的。' }], usage: { input_tokens: 3000, output_tokens: 200, cache_read_input_tokens: 2500, cache_creation_input_tokens: 0 } }; };
+  // 假模型和云上压测环境的网页进程（LOADTEST_FAKE_LLM=1）用的是同一个（src/fake-llm.js）
+  const llm = require('../src/fake-llm').fakeLlm(num('FAKE_LLM_MS', 800, 0, 60000));
   const app = createApp({ dbFile: path.join(os.tmpdir(), 'zairyu-load-unused.db'), sender: createSender({ MAIL_SENDER: 'outbox' }), llm, trustProxy: true, appUrl: 'https://example.invalid' });
   app.server.listen(Number(process.argv[3]), '127.0.0.1', () => process.send({ ready: true }));
   process.on('message', (m) => {
@@ -184,7 +250,7 @@ async function synth() {
   const pg = require('pg');
   const { synthUser } = require('./gen-dataset');
   const N = num('SYNTH_USERS', 0, 1, 5000000), SEED = num('SYNTH_SEED', 1, 1, 1e9), SERVERS = num('SERVERS', 1, 1, 16);
-  const DURATION = num('DURATION', 20, 1, 3600), POOL = num('POOL', 20000, 10, 1000000), P95_LIMIT = num('P95_LIMIT', 300, 1, 100000);
+  const DURATION = num('DURATION', 20, 1, 3600), POOL = num('POOL', 20000, 10, 1000000), P95_LIMIT = num('P95_LIMIT', 300, 1, 100000), GEN_THREADS = num('GEN_THREADS', 1, 1, 16);
   const levels = String(env.CONCURRENCY || '20').split(',').map((x) => Number(x.trim()));
   if (levels.some((x) => !Number.isInteger(x) || x < 1 || x > 2000)) { console.error('CONCURRENCY 须是 1 到 2000 的整数，或用逗号隔开的一串'); process.exit(1); }
   if (!env.DATABASE_URL) { console.error('SYNTH_USERS 模式要给 DATABASE_URL（tools/gen-dataset.js 灌好的库）'); process.exit(1); }
@@ -217,84 +283,57 @@ async function synth() {
     await new Promise((ok, fail) => { ch.once('message', (m) => (m && m.ready ? ok() : fail(new Error('网页进程没起来')))); ch.once('exit', (c) => fail(new Error('网页进程退出了：' + c))); });
   }
   const askStats = () => Promise.all(procs.map((p) => (p.ch ? new Promise((ok) => { p.ch.once('message', (m) => ok(m.stats)); p.ch.send('stats'); }) : { n: 0, p50: 0, p95: 0, max: 0, maxWaiting: 0 })));
-  let rr = 0;
-  const baseOf = () => procs[(rr++) % procs.length].base;
-  const ip = () => '10.' + Math.floor(Math.random() * 250) + '.' + Math.floor(Math.random() * 250) + '.' + (1 + Math.floor(Math.random() * 250));
-  const today = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10), month = today.slice(0, 7);
+  const ctx = { users, mailUsers, providers, today: new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10), bases: procs.map((p) => p.base) };
+  ctx.month = ctx.today.slice(0, 7);
+  // 发压的线程（GEN_THREADS，默认 1：就在主线程里发）。一个线程最多用满一个核，云上每秒 2,000 次要 2 到 3 个；主线程只管计时和读库的统计
+  const parts = (conc) => splitConc(conc, GEN_THREADS);
+  const gens = GEN_THREADS > 1 ? Array.from({ length: GEN_THREADS }, () => new Worker(__filename, { workerData: { loadtestGen: true, ctx } })) : [];
+  let pss = hasPss;
   const results = [];
   try {
     for (const CONC of levels) {
-      const stats = {};
-      const call = caller(stats, () => ({ 'x-forwarded-for': ip() }));
-      const U = (u) => '/api/users/' + u.id;
-      const randUser = () => users[Math.floor(Math.random() * users.length)];
-      const randMailUser = () => mailUsers[Math.floor(Math.random() * mailUsers.length)] || randUser();
-      // [名称, 权重, 做法]。权重按“每次打开网站调几个接口”的比例定（容量模型：页面 + 路线 + 提醒是每次都有的，写约两成）
-      const MIX = [
-        ['GET /', 4, () => call('GET /', 'GET', baseOf(), '/')],
-        ['GET /index.js', 4, () => call('GET /index.js', 'GET', baseOf(), '/index.js')],
-        ['GET /api/nodes?full=1', 2, () => call('GET /api/nodes?full=1', 'GET', baseOf(), '/api/nodes?full=1')],
-        ['GET plan', 14, (u) => call('GET plan', 'GET', baseOf(), U(u) + '/plan', null, u.token)],
-        ['GET reminders', 10, (u) => call('GET reminders', 'GET', baseOf(), U(u) + '/reminders', null, u.token)],
-        ['GET advice', 4, (u) => call('GET advice', 'GET', baseOf(), U(u) + '/advice', null, u.token)],
-        ['GET pr-check', 3, (u) => call('GET pr-check', 'GET', baseOf(), U(u) + '/pr-check', null, u.token)],
-        ['GET options/phone', 3, (u) => call('GET options/phone', 'GET', baseOf(), U(u) + '/options/phone', null, u.token)],
-        ['GET ledger', 4, (u) => call('GET ledger', 'GET', baseOf(), U(u) + '/ledger', null, u.token)],
-        ['GET events', 3, (u) => call('GET events', 'GET', baseOf(), U(u) + '/events', null, u.token)],
-        ['GET inquiries', 2, (u) => call('GET inquiries', 'GET', baseOf(), U(u) + '/inquiries', null, u.token)],
-        ['GET chat', 2, (u) => call('GET chat', 'GET', baseOf(), U(u) + '/chat', null, u.token)],
-        ['GET email', 2, (u) => call('GET email', 'GET', baseOf(), U(u) + '/email', null, u.token)],
-        ['PUT state', 4, (u) => call('PUT state', 'PUT', baseOf(), U(u) + '/state', { profile: PROFILE, done: { '1-1': true } }, u.token)],
-        ['PATCH profile', 2, (u) => call('PATCH profile', 'PATCH', baseOf(), U(u) + '/profile', { exp: Math.random() < 0.5 ? '2027-04-01' : '2027-05-01' }, u.token)],
-        ['PUT task done', 3, (u) => call('PUT task done', 'PUT', baseOf(), U(u) + '/tasks/1-1/done', { done: true }, u.token, (s) => s === 200 || s === 409)],
-        ['POST+DELETE event', 2, async (u) => {
-          const r = await call('POST event', 'POST', baseOf(), U(u) + '/events', { type: 'move', date: today }, u.token, (s) => s === 201 || s === 409);
-          if (r.status === 201) await call('DELETE event', 'DELETE', baseOf(), U(u) + '/events/' + JSON.parse(r.text).id, null, u.token);
-        }],
-        ['PUT ledger', 2, (u) => call('PUT ledger', 'PUT', baseOf(), U(u) + '/ledger/pension/' + month, { via: 'self', paidOn: today, method: 'conbini' }, u.token)],
-        ['PUT reminders', 1, () => { const u = randMailUser(); return call('PUT reminders', 'PUT', baseOf(), U(u) + '/email/reminders', { on: Math.random() < 0.8 }, u.token); }],
-        ['POST inquiry', 0.5, (u) => call('POST inquiry', 'POST', baseOf(), U(u) + '/inquiries', { consent: true, category: 'gyosei', nodeId: '4-1', summary: '（压测）想咨询在留更新的材料，第 ' + Math.floor(Math.random() * 1e9) + ' 号。', providerIds: [providers[Math.floor(Math.random() * providers.length)]] }, u.token, (s) => s === 201 || s === 409 || s === 422)],
-        // 409：同一个账号上一句还没答完（每个账号同时只答一句，src/server.js），账号少、并发高时会碰上，那是规则，不算出错
-        ['POST chat', 1.5, (u) => call('POST chat', 'POST', baseOf(), U(u) + '/chat', { message: '（压测）在留更新要提前多久准备？' }, u.token, (s) => s === 200 || s === 409)],
-        ['POST auth/recover', 1, () => { const u = randMailUser(); return call('POST auth/recover', 'POST', baseOf(), '/api/auth/recover', { email: u.email || 'none@example.invalid' }); }]
-      ];
-      const total = MIX.reduce((a, m) => a + m[1], 0);
-      const pick = () => { let x = Math.random() * total; for (const m of MIX) { x -= m[1]; if (x < 0) return m; } return MIX[0]; };
       // 每秒看一次库的连接数
       let maxConns = 0, maxActive = 0, sampling = true;
       const sampler = (async () => { while (sampling) { const r = (await db.query("SELECT COUNT(*) AS n, COUNT(*) FILTER (WHERE state='active') AS a FROM pg_stat_activity WHERE application_name='zairyu-navi'")).rows[0]; maxConns = Math.max(maxConns, Number(r.n)); maxActive = Math.max(maxActive, Number(r.a)); await new Promise((ok) => setTimeout(ok, 1000)); } })();
       await askStats(); // 清掉上一级的连接池统计
-      if (hasPss) await db.query('SELECT pg_stat_statements_reset()');
+      // 每一级清一次语句统计。没有权限清（不是超级用户，也没被授权）时不报“每个请求在库里的时间”，别的照常
+      if (pss) { try { await db.query('SELECT pg_stat_statements_reset()'); } catch (e) { if (e.code !== '42501') throw e; pss = false; console.error('压测：没有权限清 pg_stat_statements（' + e.message + '），不报每个请求在库里的时间'); } }
       const serverPids = new Set(procs.filter((p) => p.ch).map((p) => p.ch.pid));
       const cpu0 = { pg: cpuTicks((pid, comm) => comm === 'postgres' || comm.startsWith('postgres')), app: cpuTicks((pid) => serverPids.has(pid)), gen: process.cpuUsage() };
       const end = Date.now() + DURATION * 1000, t0 = performance.now();
-      await Promise.all(Array.from({ length: CONC }, async () => { while (Date.now() < end) await pick()[2](randUser()); }));
+      const stats = gens.length
+        ? mergeStats(await Promise.all(gens.map((w, k) => (parts(CONC)[k] ? new Promise((ok, fail) => { w.once('message', (m) => ok(m.stats)); w.once('error', fail); w.postMessage({ conc: parts(CONC)[k], end }); }) : {}))))
+        : await driveLevel(ctx, CONC, end);
       const secs = (performance.now() - t0) / 1000;
       const cpu1 = { pg: cpuTicks((pid, comm) => comm === 'postgres' || comm.startsWith('postgres')), app: cpuTicks((pid) => serverPids.has(pid)), gen: process.cpuUsage(cpu0.gen) };
       sampling = false; await sampler;
       const pool = await askStats();
       const { rows, total: sum } = summarize(stats, secs);
       let dbMsPerReq = null, top = [];
-      if (hasPss) {
+      if (pss) {
         const r = (await db.query("SELECT query, calls, total_exec_time AS ms, mean_exec_time AS mean FROM pg_stat_statements WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database()) AND query NOT LIKE '%pg_stat%' ORDER BY total_exec_time DESC")).rows;
         const totalMs = r.reduce((a, x) => a + Number(x.ms), 0);
         dbMsPerReq = sum.n ? +(totalMs / sum.n).toFixed(2) : null;
         top = r.slice(0, 8).map((x) => ({ query: x.query.replace(/\s+/g, ' ').slice(0, 140), calls: Number(x.calls), totalMs: +Number(x.ms).toFixed(0), meanMs: +Number(x.mean).toFixed(3) }));
       }
       const cores = (t) => (t == null ? null : +(t / TICK / secs).toFixed(2));
-      const level = { concurrency: CONC, secs: +secs.toFixed(1), rows, total: sum, pgCores: cores(cpu1.pg - cpu0.pg), appCores: bases.length ? null : cores(cpu1.app - cpu0.app), genCores: +((cpu1.gen.user + cpu1.gen.system) / 1e6 / secs).toFixed(2),
+      // genCores：整个压测进程（主线程加发压的线程）用了几个核。接近线程数时是压测这一头满了，结果偏低（p95 也被拉长），要多开线程或多起一个发压的任务
+      const genCores = +((cpu1.gen.user + cpu1.gen.system) / 1e6 / secs).toFixed(2);
+      const level = { concurrency: CONC, secs: +secs.toFixed(1), rows, total: sum, pgCores: cores(cpu1.pg - cpu0.pg), appCores: bases.length ? null : cores(cpu1.app - cpu0.app), genCores, genThreads: GEN_THREADS, genSaturated: genCores >= 0.8 * GEN_THREADS,
         maxConns, maxActive, pool: pool.map((x) => ({ waits: x.n, p50: +x.p50.toFixed(2), p95: +x.p95.toFixed(2), max: +x.max.toFixed(1), maxWaiting: x.maxWaiting })), dbMsPerReq, top };
       results.push(level);
       if (env.JSON !== '1') {
         console.log('\n并发 ' + CONC + '，' + level.secs + ' 秒；' + (bases.length ? bases.length + ' 个地址（BASE）' : SERVERS + ' 个网页进程') + '；合成库 ' + N + ' 个账号（挑了 ' + users.length + ' 个，' + mailUsers.length + ' 个绑了邮箱）');
         console.log(table(rows, sum));
-        console.log('CPU（核）：PostgreSQL ' + level.pgCores + '，网页进程 ' + level.appCores + '，压测进程 ' + level.genCores + '；库的连接最多 ' + maxConns + '（同时在执行的最多 ' + maxActive + '）');
+        console.log('CPU（核）：PostgreSQL ' + level.pgCores + '，网页进程 ' + level.appCores + '，压测进程 ' + level.genCores + '（' + GEN_THREADS + ' 个线程）；库的连接最多 ' + maxConns + '（同时在执行的最多 ' + maxActive + '）');
+        if (level.genSaturated) console.log('（压测进程快用满了 ' + GEN_THREADS + ' 个线程：这一级的数字偏低，加 GEN_THREADS 再跑）');
         console.log('连接池等连接（每个网页进程）：' + level.pool.map((x) => 'p95 ' + x.p95 + ' ms、最大 ' + x.max + ' ms、同时等的最多 ' + x.maxWaiting).join('；'));
         if (dbMsPerReq != null) { console.log('每个请求在库里的时间（pg_stat_statements 合计 ÷ 请求数）：' + dbMsPerReq + ' ms；最费时的语句：'); for (const x of top) console.log('  ' + x.totalMs + ' ms，' + x.calls + ' 次，平均 ' + x.meanMs + ' ms：' + x.query); }
       }
       if (sum.p95 > P95_LIMIT || sum.bad) { if (env.JSON !== '1') console.log('（p95 超过 ' + P95_LIMIT + ' ms 或有非 2xx，停在这一级）'); break; }
     }
   } finally {
+    await Promise.all(gens.map((w) => w.terminate()));
     await Promise.all(procs.filter((p) => p.ch).map((p) => new Promise((ok) => { p.ch.once('exit', ok); p.ch.send('stop'); setTimeout(() => { try { p.ch.kill('SIGKILL'); } catch (e) { /* 已经退出 */ } }, 8000).unref(); })));
     await db.end();
   }
@@ -304,8 +343,11 @@ async function synth() {
   if (results.some((r) => r.total.bad)) process.exitCode = 1;
 }
 
-module.exports = { summarize, table };
-if (require.main === module) {
+module.exports = { summarize, table, mergeStats, splitConc };
+if (!isMainThread) {
+  // 发压的线程：主线程每一级发 { conc, end }，跑完回统计
+  if (workerData && workerData.loadtestGen) parentPort.on('message', (m) => { driveLevel(workerData.ctx, m.conc, m.end).then((stats) => parentPort.postMessage({ stats })); });
+} else if (require.main === module) {
   if (process.argv[2] === '--serve') serve();
   else (env.SYNTH_USERS ? synth() : basic()).catch((e) => { console.error('压力测试：' + e.message); process.exit(1); });
 }

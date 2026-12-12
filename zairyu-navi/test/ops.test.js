@@ -386,8 +386,9 @@ test('路由模板和截短的来源地址', () => {
 });
 
 test('运维设置：LOG_REQUESTS 默认开，SHUTDOWN_TIMEOUT_MS 有范围；写错了不启动', () => {
-  assert.deepEqual(opsConfig({}), { logRequests: true, shutdownTimeoutMs: 25000 });
-  assert.deepEqual(opsConfig({ LOG_REQUESTS: '0', SHUTDOWN_TIMEOUT_MS: '5000' }), { logRequests: false, shutdownTimeoutMs: 5000 });
+  // keepAliveTimeoutMs、proxyRequestId（放在 ALB 后面时用，test/deploy-aws-app.test.js）不设时和以前一样：Node 的默认、沿用代理的请求编号
+  assert.deepEqual(opsConfig({}), { logRequests: true, shutdownTimeoutMs: 25000, keepAliveTimeoutMs: null, proxyRequestId: true });
+  assert.deepEqual(opsConfig({ LOG_REQUESTS: '0', SHUTDOWN_TIMEOUT_MS: '5000' }), { logRequests: false, shutdownTimeoutMs: 5000, keepAliveTimeoutMs: null, proxyRequestId: true });
   assert.throws(() => opsConfig({ LOG_REQUESTS: 'yes' }), /LOG_REQUESTS/);
   for (const v of ['999', '120001', 'abc', '1.5']) assert.throws(() => opsConfig({ SHUTDOWN_TIMEOUT_MS: v }), /SHUTDOWN_TIMEOUT_MS/);
 });
@@ -541,7 +542,10 @@ test('备份的设置：BACKUP_KEEP 有范围；备份目录不能就是库所�
 // ---- 部署文件 ----
 test('部署文件：Dockerfile 用非 root 用户、带 HEALTHCHECK、按锁文件只装运行时依赖（pg、pg-boss）；compose 只读根目录、库在卷上、停机时限比收尾时限长', () => {
   const df = fs.readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8');
-  assert.match(df, /^FROM node:22\.\d+\.\d+-bookworm-slim$/m, '固定到具体版本的 tag');
+  assert.match(df, /^FROM node:22\.\d+\.\d+-bookworm-slim AS app$/m, '固定到具体版本的 tag');
+  // 默认的构建目标（最后一段）是正式用的 app，不是带压测工具的 loadtest（deploy/aws）
+  assert.equal(df.match(/^FROM .*$/mg).pop(), 'FROM app', '最后一段是正式用的');
+  assert.match(df, /^COPY --chmod=444 deploy\/aws\/ca\/rds-ca\.pem \/etc\/zairyu\/rds-ca\.pem$/m, 'AWS RDS 的根证书包在镜像里');
   assert.match(df, /^USER node$/m); assert.match(df, /^HEALTHCHECK /m); assert.match(df, /\/api\/health/);
   assert.match(df, /DB_FILE=\/data\/zairyu\.db/); assert.match(df, /^VOLUME \["\/data"/m);
   // 运行时依赖只有 pg 和 pg-boss（负责人 2026-12-08 决定），版本写死；镜像里按锁文件装、不装开发用的包
