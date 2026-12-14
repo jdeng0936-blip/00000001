@@ -33,6 +33,11 @@ locals {
   tls_params = "sslmode=verify-full&sslrootcert=${local.ca_path}"
 
   common_tags = merge(var.tags, { Project = "zairyu-navi", Environment = var.environment, ManagedBy = "terraform" })
+
+  # 大阪（aws.backup 的区域）的副本密钥：拨测在大阪的日志组、P1 主题用它加密（只有建了副本时有）
+  backup_kms_key_arn = length(aws_kms_replica_key.backup) > 0 ? aws_kms_replica_key.backup[0].arn : ""
+  # 两个检查用的 Lambda 的包（deploy/aws/lambda/build.mjs 打的，和源码一起提交）
+  lambda_zip = { for f in ["backup-lag", "uptime-probe"] : f => "${path.module}/../../lambda/${f}.zip" }
 }
 
 # 写错了的组合在 plan 时就停下（不等 apply 到一半）
@@ -81,6 +86,14 @@ resource "terraform_data" "guards" {
     precondition {
       condition     = var.alb_xff_mode == "append" || var.environment == "loadtest"
       error_message = "alb_xff_mode=preserve 只给压测环境（客户端带的 X-Forwarded-For 原样转给应用，限流的地址可以伪造）。"
+    }
+    precondition {
+      condition     = var.environment != "prod" || (var.uptime_probe && var.backup_lag_check && var.job_stall_alarms)
+      error_message = "正式环境（prod）必须开外部拨测（uptime_probe）、PITR 落后的检查（backup_lag_check）和 worker 卡住的告警（job_stall_alarms）。"
+    }
+    precondition {
+      condition     = !var.uptime_probe || (var.domain_name != "" && local.https && var.backup_replication && var.create_kms_key)
+      error_message = "uptime_probe 要 domain_name（拨测打 https://<domain_name>/api/ready）和大阪的副本密钥（backup_replication=true、create_kms_key=true）：拨测放在另一个区域跑，东京整个出事时也叫得出来。"
     }
     precondition {
       condition     = var.deregistration_delay + var.shutdown_timeout_ms / 1000 >= 120 || var.environment != "prod"

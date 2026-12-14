@@ -29,10 +29,13 @@ function jobsConfig(env) {
 // 保存期限删了的行数，写日志用（只有数量）
 const retentionText = (r) => Object.keys(r).filter((k) => r[k]).map((k) => k + ' ' + r[k]).join('，');
 
-// pg-boss 的五个任务（src/queue.js 的 tasks）。o：{ store, sender, scheduler, billing, notifier, rem, clock }。
+// pg-boss 的五个任务（src/queue.js 的 tasks）。o：{ store, sender, scheduler, billing, notifier, rem, clock, outboxBudgetMs }。
 // 每个返回一轮的结果（只用到里面的数字）。出错就抛出去，由 pg-boss 按退避重试。
+// 发件箱一轮最多发 BUDGET.outbox 秒（outboxBudgetMs 测试用）：没发完时结果里有 more，src/queue.js 马上再排一轮。
 function taskSet(o) {
   const { deliverOutbox } = require('./mailer');
+  const { BUDGET } = require('./queue');
+  const outboxBudgetMs = o.outboxBudgetMs || BUDGET.outbox * 1000;
   const { prepareFor } = require('./billing');
   const { jstHour } = require('./scheduler');
   const clock = o.clock || (() => Date.now());
@@ -40,7 +43,7 @@ function taskSet(o) {
     notify: () => o.notifier.runOnce(),
     billing: () => o.billing.runOnce(),
     maintain: () => maintain(o.store),
-    outbox: () => deliverOutbox(o.store, o.sender, { prepare: prepareFor({ scheduler: o.scheduler, billing: o.billing, notifier: o.notifier }) }),
+    outbox: () => deliverOutbox(o.store, o.sender, { budgetMs: outboxBudgetMs, prepare: prepareFor({ scheduler: o.scheduler, billing: o.billing, notifier: o.notifier }) }),
     // 提醒：cron 已经是日本时间 REMINDER_HOUR 点以后；任务排着等到过了半夜（重试、积压）时，和 SQLite 的定时器一样，没到点不跑
     remind: async () => (jstHour(clock()) < o.rem.hour ? { users: 0, mails: 0, items: 0, errors: 0, early: 1 } : o.scheduler.runOnce())
   };

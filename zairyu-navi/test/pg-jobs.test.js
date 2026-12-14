@@ -89,9 +89,9 @@ async function rig(url, o) {
     cfg: { schema: bossSchema, dropOnStop: false, poolMax: 3, migrate: true },
     tasksFor(i) {
       const store = stores[i];
-      const sender = { name: 'test', dev: true, timeoutMs: 1000, async send(m) { sent.push({ via: i, id: m.id, to: m.to }); return {}; } };
+      const sender = { name: 'test', dev: true, timeoutMs: 1000, async send(m) { if (o.sendMs) await sleep(o.sendMs); sent.push({ via: i, id: m.id, to: m.to }); return {}; } };
       const ts = taskSet({
-        store, sender, rem, clock,
+        store, sender, rem, clock, outboxBudgetMs: o.outboxBudgetMs,
         scheduler: createScheduler({ store, clock, appUrl: rem.appUrl }),
         billing: createBilling({ store, clock, config: billingConfig({}), appUrl: rem.appUrl }),
         notifier: createNotifier({ store, clock, config: notifyConfig({}), appUrl: rem.appUrl })
@@ -151,6 +151,12 @@ test('[pg] 两个工作者同时在跑：定时每到一次只排一个任务、
     // 日志只有数量：发件箱那一轮的一行
     const line = r.logs.find((x) => x.queue === Q.outbox && x.sent);
     assert.ok(line, JSON.stringify(r.logs));
+    // 每做完一轮一行 job.done（AWS 上按它告警“多久没做完”，docs/ops.md 11.3）：跑了几次就有几行，只有队列名和毫秒数
+    for (const task of ['notify', 'outbox', 'maintain']) {
+      const done = r.logs.filter((x) => x.msg === 'job.done' && x.queue === Q[task]);
+      assert.equal(done.length, r.calls.filter((c) => c.task === task).length, task);
+      assert.ok(done.every((x) => Object.keys(x).sort().join() === 'ms,msg,queue,t'));
+    }
     assert.ok(!JSON.stringify(r.logs).includes('@'), '日志里没有邮箱');
   } finally { await r.close(); }
 });
@@ -192,6 +198,48 @@ test('[pg] 任务失败按退避重试：第二次成功；记下的错误说明
       await until(async () => ((await r3.raw('SELECT state FROM "' + r3.bossSchema + '".job WHERE id=$1', [id3]))[0] || {}).state === 'failed', 15000, '重试用完记成 failed');
       assert.equal(r3.calls.length, 2);
     } finally { await r3.close(); }
+  } finally { await r.close(); }
+});
+
+test('[pg] 卡住的一轮：跑过了 SLOW 写一行 job.slow（不打断它），做完写 job.done；别的队列照常；看门狗随工作者停', { timeout: 60000 }, async (t) => {
+  const url = await pgOr(t); if (!url) return;
+  const r = await rig(url, { wrap: (k, fn) => async (job) => { if (k === 'maintain') await sleep(3000); return fn(job); } });
+  try {
+    const run = await r.start(0, { plan: [yearly('maintain'), yearly('notify')], slowSeconds: { maintain: 0.4 }, loop: { tickMs: 100, stallMs: 400 } });
+    await run.boss.send(Q.maintain, {}); await run.boss.send(Q.notify, {});
+    await until(() => r.logs.some((x) => x.msg === 'job.slow'), 10000, 'job.slow');
+    // notify 不受 maintain 卡住的影响（各自的工作循环）
+    await until(() => r.logs.some((x) => x.msg === 'job.done' && x.queue === Q.notify), 10000, 'notify 做完');
+    assert.ok(!r.logs.some((x) => x.msg === 'job.done' && x.queue === Q.maintain), 'maintain 还在跑');
+    await until(() => r.logs.some((x) => x.msg === 'job.done' && x.queue === Q.maintain), 10000, 'maintain 做完');
+    const slow = r.logs.filter((x) => x.msg === 'job.slow');
+    assert.equal(slow.length, 1); assert.equal(slow[0].queue, Q.maintain);
+    assert.ok(r.logs.find((x) => x.msg === 'job.done' && x.queue === Q.maintain).ms >= 3000);
+    // 工作者的进程里事件循环被堵住时写 eventloop.stall
+    const end = Date.now() + 700; while (Date.now() < end) { /* 堵住 */ }
+    await until(() => r.logs.some((x) => x.msg === 'eventloop.stall'), 5000, 'eventloop.stall');
+    assert.deepEqual(r.errors, []);
+  } finally { await r.close(); }
+});
+
+test('[pg] 发件箱积压：一轮到了时间就停下（more），马上再排一轮接着发；每轮都有 job.done，每封只发一次（docs/ops.md 12.10 的 job-stalled）', { timeout: 60000 }, async (t) => {
+  const url = await pgOr(t); if (!url) return;
+  // 一轮最多发 300 毫秒，一封要 100 毫秒：12 封要分好几轮
+  const r = await rig(url, { outboxBudgetMs: 300, sendMs: 100 });
+  try {
+    for (let i = 0; i < 12; i++) await r.stores[0].enqueueMail({ kind: 'notice', to: 'b' + i + '@example.com', subject: 's', body: 'b' });
+    const run = await r.start(0, { plan: [yearly('outbox')] });
+    await run.boss.send(Q.outbox, {}); // 只排这一次：后面几轮都是它自己接着排的
+    await until(() => r.sent.length === 12, 20000, '12 封都发出去');
+    await until(async () => (await r.raw('SELECT count(*)::int AS n FROM "' + r.bossSchema + '".job WHERE name=$1 AND state IN (\'created\', \'retry\', \'active\')', [Q.outbox]))[0].n === 0, 10000, '排下的都做完');
+    assert.equal(new Set(r.sent.map((x) => x.id)).size, 12, '每封只发一次');
+    const done = r.logs.filter((x) => x.msg === 'job.done' && x.queue === Q.outbox);
+    assert.ok(done.length >= 3, '分了 ' + done.length + ' 轮');
+    assert.ok(done.every((x) => x.ms < 2000), '每一轮都很快做完：' + done.map((x) => x.ms).join(','));
+    assert.ok(r.logs.filter((x) => x.msg === 'job' && x.queue === Q.outbox && x.more === 1).length >= 2, '没发完的轮结果里有 more');
+    assert.ok(!r.logs.some((x) => x.msg === 'job.slow'));
+    assert.ok((await r.stores[0].listOutbox({})).every((m) => m.status === 'sent'));
+    assert.deepEqual(r.errors, []);
   } finally { await r.close(); }
 });
 

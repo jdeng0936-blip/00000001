@@ -42,6 +42,10 @@ run "plan_ok" {
     condition     = module.zairyu.region == "ap-northeast-1"
     error_message = "正式环境在东京"
   }
+  assert {
+    condition     = module.zairyu.monitor_functions.uptime_probe == "zairyu-prod-uptime-probe" && module.zairyu.monitor_functions.backup_lag == "zairyu-prod-backup-lag"
+    error_message = "正式环境开着外部拨测和 PITR 落后的检查"
+  }
 }
 
 run "no_domain_refused" {

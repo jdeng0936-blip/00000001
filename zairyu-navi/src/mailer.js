@@ -243,12 +243,18 @@ const scrub = (e) => String(e && e.message ? e.message : e).replace(/[^\s<>"(),;
 // （Message-ID 和 http 发件方式的 Idempotency-Key 都用发件箱的编号），发信商和收件方可以按它去重；晚到的 markFailed 不会把别人已经发出的改回排队。
 // 用 outbox、console 这两种本地方式时邮件原样留着；真实发信时验证码邮件发完就清掉正文和收件地址。
 // opts.prepare(row)：发之前再看一眼（提醒邮件用；可以返回 Promise）。返回 null 表示不该发了，这封记为 dropped；返回 { subject, text, headers } 则按它发。
+// opts.budgetMs：一轮最多发多久（毫秒，只在两封之间看，所以最多再多一封的时间）。到了就停下、结果里加 more: 1，剩下的留给下一轮。
+// 只有 pg-boss 的 zn-outbox 用它（src/jobs.js 的 taskSet）：积压很多时一轮也能在几分钟里做完，job.done 照常出现，
+// 不会被当成卡住（docs/ops.md 12.10）。不给时和原来一样一直发到发件箱空（SQLite 的定时器、npm run jobs --once、npm run remind）。
+// opts.now：取时间的函数（默认 Date.now；测试用）。
 async function deliverOutbox(store, sender, opts) {
   const prepare = opts && opts.prepare;
+  const budget = (opts && opts.budgetMs) || 0, now = (opts && opts.now) || Date.now, t0 = now();
   const lease = Math.max(10 * 60 * 1000, 4 * (sender.timeoutMs || 0));
   const seen = new Set();
   let sent = 0, failed = 0, dropped = 0;
   for (;;) {
+    if (budget && seen.size && now() - t0 >= budget) return { sent, failed, dropped, more: 1 };
     const row = await store.claimNext(lease);
     if (!row || seen.has(row.id)) break; // 同一封在一轮里不发第二次
     seen.add(row.id);

@@ -45,4 +45,8 @@ run "plan_ok" {
     condition     = module.zairyu.region == "ap-northeast-3" && module.zairyu.kms_key_arn == var.osaka_replica_key_arn
     error_message = "演练在大阪，用大阪的副本密钥"
   }
+  assert {
+    condition     = module.zairyu.monitor_functions.uptime_probe == "" && module.zairyu.monitor_functions.backup_lag == "" && module.zairyu.alarm_topics.p1_probe == ""
+    error_message = "演练环境没有外部拨测、PITR 落后的检查（也没有 worker 卡住的告警）"
+  }
 }

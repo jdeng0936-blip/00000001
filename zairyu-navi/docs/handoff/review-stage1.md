@@ -227,3 +227,27 @@
 - 文档：费用表按默认部署（web 2、NAT 2）重算，加公网 IPv4 的费用、1b 改成“1 万用户或第一个季节高峰前”并加“每秒 2,000 次”一列（约 400 / 680 / 1,100）；12.2 的 `cd ../..`、第一天的检查改用 GET（HEAD 是 404）、第一次联网 init 后提交锁文件（`build-image.sh` 只放过锁文件的改动）；`no-new-privileges` 从待核实改成已确认。
 
 要特别看的：费用表（`docs/ops.md` 12.8）的单价没有核对过；12.9 列的“没有验证的”几项要在第一次 apply 时逐项确认；`deregistration_delay` 100 秒让每次发版多约 2 分钟，换来发版时正在答的助手答得完，这个取舍要不要。
+
+## 2026-12-14 三处监控的缺口（`deploy/aws`、`src/queue.js`，E2 主审；**没有在 AWS 上 apply 过**）
+
+`docs/ops.md` 12.7 的“告警”原来列为没做到的三样（TODO 第 24 条“外部拨测和 PITR 落后的告警另选办法”）：外部拨测、PITR 落后 15 分钟、worker 活着但卡住。选型和理由在 12.7，每条告警先看哪里在 12.10，费用在 12.8（每月约 6 美元）。★ 的几处和数据安全、“数据都在日本”直接相关。
+
+| 文件 | 行数 | 看什么 |
+|---|---|---|
+| ★ `deploy/aws/modules/zairyu/probe.tf` | 约 230 | 拨测放在大阪（`aws.backup`），不在 VPC 里；告警只能发同区域的 SNS，所以大阪另有一个 P1 主题（副本密钥加密，订阅 P1 的邮箱）；`treat_missing_data = breaching`（拨测自己挂了也叫）、web 个数是 0 时不发通知；没选 Route 53 健康检查（告警、主题、订阅邮箱都得放 `us-east-1`）和 Synthetics（每月约 52 美元以上加 S3）这两点同不同意；证书用 ACM 的 `DaysToExpiry` |
+| ★ `deploy/aws/modules/zairyu/backup_lag.tf` | 约 190 | IAM 是不是最小（一个实例、一份复制的备份、一个命名空间、自己的日志组）；P1 的阈值写死 15 分钟（11.1）、3 次里 2 次；大阪的 P2 默认 60 分钟是估的；缺数据算告警 |
+| `deploy/aws/modules/zairyu/alarms.tf`（`job_queues` 以后） | +约 120 | 每个队列的窗口（每分钟的 10 分钟，`zn-billing` 2 小时，`zn-remind` 只在一天跑两个以上整点小时时建、24 小时）；只看 worker 的日志组（AWS 上 `JOBS_IN_WEB=0`）；worker 个数是 0 时缺数据不算 |
+| `deploy/aws/modules/zairyu/main.tf`、`variables.tf`、`outputs.tf`、`envs/prod/main.tf` | +约 70 | guards：正式环境三样必须开，拨测要域名和大阪的副本密钥；压测、演练默认不开 |
+| ★ `deploy/aws/lambda/uptime-probe/index.mjs`、`backup-lag/index.mjs` | 69 / 64 | 请求不带账号的东西；日志和指标里没有个人信息；拿不到的那一项不写指标（交给缺数据告警）；SDK 动态 import（运行时自带，不进 `package.json`） |
+| `deploy/aws/lambda/build.mjs`、`*.zip` | 约 70 | 打包是定的（排序、不压缩、时间固定），zip 和源码一起提交，新 clone 直接 apply；这个取舍（仓库里放两个约 5 KB 的 zip）行不行，另一种是 apply 前先跑 `build.mjs`（plan 时缺文件就停） |
+| `src/queue.js`、`src/mailer.js`（`deliverOutbox` 的 `budgetMs`）、`src/jobs.js`（`taskSet`） | +约 60 | `runJob`：`job.done` 每轮一行、`job.slow` 的计时在失败时也清掉、不打断任务；`startLoopWatchdog` 的定时器 `unref`、停的时候清掉；pg-boss 的发件箱一轮最多 2 分钟、`more` 时马上再排；`JOBS_IN_WEB=1` 时只多了日志行和发件箱的分轮，SQLite 的路径不变 |
+| `test/job-watch.test.js`、`test/deploy-aws-lambda.test.js`、`test/pg-jobs.test.js`（+2 处）、`test/deploy-aws.test.js`（+4 条）、`modules/zairyu/tests/guards.tftest.hcl`（+6 条）、三个环境的 `tftest.hcl` | 约 500 | 改一个阈值、一个区域、告警发哪个主题会不会红 |
+
+复审（同日）后改的：
+- 两个 Lambda 从 `nodejs22.x` 换成 `nodejs24.x`：Node 22 上游 2027-04-30 停止维护，Lambda 随后停用并最终不让新建、更新，新账号或灾后重建的 apply 会失败（大阪有没有 `nodejs24.x` 待核实，12.9）。
+- `kms.tf` 开头的注释还写着“没有 EventBridge 规则”：改成和 12.7 一样的说法，`test/deploy-aws.test.js` 加了一句查它。
+- 发件箱积压时的误报：`deliverOutbox` 一轮发到空，提醒的高峰一次排几万封时一轮要几十分钟，`job.slow` 和 `job-stalled-zn-outbox` 会在正常发信时响，12.10 的第一步（重启 worker）还会让正在发的那一封 10 分钟后再发一遍。改成 pg-boss 的 `zn-outbox` 一轮最多发 2 分钟（`src/queue.js` 的 `BUDGET`，`mailer.deliverOutbox` 的 `budgetMs`），没发完结果里有 `more`、马上再排一轮；SQLite 的路径不给上限，照旧。这也顺带去掉了原来一轮超过 10 分钟会被 pg-boss 算成超时的问题。12.10 的 `job-stalled`、`job-slow` 加了“先分清积压还是卡住”的查法。测试：`test/job-watch.test.js` 两条（两种存储）、`test/pg-jobs.test.js` 一条。
+- 12.10 的 `probe-ready-p1`、`web-no-healthy-target-p1` 加了第一步：是不是周二 3:00-4:00 的 RDS 维护、小版本升级（`describe-events`）；表后面加了计划内停机时怎么先关告警的通知。`auto_minor_version_upgrade` 没改，要不要关由负责人定。
+
+要特别看的：发件箱每轮 2 分钟的上限会不会让发信变慢（轮与轮之间只隔一次领任务，约 2 秒）；拨测只有大阪的 AWS 网络一个检查点（看不到运营商、大陆线路的问题）；大阪的 Lambda 服务出问题会误报 P1；12.9 里新加的“没有验证的”几项要在第一次 apply 时逐项确认（尤其 `rds:DescribeDBInstanceAutomatedBackups` 的授权和新账号的 Lambda 并发配额）。
+

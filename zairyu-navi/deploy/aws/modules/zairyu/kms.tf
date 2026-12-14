@@ -3,7 +3,8 @@
 # 删除密钥要等 30 天（deletion_window_in_days）；正式环境不要删，删了备份就再也解不开。
 
 # 密钥策略：账号（经 IAM 授权）可以管；CloudWatch Logs 可以加密本账号、本区域的日志组；CloudWatch 告警和 RDS 的事件能往加密的 SNS 主题发。
-# 只写真的在用的服务：预算的通知直接发邮件（不经 SNS），没有 EventBridge 规则，所以 budgets、events.amazonaws.com 不在这里（test/deploy-aws.test.js 查）
+# 只写真的在用的服务：预算的通知直接发邮件（不经 SNS）；EventBridge 的定时规则只叫两个检查用的 Lambda（probe.tf、backup_lag.tf，
+# 不往 SNS 发、不碰加密的东西），所以 budgets、events.amazonaws.com 不在这里（test/deploy-aws.test.js 查）
 data "aws_iam_policy_document" "kms" {
   #checkov:skip=CKV_AWS_356:这是密钥策略，Resource 的 * 指这把密钥自己
   #checkov:skip=CKV_AWS_111:同上（密钥策略），服务的权限按 SourceAccount 和加密上下文限定

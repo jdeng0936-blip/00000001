@@ -80,6 +80,11 @@ module "zairyu" {
   alb_xff_mode            = "append"
   alb_deletion_protection = true
 
+  # 外部拨测（大阪）、PITR 落后、worker 卡住（docs/ops.md 12.7；正式环境必须开，guards 查）
+  uptime_probe     = true
+  backup_lag_check = true
+  job_stall_alarms = true
+
   alarm_emails_p1    = var.alarm_emails_p1
   alarm_emails_p2    = var.alarm_emails_p2
   monthly_budget_usd = var.monthly_budget_usd

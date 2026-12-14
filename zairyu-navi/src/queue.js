@@ -6,7 +6,9 @@
 //     zn-notify   每分钟    新咨询通知（notifier.runOnce）
 //     zn-billing  每小时    展示费：开账单、付款提醒、过了宽限期不再展示（billing.runOnce）
 //     zn-maintain 每分钟    清理过期的验证码、限流记录、发件箱的正文和地址等，按保存期限分批删除（jobs.maintain）
-//     zn-outbox   每分钟    发件箱：发到时间的邮件、失败的重试（mailer.deliverOutbox）；上面几样排了邮件时另外马上排一次
+//     zn-outbox   每分钟    发件箱：发到时间的邮件、失败的重试（mailer.deliverOutbox）；上面几样排了邮件时另外马上排一次。
+//                         一轮最多发 BUDGET.outbox 秒，没发完（结果里有 more）就马上再排一轮：积压几万封时也是一轮一轮地做完，
+//                         每轮都有 job.done，不会被当成卡住，也不会跑过 EXPIRE 被 pg-boss 算成超时
 //     zn-remind   按 REMINDER_INTERVAL_MIN 换算的 cron，日本时间 REMINDER_HOUR 点到 23 点（scheduler.runOnce；REMINDERS_ENABLED=1 才有）
 // - N 台网页机（JOBS_IN_WEB=1 时也当工作者）加 M 个单独的工作进程（npm run jobs）同时在跑时，每一次只跑一次：
 //   ① 定时由 pg-boss 在库里抢一个“这一分钟由谁排”的租约，只排一个任务（同一分钟、同一个定时只有一个）；
@@ -16,6 +18,10 @@
 //   就算某一轮跑了两次也不会重复发：去重和占位本来就在库里（src/store-pg.js 开头的编号、src/store/pg/ 各块开头的清单），这里的“只跑一次”是为了省事、不是靠它保证正确。
 // - 失败：重试 RETRY.limit 次，间隔按指数退避（RETRY.delay 秒起，最多 RETRY.max 秒）。工作者进程崩了，任务在 expireInSeconds 之后算超时，再交给别人。
 // - 日志：每一轮只写数量（runOnce 等返回的对象里的数字），出错只写去掉邮箱、去掉数据库密码的错误说明，不写账号编号、邮箱和内容。
+//   另外三种只有队列名和毫秒数的行，给“工作者还活着但卡住了”的告警用（docs/ops.md 11.3、12.7；AWS 上按 worker 的日志数）：
+//     job.done        每做完一轮写一行（有没有数量都写）。zn-notify、zn-outbox、zn-maintain 10 分钟没有一行就告警
+//     job.slow        一轮跑了 SLOW 秒还没完（只写一次，不打断它；到了 EXPIRE 由 pg-boss 算超时、交给别人）
+//     eventloop.stall 事件循环被堵住了 LOOP.stallMs 以上（堵住期间什么都写不出来，放开以后补一行；一直堵着时靠 job.done 没有了来发现）
 //   交给 pg-boss 记在库里的结果（output）也只有数量；出错时记的是同样处理过的说明，不带调用栈。
 // - 任务的数据（payload）一律是空对象 {}：不带账号编号、邮箱、内容。所以删号、保存期限都不用管 pg-boss 的表（test/pg-jobs.test.js 核对）。
 //   pg-boss 自己按 KEEP 删掉旧任务：做完的 3 天后删，排着一直没人领的 1 天后删。
@@ -40,6 +46,14 @@ const RETRY = { limit: 3, delay: 30, max: 600 };
 const KEEP = { done: 3 * 24 * 3600, queued: 24 * 3600 };
 // 一轮最多跑多久（秒）：超过算这个工作者丢了，交给别人重做
 const EXPIRE = { notify: 300, billing: 1800, maintain: 900, outbox: 600, remind: 1800 };
+// 一轮跑了多久还没完就写一行 job.slow（秒）。平时每分钟的几样几秒就做完，这里取“已经误了一两轮”的长度，都比 EXPIRE 短。
+// outbox 的一轮最长是 BUDGET.outbox 加最后一封的时间（MAIL_TIMEOUT_MS，默认 15 秒），所以 180 秒还没完就是有一封卡住了
+const SLOW = { notify: 120, billing: 600, maintain: 300, outbox: 180, remind: 600 };
+// 发件箱一轮最多发多久（秒）：到了就停下，剩下的马上再排一轮（mailer.deliverOutbox 的 budgetMs）。
+// 轮与轮之间只隔一次领任务（pollingIntervalSeconds，2 秒），发信速度几乎不受影响
+const BUDGET = { outbox: 120 };
+// 事件循环的看门狗：每 tickMs 看一次，比预定的晚了 stallMs 以上就写一行 eventloop.stall
+const LOOP = { tickMs: 1000, stallMs: 5000 };
 
 const intEnv = (env, name, def, min, max) => {
   const v = env[name];
@@ -106,7 +120,8 @@ const anyCount = (c) => Object.values(c).some((v) => (typeof v === 'number' ? v 
 //   url（DATABASE_URL）、env、cfg（queueConfig 的结果，不给就按 env 算）、rem（reminderConfig 的结果）
 //   tasks：{ notify, billing, maintain, outbox, remind }，每个是返回一轮结果（数量）的 async 函数
 //   log(line 对象)、logError(文字)：默认写到标准输出、标准错误
-//   测试用：plan（换掉 jobPlan）、retry（换掉 RETRY）、bossOptions（加给 PgBoss 的设置，例如 cron 检查的间隔）、pollingIntervalSeconds
+//   测试用：plan（换掉 jobPlan）、retry（换掉 RETRY）、bossOptions（加给 PgBoss 的设置，例如 cron 检查的间隔）、pollingIntervalSeconds、
+//   slowSeconds（按任务换掉 SLOW，例如 { maintain: 0.3 }）、loop（看门狗的 { tickMs, stallMs }）
 // 返回 { boss, schema, queues, stop({ timeoutMs }) }。启动失败（连不上库、PGBOSS_MIGRATE=0 但没建表）时 reject，说明里不带密码。
 async function startJobRunner(o) {
   const env = o.env || process.env;
@@ -165,29 +180,24 @@ async function startJobRunner(o) {
   for (const p of plan) await boss.schedule(p.queue, p.cron, {}, Object.assign({ tz: p.tz || 'UTC', missed: 'once' }, p.precision ? { precision: p.precision } : {}));
 
   const kickOutbox = () => boss.send(Q.outbox, {}).catch((e) => logError('任务队列：排发件箱时出错：' + clean(e)));
+  const slow = Object.assign({}, SLOW, o.slowSeconds || {});
   for (const p of plan) {
+    const run = runJob({ queue: p.queue, fn: tasks[p.task], slowMs: (slow[p.task] || 600) * 1000, log, logError, clean });
     // 每次领一个任务（batchSize 默认 1）
     await boss.work(p.queue, { pollingIntervalSeconds: o.pollingIntervalSeconds || 2 }, async ([job]) => {
-      const t0 = Date.now();
-      let r;
-      try { r = await tasks[p.task](job); } catch (e) {
-        const why = clean(e);
-        logError(JSON.stringify({ t: new Date().toISOString(), msg: 'job.failed', queue: p.queue, retry: job.retryCount, error: why }));
-        // 交给 pg-boss 记下并按退避重试：说明已经去掉邮箱和密码，不带调用栈
-        const err = new Error(why); err.stack = 'Error: ' + why;
-        throw err;
-      }
-      const c = countsOf(r);
-      if (anyCount(c)) log(Object.assign({ t: new Date().toISOString(), msg: 'job', queue: p.queue, ms: Date.now() - t0 }, c));
-      // 排了邮件的：马上排一次发件箱（zn-outbox 是 stately：已经有一个在排就不再排）
-      if (p.task !== 'outbox' && ((c.mails || 0) > 0 || (c.issued || 0) + (c.reminders || 0) + (c.hidden || 0) > 0)) await kickOutbox();
+      const c = await run(job);
+      // 排了邮件的：马上排一次发件箱（zn-outbox 是 stately：已经有一个在排就不再排）。发件箱这一轮到了 BUDGET 没发完的，也马上再排一轮
+      const again = p.task === 'outbox' ? (c.more || 0) > 0 : (c.mails || 0) > 0 || (c.issued || 0) + (c.reminders || 0) + (c.hidden || 0) > 0;
+      if (again) await kickOutbox();
       return c;
     });
   }
+  const watchdog = startLoopWatchdog(Object.assign({ log }, o.loop || {}));
 
   let stopped = null;
   async function stop(so) {
     if (stopped) return stopped;
+    watchdog.stop();
     stopped = (async () => {
       try { await boss.stop({ graceful: true, close: true, timeout: (so && so.timeoutMs) || 20000 }); } catch (e) { logError('任务队列：停的时候出错：' + clean(e)); }
       if (cfg.dropOnStop && /^zt_[a-f0-9]+$/.test(cfg.schema)) {
@@ -199,6 +209,46 @@ async function startJobRunner(o) {
     return stopped;
   }
   return { boss, schema: cfg.schema, queues: plan.map((p) => p.queue), stop };
+}
+
+// 跑一轮（pg-boss 的处理函数里调）：o 是 { queue, fn, slowMs, log, logError, clean }。返回只有数字的结果（countsOf）。
+// 做完写 job.done（只有队列名和毫秒数；有数量时照旧另写一行 job）；失败写 job.failed 并抛出去，由 pg-boss 按退避重试。
+// 跑了 slowMs 还没完时写一行 job.slow（不打断它）。
+function runJob(o) {
+  const clean = o.clean || ((e) => String(e && e.message ? e.message : e));
+  const now = () => new Date().toISOString();
+  return async (job) => {
+    const t0 = Date.now();
+    const timer = setTimeout(() => o.log({ t: now(), msg: 'job.slow', queue: o.queue, ms: Date.now() - t0 }), o.slowMs);
+    timer.unref();
+    let r;
+    try { r = await o.fn(job); } catch (e) {
+      const why = clean(e);
+      o.logError(JSON.stringify({ t: now(), msg: 'job.failed', queue: o.queue, retry: job && job.retryCount, error: why }));
+      // 交给 pg-boss 记下并按退避重试：说明已经去掉邮箱和密码，不带调用栈
+      const err = new Error(why); err.stack = 'Error: ' + why;
+      throw err;
+    } finally { clearTimeout(timer); }
+    const c = countsOf(r), ms = Date.now() - t0;
+    if (anyCount(c)) o.log(Object.assign({ t: now(), msg: 'job', queue: o.queue, ms }, c));
+    o.log({ t: now(), msg: 'job.done', queue: o.queue, ms });
+    return c;
+  };
+}
+
+// 事件循环的看门狗：每 tickMs 一次，比预定的晚了 stallMs 以上（同步的代码、超大的 JSON 一类把进程堵住了）就写一行 eventloop.stall。
+// 定时器是 unref 的，不让进程多活。返回 { stop }。
+function startLoopWatchdog(o) {
+  const tickMs = o.tickMs || LOOP.tickMs, stallMs = o.stallMs || LOOP.stallMs;
+  const clock = o.clock || (() => performance.now());
+  let last = clock();
+  const timer = setInterval(() => {
+    const t = clock(), late = Math.round(t - last - tickMs);
+    last = t;
+    if (late >= stallMs) o.log({ t: new Date().toISOString(), msg: 'eventloop.stall', ms: late });
+  }, tickMs);
+  timer.unref();
+  return { stop: () => clearInterval(timer) };
 }
 
 // 没有 pgboss schema 的权限时（42501，例如 schema 被迁移账号建了、归它）补一句该怎么办
@@ -226,4 +276,4 @@ async function migrateQueue(url, cfg, env) {
   try { return await boss.schemaVersion(); } finally { await boss.stop({ graceful: false, close: true }); }
 }
 
-module.exports = { Q, RETRY, KEEP, EXPIRE, queueConfig, remindCron, jobPlan, countsOf, startJobRunner, migrateQueue };
+module.exports = { Q, RETRY, KEEP, EXPIRE, SLOW, BUDGET, LOOP, queueConfig, remindCron, jobPlan, countsOf, runJob, startLoopWatchdog, startJobRunner, migrateQueue };

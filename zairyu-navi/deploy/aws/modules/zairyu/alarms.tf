@@ -2,8 +2,9 @@
 #   P1（要叫醒人）：网站打不开（ALB 后面没有健康的任务、web 一个都没在跑）、数据库出事（RDS 的 failure、failover 等事件）、存储快满
 #   P2（第二天早上看）：5xx 多、慢、CPU 和连接数高、死锁、worker 没在跑、job.failed、助手全站限额或花费上限到了
 # 两个 SNS 主题（KMS 加密），邮箱订阅要收件人点确认。以后接电话或 PagerDuty 一类时只改 P1 的订阅。
-# 没有做到的（docs/ops.md 第 12 节）：外部拨测（从外网看首页）、PITR 最新可恢复时间落后 15 分钟以上（CloudWatch 没有这个指标，要定时查 DescribeDBInstances 的 LatestRestorableTime）、
-# 快照超过 14 天的周检（这里不建手动快照）、pg-boss 的心跳（worker 卡住但进程还在时 RunningTaskCount 看不出来，按 job.failed 和 11.3 的查询补）。
+# 另外三样只在正式环境开（main.tf 的 guards；每条告警是什么意思、先看哪里见 docs/ops.md 12.7）：
+#   外部拨测（probe.tf，大阪，另有一个大阪的 P1 主题）、PITR 落后（backup_lag.tf）、worker 卡住（这个文件后面的 job_queues，按 worker 日志里的 job.done 数）。
+# 没有做到的：快照超过 14 天的周检（这里不建手动快照；有人手动做了的要 14 天内删，docs/ops.md 11.1）。
 
 resource "aws_sns_topic" "alarm" {
   for_each          = toset(["p1", "p2"])
@@ -158,6 +159,126 @@ resource "aws_cloudwatch_metric_alarm" "log" {
   threshold           = 0
   treat_missing_data  = "notBreaching"
   alarm_actions       = each.value[0] == "p1" ? local.p1 : local.p2
+  tags                = local.common_tags
+}
+
+# ==== worker 还活着但卡住了（docs/ops.md 11.3、12.7；job_stall_alarms = true 时建，正式环境必须开） ====
+# 进程在、pg-boss 的心跳也在（RunningTaskCount 的告警不响），但一轮任务一直不完、事件循环被堵住、队列没人领时，
+# 只有 job.failed 的话要等它失败才知道。src/queue.js 每做完一轮在 worker 的日志里写一行 job.done（只有队列名和毫秒数），
+# 这里按队列数行数：在应该至少做完一轮的时间里一行都没有就 P2。缺数据（worker 一行日志都没有）也算；worker 的个数是 0 时不算。
+# 另外两行：job.slow（一轮跑了 src/queue.js 的 SLOW 秒还没完）、eventloop.stall（事件循环被堵住 5 秒以上），出现就 P2。
+# AWS 上 JOBS_IN_WEB=0，任务都在 worker 里跑，所以只看 worker 的日志组。
+locals {
+  # 队列 = [周期秒, 连续几个周期, 说明]。每分钟的三个：两个 5 分钟都没有（11.3 的“10 分钟没有一个 completed”）；
+  # zn-billing 每小时第 7 分：两个整点小时都没有（只看一个小时的话，整点到第 7 分之间那个小时的数还是 0）
+  job_queues = {
+    "zn-notify"   = [300, 2, "新咨询通知（zn-notify，每分钟一轮）10 分钟没有做完一轮：服务商收不到新咨询的通知"]
+    "zn-outbox"   = [300, 2, "发件箱（zn-outbox，每分钟一轮）10 分钟没有做完一轮：验证码、提醒等邮件发不出去"]
+    "zn-maintain" = [300, 2, "清理和保存期限（zn-maintain，每分钟一轮）10 分钟没有做完一轮：过期的数据不删了"]
+    "zn-billing"  = [3600, 2, "展示费（zn-billing，每小时第 7 分）2 小时没有做完一轮"]
+  }
+  job_watch = var.job_stall_alarms ? local.job_queues : {}
+  hang_alarms = var.job_stall_alarms ? {
+    "job-slow"        = ["{ $.msg = \"job.slow\" }", "定时任务的一轮跑得太久还没完（job.slow；不打断它，到了 pg-boss 的超时会交给别人重做）"]
+    "eventloop-stall" = ["{ $.msg = \"eventloop.stall\" }", "worker 的事件循环被堵住 5 秒以上（eventloop.stall；同步的计算或超大的数据把进程卡住了）"]
+  } : {}
+
+  # zn-remind（REMINDERS_ENABLED=1 时）：日本时间 REMINDER_HOUR 点到 23 点按 REMINDER_INTERVAL_MIN 跑（src/queue.js 的 remindCron）。
+  # 一天里至少在两个不同的整点小时各跑一次时，“24 个整点小时一轮都没做完”才不会误报（只在一个小时里跑的话，
+  # 到了那个小时、这一轮还没做完的那几十秒里，最近 24 个小时的数都是 0）。只跑一个小时的设置不建这条告警
+  remind_on    = lookup(var.app_env, "REMINDERS_ENABLED", "0") == "1"
+  remind_min   = try(tonumber(lookup(var.app_env, "REMINDER_INTERVAL_MIN", "60")), 60)
+  remind_hour  = try(tonumber(lookup(var.app_env, "REMINDER_HOUR", "9")), 9)
+  remind_watch = var.job_stall_alarms && local.remind_on && (local.remind_min < 60 ? local.remind_hour < 23 : local.remind_hour + floor(local.remind_min / 60) <= 23)
+  job_missing  = var.worker_desired_count > 0 ? "breaching" : "notBreaching"
+}
+
+resource "aws_cloudwatch_log_metric_filter" "job_done" {
+  for_each       = local.job_watch
+  name           = "${var.name}-job-done-${each.key}"
+  log_group_name = aws_cloudwatch_log_group.ecs["worker"].name
+  pattern        = "{ ($.msg = \"job.done\") && ($.queue = \"${each.key}\") }"
+  metric_transformation {
+    name          = "${var.name}-job-done-${each.key}"
+    namespace     = "ZairyuNavi"
+    value         = "1"
+    default_value = "0"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "job_stalled" {
+  for_each            = local.job_watch
+  alarm_name          = "${var.name}-job-stalled-${each.key}-p2"
+  alarm_description   = "[P2] ${each.value[2]}（worker 卡住了，或没在跑；docs/ops.md 12.7）"
+  namespace           = "ZairyuNavi"
+  metric_name         = aws_cloudwatch_log_metric_filter.job_done[each.key].metric_transformation[0].name
+  statistic           = "Sum"
+  period              = each.value[0]
+  evaluation_periods  = each.value[1]
+  comparison_operator = "LessThanThreshold"
+  threshold           = 1
+  treat_missing_data  = local.job_missing
+  alarm_actions       = local.p2
+  ok_actions          = local.p2
+  tags                = local.common_tags
+}
+
+resource "aws_cloudwatch_log_metric_filter" "remind_done" {
+  count          = local.remind_watch ? 1 : 0
+  name           = "${var.name}-job-done-zn-remind"
+  log_group_name = aws_cloudwatch_log_group.ecs["worker"].name
+  pattern        = "{ ($.msg = \"job.done\") && ($.queue = \"zn-remind\") }"
+  metric_transformation {
+    name          = "${var.name}-job-done-zn-remind"
+    namespace     = "ZairyuNavi"
+    value         = "1"
+    default_value = "0"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "remind_stalled" {
+  count               = local.remind_watch ? 1 : 0
+  alarm_name          = "${var.name}-job-stalled-zn-remind-p2"
+  alarm_description   = "[P2] 期限提醒（zn-remind）24 小时没有做完一轮：提醒邮件没在排（worker 卡住了，或没在跑；docs/ops.md 12.7）"
+  namespace           = "ZairyuNavi"
+  metric_name         = aws_cloudwatch_log_metric_filter.remind_done[0].metric_transformation[0].name
+  statistic           = "Sum"
+  period              = 3600
+  evaluation_periods  = 24
+  comparison_operator = "LessThanThreshold"
+  threshold           = 1
+  treat_missing_data  = local.job_missing
+  alarm_actions       = local.p2
+  ok_actions          = local.p2
+  tags                = local.common_tags
+}
+
+resource "aws_cloudwatch_log_metric_filter" "hang" {
+  for_each       = local.hang_alarms
+  name           = "${var.name}-${each.key}"
+  log_group_name = aws_cloudwatch_log_group.ecs["worker"].name
+  pattern        = each.value[0]
+  metric_transformation {
+    name          = "${var.name}-${each.key}"
+    namespace     = "ZairyuNavi"
+    value         = "1"
+    default_value = "0"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "hang" {
+  for_each            = local.hang_alarms
+  alarm_name          = "${var.name}-${each.key}-p2"
+  alarm_description   = "[P2] ${each.value[1]}（docs/ops.md 12.7）"
+  namespace           = "ZairyuNavi"
+  metric_name         = aws_cloudwatch_log_metric_filter.hang[each.key].metric_transformation[0].name
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 0
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = local.p2
   tags                = local.common_tags
 }
 

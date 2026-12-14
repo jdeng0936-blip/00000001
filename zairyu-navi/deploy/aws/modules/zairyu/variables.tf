@@ -375,6 +375,47 @@ variable "alarm_emails_p2" {
   default     = []
 }
 
+# 下面三样（docs/ops.md 12.7 的“外部拨测”“PITR 落后”“worker 卡住”）只给正式环境开（main.tf 的 guards：prod 必须都开）；
+# 压测、演练不开（不建这些资源和告警，也就不会半夜叫人）
+
+variable "uptime_probe" {
+  description = "外部拨测：在 aws.backup 的区域（正式环境是大阪，和网站不在同一个区域）每分钟经公网打 https://<domain_name>/api/ready 和 /api/health，连续 3 分钟不通叫 P1（大阪另有一个 P1 主题，订阅 alarm_emails_p1）；另加证书快到期（ACM 的 DaysToExpiry）的 P2。要 domain_name、证书和大阪的副本密钥（backup_replication）"
+  type        = bool
+  default     = false
+}
+
+variable "backup_lag_check" {
+  description = "PITR 落后的检查：东京的 Lambda 每 5 分钟看主库的 LatestRestorableTime 和大阪的备份能恢复到的最新时刻，写成指标；主库落后 15 分钟以上 P1，大阪的落后 replica_lag_alarm_minutes 以上 P2（缺数据也叫）"
+  type        = bool
+  default     = false
+}
+
+variable "job_stall_alarms" {
+  description = "worker 还活着但卡住了：zn-notify、zn-outbox、zn-maintain 10 分钟、zn-billing 2 小时（REMINDERS_ENABLED=1 时 zn-remind 24 小时）一轮都没做完（worker 日志里的 job.done），一轮跑太久（job.slow），事件循环被堵住（eventloop.stall），都是 P2"
+  type        = bool
+  default     = false
+}
+
+variable "replica_lag_alarm_minutes" {
+  description = "大阪的备份能恢复到的最新时刻落后多少分钟算 P2。复制是异步的、AWS 没有给保证的延迟（待核实），默认 60；上线后看两周 ReplicaRestoreLagSeconds 的实际值再调"
+  type        = number
+  default     = 60
+  validation {
+    condition     = var.replica_lag_alarm_minutes >= 15 && var.replica_lag_alarm_minutes <= 360
+    error_message = "replica_lag_alarm_minutes 要在 15 到 360 之间。"
+  }
+}
+
+variable "monitor_reserved_concurrency" {
+  description = "两个检查用的 Lambda（拨测、PITR 落后）各留几个并发（1：同一时间最多跑一个，不会叠起来）。新开的账号并发配额可能只有 10，留了以后低于 AWS 要求的最少未保留数时 apply 会报错，那时设 -1（不留）或先申请提高配额（待核实）"
+  type        = number
+  default     = 1
+  validation {
+    condition     = var.monitor_reserved_concurrency == -1 || (var.monitor_reserved_concurrency >= 1 && var.monitor_reserved_concurrency <= 5)
+    error_message = "monitor_reserved_concurrency 只能是 -1（不留）或 1 到 5。"
+  }
+}
+
 variable "monthly_budget_usd" {
   description = "AWS 每月花费的预算（美元，不含 Anthropic）。0：不建预算"
   type        = number

@@ -83,7 +83,16 @@ output "log_groups" {
 }
 
 output "alarm_topics" {
-  value = { for k, t in aws_sns_topic.alarm : k => t.arn }
+  description = "P1、P2 告警的主题（东京）；p1_probe 是外部拨测在大阪的 P1 主题（没开拨测时空串）"
+  value       = merge({ for k, t in aws_sns_topic.alarm : k => t.arn }, { p1_probe = length(aws_sns_topic.probe_p1) > 0 ? aws_sns_topic.probe_p1[0].arn : "" })
+}
+
+output "monitor_functions" {
+  description = "检查用的 Lambda（外部拨测在大阪、PITR 落后在东京；没开时空串）：看日志 /aws/lambda/<名字>"
+  value = {
+    uptime_probe = length(aws_lambda_function.probe) > 0 ? aws_lambda_function.probe[0].function_name : ""
+    backup_lag   = length(aws_lambda_function.backup_lag) > 0 ? aws_lambda_function.backup_lag[0].function_name : ""
+  }
 }
 
 output "github_push_role_arn" {

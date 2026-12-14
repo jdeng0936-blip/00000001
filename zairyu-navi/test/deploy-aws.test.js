@@ -96,9 +96,16 @@ test('加密：存储、Performance Insights、主账号密钥都用客户管理
   assert.equal(attr(db, 'storage_encrypted'), 'true');
   for (const a of ['kms_key_id', 'performance_insights_kms_key_id', 'master_user_secret_kms_key_id']) assert.equal(attr(db, a), 'local.kms_key_arn', a);
   assert.match(block(tf('modules/zairyu/rds.tf'), 'resource "aws_db_instance_automated_backups_replication" "backup"'), /kms_key_id\s+= var\.create_kms_key \? aws_kms_replica_key\.backup\[0\]\.arn/);
-  // 日志组、密钥、SNS、ECR 也加密
+  // 日志组、密钥、SNS、ECR 也加密（大阪的日志组、主题用大阪的副本密钥：KMS 的密钥只在自己的区域用）
   for (const { f, s } of all) {
-    for (const m of s.matchAll(/resource "aws_cloudwatch_log_group" "[^"]+"/g)) assert.match(block(s, m[0]), /kms_key_id\s+= local\.kms_key_arn/, f + ' ' + m[0]);
+    for (const m of s.matchAll(/resource "aws_cloudwatch_log_group" "[^"]+"/g)) {
+      const b = block(s, m[0]);
+      assert.match(b, attr(b, 'provider') === 'aws.backup' ? /kms_key_id\s+= local\.backup_kms_key_arn/ : /kms_key_id\s+= local\.kms_key_arn/, f + ' ' + m[0]);
+    }
+    for (const m of s.matchAll(/resource "aws_sns_topic" "[^"]+"/g)) {
+      const b = block(s, m[0]);
+      assert.equal(attr(b, 'kms_master_key_id'), attr(b, 'provider') === 'aws.backup' ? 'local.backup_kms_key_arn' : 'local.kms_key_arn', f + ' ' + m[0]);
+    }
     for (const m of s.matchAll(/resource "aws_secretsmanager_secret" "[^"]+"/g)) assert.match(block(s, m[0]), /kms_key_id\s+= local\.kms_key_arn/, f + ' ' + m[0]);
   }
 });
@@ -258,11 +265,23 @@ test('脚本：都 set -euo pipefail，不在命令行上放密钥；压测脚�
 });
 
 test('密钥策略只给真的在用的服务：CloudWatch Logs、CloudWatch 告警和 RDS 事件（往加密的 SNS 发）；预算、EventBridge 不在里面', () => {
-  const kms = tf('modules/zairyu/kms.tf'), alarms = tf('modules/zairyu/alarms.tf');
+  const kms = tf('modules/zairyu/kms.tf'), alarms = tf('modules/zairyu/alarms.tf'), probe = tf('modules/zairyu/probe.tf');
   const services = (src) => [...src.matchAll(/type\s+= "Service"\s*identifiers = \[([^\]]+)\]/g)].map((m) => m[1].split(',').map((x) => x.trim().replace(/"/g, '')));
   assert.deepEqual(services(kms), [['logs.${each.key}.amazonaws.com'], ['cloudwatch.amazonaws.com', 'events.rds.amazonaws.com']]);
   assert.deepEqual(services(alarms), [['cloudwatch.amazonaws.com', 'events.rds.amazonaws.com']]);
-  for (const { f, s: src } of all) assert.doesNotMatch(src, /budgets\.amazonaws\.com|"events\.amazonaws\.com"/, f);
+  assert.deepEqual(services(probe), [['cloudwatch.amazonaws.com']], '大阪的 P1 主题只收 CloudWatch 告警');
+  for (const { f, s: src } of all) assert.doesNotMatch(src, /budgets\.amazonaws\.com/, f);
+  // 注释和代码一致：有 EventBridge 的定时规则时，密钥策略上面的说明不能还写着“没有 EventBridge 规则”
+  if (/resource "aws_cloudwatch_event_rule"/.test(probe)) assert.doesNotMatch(kms, /没有 EventBridge 规则/, 'kms.tf 的注释过时了');
+  // EventBridge 只出现在“定时规则叫检查用的 Lambda”的授权里（只认那一条规则、本账号），不进密钥策略和主题策略
+  for (const { f, s: src } of all) {
+    for (const m of src.matchAll(/"events\.amazonaws\.com"/g)) {
+      const head = src.lastIndexOf('resource "', m.index);
+      const b = block(src, src.slice(head, src.indexOf('{', head)).trim());
+      assert.match(b, /^resource "aws_lambda_permission"/, f + '：EventBridge 只能叫函数');
+      assert.match(b, /source_arn\s+= aws_cloudwatch_event_rule\.[a-z_]+\[0\]\.arn/, f); assert.match(b, /source_account = local\.account_id/, f);
+    }
+  }
   // 预算只发邮件（不经 SNS），所以不用给它
   assert.doesNotMatch(block(alarms, 'resource "aws_budgets_budget" "monthly"'), /subscriber_sns_topic_arns/);
 });
@@ -285,4 +304,85 @@ test('app_env 不收能绕过 verify-full 的环境变量（NODE_*、libpq 的 P
   const re = new RegExp(/regex\("([^"]+)", k\)/.exec(v)[1].replace(/\\\\/g, '\\'));
   for (const k of ['NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_OPTIONS', 'NODE_EXTRA_CA_CERTS', 'PGSSLMODE', 'PGHOST', 'PGSSLROOTCERT', 'OPENSSL_CONF', 'SSL_CERT_FILE']) assert.ok(re.test(k), k);
   for (const k of ['PG_POOL_MAX', 'PG_SCHEMA', 'PGBOSS_SCHEMA', 'APP_URL', 'CHAT_DAILY_MAX']) assert.ok(!re.test(k), k);
+});
+
+// docs/ops.md 12.7 的三样：外部拨测（大阪）、PITR 落后、worker 卡住。只在正式环境开；告警的级别、缺数据算不算、权限最小
+test('外部拨测、PITR 落后、worker 卡住：正式环境必须开（guards），压测和演练不开', () => {
+  const prod = block(tf('envs/prod/main.tf'), 'module "zairyu"');
+  for (const k of ['uptime_probe', 'backup_lag_check', 'job_stall_alarms']) {
+    assert.equal(attr(prod, k), 'true', k);
+    for (const d of ['envs/loadtest', 'envs/osaka-drill']) assert.doesNotMatch(tf(d + '/main.tf'), new RegExp(k), d + ' 不开 ' + k);
+    assert.equal(attr(block(tf('modules/zairyu/variables.tf'), 'variable "' + k + '"'), 'default'), 'false', k + ' 默认不开');
+  }
+  const main = tf('modules/zairyu/main.tf');
+  assert.match(main, /var\.environment != "prod" \|\| \(var\.uptime_probe && var\.backup_lag_check && var\.job_stall_alarms\)/);
+  assert.match(main, /!var\.uptime_probe \|\| \(var\.domain_name != "" && local\.https && var\.backup_replication && var\.create_kms_key\)/);
+});
+
+test('外部拨测：大阪的 Lambda（不在 VPC 里）每分钟打 https://域名/api/ready，连续 3 分钟不通或缺数据发大阪的 P1；证书快到期 P2', () => {
+  const p = tf('modules/zairyu/probe.tf');
+  const fn = block(p, 'resource "aws_lambda_function" "probe"');
+  assert.equal(attr(fn, 'provider'), 'aws.backup'); assert.equal(attr(fn, 'runtime'), '"nodejs24.x"');
+  assert.doesNotMatch(fn, /vpc_config/, '从外面打，不放进 VPC');
+  assert.equal(attr(fn, 'filename'), 'local.lambda_zip["uptime-probe"]'); assert.equal(attr(fn, 'source_code_hash'), 'filebase64sha256(local.lambda_zip["uptime-probe"])');
+  assert.equal(attr(fn, 'PROBE_BASE_URL'), '"https://${var.domain_name}"');
+  assert.equal(attr(fn, 'reserved_concurrent_executions'), 'var.monitor_reserved_concurrency');
+  for (const r of ['aws_cloudwatch_log_group" "probe"', 'aws_cloudwatch_event_rule" "probe"', 'aws_cloudwatch_event_target" "probe"', 'aws_lambda_permission" "probe"', 'aws_sns_topic" "probe_p1"', 'aws_sns_topic_subscription" "probe_p1"', 'aws_cloudwatch_metric_alarm" "probe_ready"']) {
+    assert.equal(attr(block(p, 'resource "' + r), 'provider'), 'aws.backup', r + ' 在大阪（和网站不在同一个区域）');
+  }
+  assert.equal(attr(block(p, 'resource "aws_cloudwatch_event_rule" "probe"'), 'schedule_expression'), '"rate(1 minute)"');
+  const al = block(p, 'resource "aws_cloudwatch_metric_alarm" "probe_ready"');
+  for (const [k, v] of [['metric_name', '"ProbeOk"'], ['period', '60'], ['evaluation_periods', '3'], ['treat_missing_data', '"breaching"'], ['alarm_actions', '[aws_sns_topic.probe_p1[0].arn]'], ['actions_enabled', 'var.web_desired_count > 0']]) assert.equal(attr(al, k), v, k);
+  assert.match(al, /alarm_name\s+= "\$\{var\.name\}-probe-ready-p1"/);
+  assert.equal(attr(block(p, 'resource "aws_sns_topic_subscription" "probe_p1"'), 'for_each'), 'toset(local.probe_on ? var.alarm_emails_p1 : [])', '订阅 P1 的邮箱');
+  const cert = block(p, 'resource "aws_cloudwatch_metric_alarm" "cert_expiry"');
+  assert.equal(attr(cert, 'metric_name'), '"DaysToExpiry"'); assert.equal(attr(cert, 'threshold'), '30'); assert.equal(attr(cert, 'alarm_actions'), 'local.p2');
+  // 权限：只写自己的日志组、只往 ZairyuNavi/Probe 写指标
+  const pol = block(p, 'data "aws_iam_policy_document" "probe"');
+  assert.deepEqual([...pol.matchAll(/actions\s+= \[([^\]]+)\]/g)].map((m) => m[1]), ['"logs:CreateLogStream", "logs:PutLogEvents"', '"cloudwatch:PutMetricData"']);
+  assert.match(pol, /variable = "cloudwatch:namespace"\s*values\s+= \["ZairyuNavi\/Probe"\]/);
+});
+
+test('PITR 落后：东京的 Lambda 每 5 分钟看主库和大阪的备份；主库 15 分钟 P1、大阪的 P2，缺数据都算；权限只到这个实例和这份备份', () => {
+  const b = tf('modules/zairyu/backup_lag.tf');
+  assert.match(b, /pitr_lag_p1_seconds = 15 \* 60/);
+  const fn = block(b, 'resource "aws_lambda_function" "backup_lag"');
+  assert.equal(attr(fn, 'provider'), null, '在东京'); assert.doesNotMatch(fn, /vpc_config/);
+  assert.equal(attr(fn, 'DB_INSTANCE_ID'), 'aws_db_instance.main.identifier');
+  assert.equal(attr(fn, 'REPLICA_BACKUP_ARN'), 'var.backup_replication ? aws_db_instance_automated_backups_replication.backup[0].id : ""');
+  assert.equal(attr(fn, 'source_code_hash'), 'filebase64sha256(local.lambda_zip["backup-lag"])');
+  assert.equal(attr(block(b, 'resource "aws_cloudwatch_event_rule" "backup_lag"'), 'schedule_expression'), '"rate(5 minutes)"');
+  const p1 = block(b, 'resource "aws_cloudwatch_metric_alarm" "pitr_lag"');
+  for (const [k, v] of [['metric_name', '"PrimaryRestoreLagSeconds"'], ['threshold', 'local.pitr_lag_p1_seconds'], ['treat_missing_data', '"breaching"'], ['alarm_actions', 'local.p1']]) assert.equal(attr(p1, k), v, k);
+  const p2 = block(b, 'resource "aws_cloudwatch_metric_alarm" "replica_lag"');
+  for (const [k, v] of [['metric_name', '"ReplicaRestoreLagSeconds"'], ['threshold', 'var.replica_lag_alarm_minutes * 60'], ['treat_missing_data', '"breaching"'], ['alarm_actions', 'local.p2']]) assert.equal(attr(p2, k), v, k);
+  const pol = block(b, 'data "aws_iam_policy_document" "backup_lag"');
+  assert.deepEqual([...pol.matchAll(/actions\s+= \[([^\]]+)\]/g)].map((m) => m[1]), ['"logs:CreateLogStream", "logs:PutLogEvents"', '"rds:DescribeDBInstances"', '"rds:DescribeDBInstanceAutomatedBackups"', '"cloudwatch:PutMetricData"']);
+  assert.match(pol, /actions\s+= \["rds:DescribeDBInstances"\]\s*resources = \[aws_db_instance\.main\.arn\]/);
+  assert.match(pol, /resources = \[aws_db_instance_automated_backups_replication\.backup\[0\]\.id, aws_db_instance\.main\.arn\]/);
+  assert.match(pol, /variable = "cloudwatch:namespace"\s*values\s+= \["ZairyuNavi\/Backup"\]/);
+  // 两个检查用的 Lambda 的包在仓库里（build.mjs 打的，test/deploy-aws-lambda.test.js 查和源码一致）
+  assert.match(tf('modules/zairyu/main.tf'), /lambda_zip = \{ for f in \["backup-lag", "uptime-probe"\] : f => "\$\{path\.module\}\/\.\.\/\.\.\/lambda\/\$\{f\}\.zip" \}/);
+  for (const f of ['backup-lag', 'uptime-probe']) assert.ok(fs.existsSync(path.join(AWS, 'lambda', f + '.zip')), f + '.zip');
+});
+
+test('worker 卡住：按 worker 日志里的 job.done 数，每分钟的三个队列 10 分钟、展示费 2 小时一轮都没做完就 P2；job.slow、eventloop.stall 出现就 P2', () => {
+  const a = tf('modules/zairyu/alarms.tf');
+  const q = block(a, 'job_queues = {');
+  const rows = Object.fromEntries([...q.matchAll(/"(zn-[a-z]+)"\s+= \[(\d+), (\d+),/g)].map((m) => [m[1], [+m[2], +m[3]]]));
+  assert.deepEqual(rows, { 'zn-notify': [300, 2], 'zn-outbox': [300, 2], 'zn-maintain': [300, 2], 'zn-billing': [3600, 2] });
+  const { jobPlan } = require('../src/queue');
+  const plan = Object.fromEntries(jobPlan({ enabled: false }).map((p) => [p.queue, p.cron]));
+  assert.deepEqual(Object.keys(rows).sort(), Object.keys(plan).sort(), '每个定时的队列都有');
+  for (const [name, [period, n]] of Object.entries(rows)) assert.ok(period * n >= (plan[name] === '* * * * *' ? 600 : 7200), name);
+  const f = block(a, 'resource "aws_cloudwatch_log_metric_filter" "job_done"');
+  assert.equal(attr(f, 'log_group_name'), 'aws_cloudwatch_log_group.ecs["worker"].name');
+  assert.equal(attr(f, 'for_each'), 'local.job_watch'); assert.match(a, /job_watch = var\.job_stall_alarms \? local\.job_queues : \{\}/);
+  const al = block(a, 'resource "aws_cloudwatch_metric_alarm" "job_stalled"');
+  for (const [k, v] of [['comparison_operator', '"LessThanThreshold"'], ['threshold', '1'], ['treat_missing_data', 'local.job_missing'], ['alarm_actions', 'local.p2']]) assert.equal(attr(al, k), v, k);
+  assert.match(a, /job_missing  = var\.worker_desired_count > 0 \? "breaching" : "notBreaching"/);
+  const r = block(a, 'resource "aws_cloudwatch_metric_alarm" "remind_stalled"');
+  assert.equal(attr(r, 'period'), '3600'); assert.equal(attr(r, 'evaluation_periods'), '24');
+  assert.match(block(a, 'resource "aws_cloudwatch_log_metric_filter" "hang"'), /log_group_name = aws_cloudwatch_log_group\.ecs\["worker"\]\.name/);
+  assert.equal(attr(block(a, 'resource "aws_cloudwatch_metric_alarm" "hang"'), 'alarm_actions'), 'local.p2');
 });

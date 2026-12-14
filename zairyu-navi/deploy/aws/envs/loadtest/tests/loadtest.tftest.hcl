@@ -38,4 +38,8 @@ variables {
 
 run "plan_ok" {
   command = plan
+  assert {
+    condition     = module.zairyu.monitor_functions.uptime_probe == "" && module.zairyu.monitor_functions.backup_lag == "" && module.zairyu.alarm_topics.p1_probe == ""
+    error_message = "压测环境没有外部拨测、PITR 落后的检查（也没有 worker 卡住的告警，docs/ops.md 12.7）"
+  }
 }

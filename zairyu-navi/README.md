@@ -126,9 +126,10 @@ SQLite：打开时先设 `busy_timeout`（10 秒）和 `secure_delete`，再建�
 
 - N 台网页机加 M 个工作者同时在跑时每一轮只跑一次：定时由 pg-boss 在库里抢租约，同一分钟只排一个任务；任务用 `FOR UPDATE SKIP LOCKED` 只交给一个工作者；`zn-outbox` 的策略是 `stately`（最多一个在跑、一个在排），其余是 `exclusive`（上一轮没做完时这一分钟不再排）。就算某一轮跑了两次也不会重复发（去重和占位本来在库里）。
 - 失败按指数退避重试 3 次（30 秒起、最长 10 分钟）；工作者崩了，任务超时（每种 5 至 30 分钟）后交给别人。日志只有数量；出错的说明去掉邮箱和库的密码，不带调用栈（pg-boss 记在库里的也一样）。
+- 看“工作者在、但卡住了”用的三种日志行（2026-12-14，只有队列名和毫秒数）：每做完一轮一行 `{"msg":"job.done", queue, ms}`；一轮跑了 `SLOW` 秒（每种 2 至 10 分钟，都比超时短）还没完时一行 `job.slow`（不打断它）；事件循环被堵住 5 秒以上时一行 `eventloop.stall`（放开以后补写）。AWS 上按这几行数次数告警（`docs/ops.md` 12.7）。`zn-outbox` 一轮最多发 2 分钟（`src/queue.js` 的 `BUDGET`），没发完马上再排一轮接着发：积压时也每轮有 `job.done`，不会被当成卡住、也不会跑过超时。SQLite 的定时器和 `npm run jobs` 的一轮不变（照旧一次发到空）。
 - 任务的数据一律是 `{}`（不带账号编号、邮箱、内容），所以删号和保存期限不用管 pg-boss 的表；做完的任务 3 天后、排着没人领的 1 天后由 pg-boss 删掉。
 - 所有进程的定时设置要一样（每个进程启动时把定时写进库里）。SIGTERM 时先停 pg-boss（做完手上的那一轮，最多 `SHUTDOWN_TIMEOUT_MS`），再关库。
-- 测试：`test/pg-jobs.test.js`（两个工作者同时在跑时每个定时只排一个任务、只跑一次，发件箱每封只发一次；失败重试和退避的设置；跑完五个队列以后扫 pg-boss 的每张表，没有邮箱、账号编号和内容；`npm run db:migrate`、常驻的 `npm run jobs`、网页进程的 `JOBS_IN_WEB=0`/`1`）。`npm run test:pg` 时每个进程的 pg-boss 用自己的 `zt_` schema，停的时候删掉。
+- 测试：`test/pg-jobs.test.js`（两个工作者同时在跑时每个定时只排一个任务、只跑一次，发件箱每封只发一次，每一轮一行 `job.done`；失败重试和退避的设置；卡住的一轮写 `job.slow`、别的队列照常；发件箱积压时一轮一轮地接着发、每封只发一次；跑完五个队列以后扫 pg-boss 的每张表，没有邮箱、账号编号和内容；`npm run db:migrate`、常驻的 `npm run jobs`、网页进程的 `JOBS_IN_WEB=0`/`1`）、`test/job-watch.test.js`（三种日志行，不连库）。`npm run test:pg` 时每个进程的 pg-boss 用自己的 `zt_` schema，停的时候删掉。
 
 ## 目录
 
@@ -194,7 +195,7 @@ SQLite：打开时先设 `busy_timeout`（10 秒）和 `secure_delete`，再建�
 | `tools/hot-queries.js` | 热点语句的清单（PostgreSQL 和 SQLite 两种写法一一对应）：`test/phase0.test.js` 的索引测试和 `tools/pg-scale.js explain` 共用 |
 | `tools/sqlite-constructs.js` | 列出 `src/store.js`、`src/store/sqlite/*.js`（新加的块自动算进来）、`tools/backup.js` 里的 SQLite 专用写法（“文件:行”；对应的 PostgreSQL 写法见 `src/store-pg.js` 开头）。`--write` 重写 `src/store.js` 开头的清单；`test/store-async.test.js` 把 `src/store.js` 开头和 `docs/TODO.md` 第 20 条的清单按种类取出每个位置，和现扫的逐条比（条数、位置、先后），整段文字也要和生成的一样 |
 | `Dockerfile`、`.dockerignore`、`compose.yaml`、`deploy/` | 容器镜像（默认是正式用的；`--target loadtest` 多带压测工具）、单台虚拟机上的部署（应用 + Caddy 的 HTTPS）、Caddy 的设置、环境变量的样板 `deploy/env.example`（见 `docs/ops.md`） |
-| `deploy/aws/` | AWS 上的部署（Terraform）：模块 `modules/zairyu`（VPC、KMS 多区域密钥、RDS PostgreSQL 16、Secrets Manager、ECR、ECS Fargate 的 web 和 worker、ALB、告警、预算），三个环境 `envs/prod`（东京，备份和副本密钥在大阪）、`envs/loadtest`（云上压测，用完删）、`envs/osaka-drill`（大阪恢复演练），状态桶 `bootstrap/`，运维脚本（`run-task.sh`、`build-image.sh`、`secret.sh`、`loadtest.sh`、`fetch-rds-ca.sh`）和镜像里的 RDS 根证书包 `ca/`。步骤见 `docs/ops.md` 第 12 节；`test/deploy-aws.test.js` 守住保存期限、加密、区域等设置 |
+| `deploy/aws/` | AWS 上的部署（Terraform）：模块 `modules/zairyu`（VPC、KMS 多区域密钥、RDS PostgreSQL 16、Secrets Manager、ECR、ECS Fargate 的 web 和 worker、ALB、告警、预算），三个环境 `envs/prod`（东京，备份和副本密钥在大阪）、`envs/loadtest`（云上压测，用完删）、`envs/osaka-drill`（大阪恢复演练），状态桶 `bootstrap/`，运维脚本（`run-task.sh`、`build-image.sh`、`secret.sh`、`loadtest.sh`、`fetch-rds-ca.sh`）和镜像里的 RDS 根证书包 `ca/`。步骤见 `docs/ops.md` 第 12 节；`test/deploy-aws.test.js` 守住保存期限、加密、区域等设置。`lambda/` 是两个检查用的小函数（大阪的外部拨测 `uptime-probe`、东京的 PITR 落后 `backup-lag`，只用 Lambda 运行时自带的 AWS SDK），`node deploy/aws/lambda/build.mjs` 打成和源码一起提交的 zip（打包是定的，`test/deploy-aws-lambda.test.js` 查一致，并换掉 SDK 测两个函数） |
 | `src/fake-llm.js` | 云上压测用的假模型（`LOADTEST_FAKE_LLM=1`，只有 `DEPLOY_ENV=loadtest` 能开；`tools/loadtest.js --serve` 也用它） |
 | `test/ops.test.js`、`test/web-source.js` | 上线准备的测试（响应头、CSP、缓存、存活和就绪、停机收尾、请求日志、备份、部署文件）；读网页源码（HTML 加上它引用的脚本）的测试工具 |
 | `test/security-audit.test.js` | 2026-11-28 只读安全检查那 6 条的回归测试（限流、跨站写请求、冷静期、提示注入和改数据要确认） |

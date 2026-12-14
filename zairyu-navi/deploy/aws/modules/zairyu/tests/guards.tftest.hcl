@@ -46,6 +46,10 @@ variables {
   alb_internal             = false
   allow_plain_http         = false
   alb_xff_mode             = "append"
+  uptime_probe             = true
+  backup_lag_check         = true
+  job_stall_alarms         = true
+  alarm_emails_p1          = ["ops-p1@example.jp"]
 }
 
 run "prod_ok" {
@@ -98,6 +102,126 @@ run "prod_ok" {
     condition     = !contains(local.bootstrap_env[*].name, "LOADTEST_STATS_GRANTS")
     error_message = "正式环境建账号时不给 migrator 看统计的权限"
   }
+  # 外部拨测：大阪的 Lambda 每分钟打 https://域名/api/ready，连续 3 分钟不通（或缺数据）发大阪的 P1 主题；服务个数是 0 时不发通知
+  assert {
+    condition     = length(aws_lambda_function.probe) == 1 && aws_lambda_function.probe[0].runtime == "nodejs24.x" && aws_lambda_function.probe[0].environment[0].variables.PROBE_BASE_URL == "https://navi.example.jp" && aws_lambda_function.probe[0].reserved_concurrent_executions == 1 && aws_lambda_function.probe[0].timeout == 30
+    error_message = "拨测的函数：Node.js 24、打正式的域名、同一时间最多一个、30 秒超时"
+  }
+  assert {
+    condition     = aws_cloudwatch_event_rule.probe[0].schedule_expression == "rate(1 minute)" && aws_lambda_function_event_invoke_config.probe[0].maximum_retry_attempts == 0 && aws_lambda_permission.probe[0].principal == "events.amazonaws.com"
+    error_message = "拨测每分钟一次，没跑成不重跑，只让定时规则叫"
+  }
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.probe_ready[0].metric_name == "ProbeOk" && aws_cloudwatch_metric_alarm.probe_ready[0].dimensions.Check == "ready" && aws_cloudwatch_metric_alarm.probe_ready[0].period == 60 && aws_cloudwatch_metric_alarm.probe_ready[0].evaluation_periods == 3 && aws_cloudwatch_metric_alarm.probe_ready[0].datapoints_to_alarm == 3 && aws_cloudwatch_metric_alarm.probe_ready[0].treat_missing_data == "breaching" && !aws_cloudwatch_metric_alarm.probe_ready[0].actions_enabled
+    error_message = "拨测的告警：/api/ready 连续 3 分钟不通或缺数据；web 个数是 0 时不发通知"
+  }
+  assert {
+    condition     = length(aws_cloudwatch_metric_alarm.probe_ready[0].alarm_actions) == 1 && length(aws_sns_topic_subscription.probe_p1) == 1 && aws_cloudwatch_log_group.probe[0].retention_in_days <= 60
+    error_message = "拨测的告警发大阪的 P1 主题（订阅 P1 的邮箱），日志最多 60 天（发哪个主题由 test/deploy-aws.test.js 按文字查）"
+  }
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.cert_expiry[0].namespace == "AWS/CertificateManager" && aws_cloudwatch_metric_alarm.cert_expiry[0].threshold == 30
+    error_message = "证书剩不到 30 天 P2"
+  }
+  # PITR 落后：主库 15 分钟 P1、大阪 60 分钟 P2，缺数据都算
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.pitr_lag[0].threshold == 900 && aws_cloudwatch_metric_alarm.pitr_lag[0].treat_missing_data == "breaching" && aws_cloudwatch_metric_alarm.pitr_lag[0].metric_name == "PrimaryRestoreLagSeconds"
+    error_message = "主库的 PITR 落后 15 分钟以上（或缺数据）P1"
+  }
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.replica_lag[0].threshold == 3600 && aws_cloudwatch_metric_alarm.replica_lag[0].treat_missing_data == "breaching"
+    error_message = "大阪的备份落后 60 分钟以上（或缺数据）P2"
+  }
+  assert {
+    condition     = aws_lambda_function.backup_lag[0].environment[0].variables.DB_INSTANCE_ID == "zairyu-prod" && aws_lambda_function.backup_lag[0].environment[0].variables.REPLICA_REGION == "ap-northeast-3" && aws_cloudwatch_event_rule.backup_lag[0].schedule_expression == "rate(5 minutes)" && aws_cloudwatch_log_group.backup_lag[0].retention_in_days <= 60
+    error_message = "PITR 的检查：看正式的库和大阪的备份，每 5 分钟，日志最多 60 天"
+  }
+  # worker 卡住：四个定时的队列各一条（每分钟的 10 分钟，展示费 2 小时），一轮太久、事件循环被堵各一条；worker 个数是 0 时缺数据不算
+  assert {
+    condition     = keys(aws_cloudwatch_metric_alarm.job_stalled) == ["zn-billing", "zn-maintain", "zn-notify", "zn-outbox"] && aws_cloudwatch_metric_alarm.job_stalled["zn-notify"].period * aws_cloudwatch_metric_alarm.job_stalled["zn-notify"].evaluation_periods == 600 && aws_cloudwatch_metric_alarm.job_stalled["zn-billing"].period == 3600 && aws_cloudwatch_metric_alarm.job_stalled["zn-outbox"].treat_missing_data == "notBreaching"
+    error_message = "每个定时的队列一条“多久没做完”的告警"
+  }
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.job_done["zn-outbox"].pattern == "{ ($.msg = \"job.done\") && ($.queue = \"zn-outbox\") }" && aws_cloudwatch_log_metric_filter.job_done["zn-outbox"].log_group_name == "/zairyu/zairyu-prod/worker"
+    error_message = "按 worker 日志里的 job.done 数"
+  }
+  assert {
+    condition     = keys(aws_cloudwatch_metric_alarm.hang) == ["eventloop-stall", "job-slow"] && length(aws_cloudwatch_metric_alarm.remind_stalled) == 0
+    error_message = "job.slow、eventloop.stall 各一条；没开提醒时没有 zn-remind 的告警"
+  }
+}
+
+# 上线以后（web、worker 都在跑）：拨测和 PITR 的告警发通知，worker 卡住的告警缺数据也算；提醒每小时一次时有 zn-remind 的告警
+run "prod_live_monitors" {
+  command = plan
+  variables {
+    web_desired_count    = 2
+    worker_desired_count = 1
+    app_env              = { REMINDERS_ENABLED = "1" }
+  }
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.probe_ready[0].actions_enabled && aws_cloudwatch_metric_alarm.pitr_lag[0].actions_enabled && aws_cloudwatch_metric_alarm.replica_lag[0].actions_enabled
+    error_message = "上线以后拨测和 PITR 的告警发通知"
+  }
+  assert {
+    condition     = alltrue([for a in aws_cloudwatch_metric_alarm.job_stalled : a.treat_missing_data == "breaching"]) && aws_cloudwatch_metric_alarm.remind_stalled[0].treat_missing_data == "breaching"
+    error_message = "worker 在跑时一行日志都没有也算卡住"
+  }
+  assert {
+    condition     = length(aws_cloudwatch_metric_alarm.remind_stalled) == 1 && aws_cloudwatch_metric_alarm.remind_stalled[0].period * aws_cloudwatch_metric_alarm.remind_stalled[0].evaluation_periods == 86400
+    error_message = "提醒（日本时间 9 点到 23 点每小时）24 小时没做完一轮就告警"
+  }
+}
+
+# 提醒一天只跑一个小时（每天一次）时不建 zn-remind 的告警（24 个整点小时的窗口会在那一刻前后误报）
+run "remind_once_a_day_no_alarm" {
+  command = plan
+  variables {
+    app_env = { REMINDERS_ENABLED = "1", REMINDER_INTERVAL_MIN = "1440" }
+  }
+  assert {
+    condition     = length(aws_cloudwatch_metric_alarm.remind_stalled) == 0
+    error_message = "一天只跑一次的提醒不建告警"
+  }
+}
+
+run "prod_without_monitors_refused" {
+  command = plan
+  variables {
+    uptime_probe = false
+  }
+  expect_failures = [terraform_data.guards]
+}
+
+run "prod_without_job_alarms_refused" {
+  command = plan
+  variables {
+    job_stall_alarms = false
+  }
+  expect_failures = [terraform_data.guards]
+}
+
+# 拨测要在另一个区域跑（大阪的副本密钥加密它的日志和主题）：不复制备份的环境开不了
+run "probe_without_osaka_refused" {
+  command = plan
+  variables {
+    environment              = "drill"
+    name                     = "zairyu-drill"
+    db_multi_az              = false
+    db_backup_retention_days = 1
+    backup_replication       = false
+    db_deletion_protection   = false
+  }
+  expect_failures = [terraform_data.guards]
+}
+
+run "replica_lag_threshold_out_of_range_refused" {
+  command = plan
+  variables {
+    replica_lag_alarm_minutes    = 5
+    monitor_reserved_concurrency = 0
+  }
+  expect_failures = [var.replica_lag_alarm_minutes, var.monitor_reserved_concurrency]
 }
 
 run "prod_without_certificate_refused" {
@@ -212,6 +336,9 @@ run "loadtest_ok" {
     assistant_enabled        = false
     fake_llm                 = true
     loadtest_image_tag       = "lt-0123456789ab"
+    uptime_probe             = false
+    backup_lag_check         = false
+    job_stall_alarms         = false
   }
   assert {
     condition     = local.app_environment.LOADTEST_FAKE_LLM == "1" && local.app_environment.DEPLOY_ENV == "loadtest" && !contains(keys(local.web_secrets), "ANTHROPIC_API_KEY")
@@ -234,6 +361,10 @@ run "loadtest_ok" {
     condition     = length(aws_cloudwatch_metric_alarm.db_cpu_credits) == 0
     error_message = "db.m7g 不是突发型，没有 CPU 积分的告警"
   }
+  assert {
+    condition     = length(aws_lambda_function.probe) == 0 && length(aws_lambda_function.backup_lag) == 0 && length(aws_cloudwatch_metric_alarm.job_stalled) == 0 && length(aws_cloudwatch_metric_alarm.hang) == 0 && length(aws_sns_topic.probe_p1) == 0
+    error_message = "压测环境没有拨测、PITR 的检查和 worker 卡住的告警"
+  }
 }
 
 run "loadtest_fake_llm_with_real_key_refused" {
@@ -250,6 +381,7 @@ run "loadtest_fake_llm_with_real_key_refused" {
     allow_plain_http         = true
     fake_llm                 = true
     assistant_enabled        = true
+    uptime_probe             = false
   }
   expect_failures = [terraform_data.guards]
 }
@@ -266,6 +398,7 @@ run "public_plain_http_refused" {
     domain_name              = ""
     alb_internal             = false
     allow_plain_http         = true
+    uptime_probe             = false
   }
   expect_failures = [terraform_data.guards, aws_lb_listener.http]
 }
