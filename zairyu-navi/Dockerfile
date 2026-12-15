@@ -44,7 +44,7 @@ CMD ["node", "src/server.js"]
 
 # 压测用（docs/loadtest-2026-12.md 第 7 节、deploy/aws/loadtest.sh）：同一个镜像加上灌合成数据、看语句和发压的工具。正式环境不用这个目标
 FROM app AS loadtest
-COPY tools/gen-dataset.js tools/pg-scale.js tools/hot-queries.js tools/loadtest.js ./tools/
+COPY tools/gen-dataset.js tools/dataset-check.js tools/pg-scale.js tools/hot-queries.js tools/loadtest.js ./tools/
 
 # 默认的构建目标：正式用的（和上面 app 一样，不带压测工具）
 FROM app

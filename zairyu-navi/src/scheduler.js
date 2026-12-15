@@ -27,6 +27,31 @@ const jstHour = (ms) => new Date(ms + 9 * 60 * 60 * 1000).getUTCHours();
 // 这几天该发哪一档：当天 0，前一天 1，还剩 2 到 7 天都算“7 天前”那一档（中途才打开提醒、或停机几天后恢复，补发一封而不是三封）
 const stageOf = (daysLeft) => (daysLeft === 0 ? 0 : daysLeft === 1 ? 1 : 7);
 
+// 一个账号的引擎算出的、会发邮件的全部提醒（不看日期远近）：{ rkey, due, tag, txt, src, dl }，按日期排好。
+// 下面的 itemsOf 从这里取 0 到 7 天内的；tools/gen-dataset.js 也用它给合成账号算提醒记录（rkey 和定时任务算的一样）。
+function mailableOf(eng) {
+  const out = [], seen = new Set();
+  for (const r of eng.reminders()) {
+    if (!TAGS.has(r.tag) || NOT_A_DEADLINE.test(r.txt)) continue;
+    const rkey = rkeyOf(r.tag, r.txt);
+    if (seen.has(rkey + r.date)) continue; // 同一件事记了两次（例如同一天的两条相同事件）只算一条
+    seen.add(rkey + r.date);
+    // 邮件里用不分在留资格的说明和依据（规则里有 mail 的用 mail）；去重用的 rkey 仍按页面上的那句话算
+    out.push({ rkey, due: r.date, tag: r.tag, txt: r.mail || r.txt, src: (r.mail ? r.msrc || r.src : r.src) || null, dl: !!r.dl });
+  }
+  return out; // 引擎已按日期排好
+}
+// 这个账号的引擎在 ms 这一刻 0 到 7 天内到期、要发邮件的提醒
+function itemsOf(eng, ms) {
+  const today = jstDayMs(ms), out = [];
+  for (const r of mailableOf(eng)) {
+    const daysLeft = Math.round((Date.parse(r.due + 'T00:00:00Z') - today) / DAY);
+    if (!(daysLeft >= 0 && daysLeft <= STAGES[0])) continue;
+    out.push({ rkey: r.rkey, due: r.due, daysLeft, stage: stageOf(daysLeft), txt: r.txt, src: r.src, dl: r.dl });
+  }
+  return out;
+}
+
 // opts：{ store, appUrl（字符串或返回字符串的函数）, clock（毫秒时间）, now（固定的“今天”，测试用）, batch（一页几个账号，默认 500）, concurrency（同时排几封，默认 4） }
 function createScheduler(opts) {
   const store = opts.store;
@@ -36,20 +61,6 @@ function createScheduler(opts) {
 
   // 这个账号眼下 0 到 7 天内到期的提醒。办完的任务、删掉的事件、改过的日期，引擎算出来就已经没有了。
   async function dueItems(u, ms) { return itemsOf(await engineFor(store, u, ms), ms); }
-  function itemsOf(eng, ms) {
-    const today = jstDayMs(ms), out = [], seen = new Set();
-    for (const r of eng.reminders()) {
-      if (!TAGS.has(r.tag) || NOT_A_DEADLINE.test(r.txt)) continue;
-      const daysLeft = Math.round((Date.parse(r.date + 'T00:00:00Z') - today) / DAY);
-      if (!(daysLeft >= 0 && daysLeft <= STAGES[0])) continue;
-      const rkey = rkeyOf(r.tag, r.txt);
-      if (seen.has(rkey + r.date)) continue; // 同一件事记了两次（例如同一天的两条相同事件）只算一条
-      seen.add(rkey + r.date);
-      // 邮件里用不分在留资格的说明和依据（规则里有 mail 的用 mail）；去重用的 rkey 仍按页面上的那句话算
-      out.push({ rkey, due: r.date, daysLeft, stage: stageOf(daysLeft), txt: r.mail || r.txt, src: (r.mail ? r.msrc || r.src : r.src) || null, dl: !!r.dl });
-    }
-    return out; // 引擎已按日期排好
-  }
   const render = (items, target) => TEXTS.reminder(items, appUrl(), appUrl() + '/api/unsubscribe?t=' + encodeURIComponent(target.unsubToken));
 
   // 另一个进程正占着库、等了也没等到（SQLite 报 locked 或 busy）：这个账号再试两次，还不行才算出错
@@ -145,7 +156,7 @@ function startReminderTimer(cfg, run, deps) {
   return { tick, stop() { stopped = true; handles.forEach((h) => ct(h)); } };
 }
 
-module.exports = { createScheduler, startReminderTimer, STAGES, jstHour };
+module.exports = { createScheduler, startReminderTimer, STAGES, jstHour, itemsOf, mailableOf, rkeyOf, stageOf, jstDayMs };
 
 // npm run remind：跑一轮，把到时间的邮件发掉，然后退出。给 cron 用；和正在运行的服务器用同一个数据库文件也不会重复发。
 if (require.main === module) {

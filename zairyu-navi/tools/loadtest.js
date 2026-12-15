@@ -13,7 +13,8 @@
 //     给了 BASE=地址1,地址2… 时不起，轮流打这几台已经起好的服务器，例如云上的应用机，这时没有网页进程的 CPU 和连接池的数字，限流要 TRUST_PROXY=1 才按假的来源地址分散），
 //     请求轮流打到各个进程（相当于前面有负载均衡）。网页进程里的助手接一个假的模型（固定延迟 FAKE_LLM_MS，默认 800 毫秒，不花钱、不连外网），
 //     TRUST_PROXY=1，每个请求带一个假的来源地址（X-Forwarded-For: 10.x.x.x），按来源地址的限流和真实的多用户一样分散。
-//   - 登录的是合成库里的账号（synthUser(SYNTH_SEED, i) 算出编号和令牌），按容量模型的月活 30% 挑出 POOL 个（默认 20000）。
+//   - 登录的是合成库里的账号（synthUser(SYNTH_SEED, i) 算出编号和令牌），从最近 30 天活跃的账号里（约 30%，和生成数据时同一个规则，含 1% 的重度用户）挑出 POOL 个（默认 20000）；
+//     每个请求挑哪个账号按来的次数加权（重度用户来的次数是别人的 5 倍，挑到的机会也是 5 倍：挑到的账号里约 3%，按账号的请求里约 14%）。
 //   - 请求的组成（按权重，见 SYNTH_MIX；读约 80%、写约 20%）：打开页面和静态文件、路线、提醒、判断、永驻体检、选方案、缴费记录、事件、
 //     咨询列表、对话记录、邮箱；保存进度、改概况、完成任务、记事件再删、记一期缴费、开关提醒、发一条咨询、问助手一句（假模型）、找回登录要验证码。
 //   - CONCURRENCY 可以写成一串（例如 10,20,40,80）：一级一级加，每级 DURATION 秒；某一级 p95 超过 P95_LIMIT（默认 300 毫秒）或出现非 2xx 就停。
@@ -91,8 +92,10 @@ async function driveLevel(ctx, conc, endMs) {
   const baseOf = () => bases[(rr++) % bases.length];
   const call = caller(stats, () => ({ 'x-forwarded-for': fakeIp() }));
   const U = (u) => '/api/users/' + u.id;
-  const randUser = () => users[Math.floor(Math.random() * users.length)];
-  const randMailUser = () => mailUsers[Math.floor(Math.random() * mailUsers.length)] || randUser();
+  // 按“来的次数”挑：重度用户每段来的次数是别人的 HEAVY_VISITS 倍（tools/gen-dataset.js），挑到的机会也是那么多倍（u.w；没有 w 的算 1）
+  const weighted = (list) => { const ix = []; list.forEach((u, k) => { for (let j = 0; j < (u.w || 1); j++) ix.push(k); }); return () => list[ix[Math.floor(Math.random() * ix.length)]]; };
+  const randUser = weighted(users), randMail = mailUsers.length ? weighted(mailUsers) : null;
+  const randMailUser = () => (randMail ? randMail() : randUser());
   // [名称, 权重, 做法]。权重按“每次打开网站调几个接口”的比例定（容量模型：页面 + 路线 + 提醒是每次都有的，写约两成）
   const MIX = [
     ['GET /', 4, () => call('GET /', 'GET', baseOf(), '/')],
@@ -248,7 +251,7 @@ function serve() {
 
 async function synth() {
   const pg = require('pg');
-  const { synthUser } = require('./gen-dataset');
+  const { synthUser, traitsOf, HEAVY_VISITS } = require('./gen-dataset');
   const N = num('SYNTH_USERS', 0, 1, 5000000), SEED = num('SYNTH_SEED', 1, 1, 1e9), SERVERS = num('SERVERS', 1, 1, 16);
   const DURATION = num('DURATION', 20, 1, 3600), POOL = num('POOL', 20000, 10, 1000000), P95_LIMIT = num('P95_LIMIT', 300, 1, 100000), GEN_THREADS = num('GEN_THREADS', 1, 1, 16);
   const levels = String(env.CONCURRENCY || '20').split(',').map((x) => Number(x.trim()));
@@ -257,14 +260,20 @@ async function synth() {
   const db = new pg.Client({ connectionString: env.DATABASE_URL, application_name: 'zairyu-navi-loadtest' });
   await db.connect();
   const hasPss = (await db.query("SELECT 1 FROM pg_extension WHERE extname='pg_stat_statements'")).rowCount > 0;
-  // 账号：按月活 30% 挑（第 i 个账号是不是“这个月活跃的”由 i 决定，每次跑都一样），再查哪些绑了邮箱（开关提醒、要验证码只用这些）
+  // 账号：只挑最近 30 天活跃的（和 tools/gen-dataset.js 生成数据时同一个规则 traitsOf(…).activeNow：约 30%，含最近 30 天注册的和重度用户，
+  // 所以挑出来的账号里重度用户的比例和这个月活跃的人里一样）；按一个固定的乱序挑，每次跑都一样。再查哪些绑了邮箱（开关提醒、要验证码只用这些）
   const users = [], seen = new Set();
   for (let k = 0; users.length < POOL && k < N; k++) {
     const i = Number((BigInt(k) * 2654435761n) % BigInt(N));
     if (seen.has(i)) continue;
     seen.add(i);
-    if ((i * 7919) % 100 < 30) users.push(Object.assign(synthUser(SEED, i), { i }));
+    const tr = traitsOf(SEED, N, i);
+    if (tr.activeNow) users.push(Object.assign(synthUser(SEED, i), { i, heavy: tr.heavy, w: tr.heavy ? HEAVY_VISITS : 1 }));
   }
+  if (users.length < POOL) console.error('压测：最近 30 天活跃的账号只有 ' + users.length + ' 个，不够 POOL=' + POOL + '（全用上了）');
+  const heavyUsers = users.filter((u) => u.heavy).length;
+  // 重度用户占请求的比例（按来的次数挑，见 driveLevel 的 randUser）
+  const heavyShare = +(heavyUsers * HEAVY_VISITS / (users.length + heavyUsers * (HEAVY_VISITS - 1)) * 100).toFixed(1);
   const withMail = new Map((await db.query('SELECT user_id, email FROM user_emails WHERE user_id = ANY($1) AND bounced_at IS NULL', [users.map((u) => u.id)])).rows.map((r) => [r.user_id, r.email]));
   for (const u of users) u.email = withMail.get(u.id) || null;
   const mailUsers = users.filter((u) => u.email);
@@ -323,7 +332,7 @@ async function synth() {
         maxConns, maxActive, pool: pool.map((x) => ({ waits: x.n, p50: +x.p50.toFixed(2), p95: +x.p95.toFixed(2), max: +x.max.toFixed(1), maxWaiting: x.maxWaiting })), dbMsPerReq, top };
       results.push(level);
       if (env.JSON !== '1') {
-        console.log('\n并发 ' + CONC + '，' + level.secs + ' 秒；' + (bases.length ? bases.length + ' 个地址（BASE）' : SERVERS + ' 个网页进程') + '；合成库 ' + N + ' 个账号（挑了 ' + users.length + ' 个，' + mailUsers.length + ' 个绑了邮箱）');
+        console.log('\n并发 ' + CONC + '，' + level.secs + ' 秒；' + (bases.length ? bases.length + ' 个地址（BASE）' : SERVERS + ' 个网页进程') + '；合成库 ' + N + ' 个账号（挑了 ' + users.length + ' 个，' + mailUsers.length + ' 个绑了邮箱，' + heavyUsers + ' 个重度用户、占按账号的请求约 ' + heavyShare + '%）');
         console.log(table(rows, sum));
         console.log('CPU（核）：PostgreSQL ' + level.pgCores + '，网页进程 ' + level.appCores + '，压测进程 ' + level.genCores + '（' + GEN_THREADS + ' 个线程）；库的连接最多 ' + maxConns + '（同时在执行的最多 ' + maxActive + '）');
         if (level.genSaturated) console.log('（压测进程快用满了 ' + GEN_THREADS + ' 个线程：这一级的数字偏低，加 GEN_THREADS 再跑）');
@@ -337,7 +346,7 @@ async function synth() {
     await Promise.all(procs.filter((p) => p.ch).map((p) => new Promise((ok) => { p.ch.once('exit', ok); p.ch.send('stop'); setTimeout(() => { try { p.ch.kill('SIGKILL'); } catch (e) { /* 已经退出 */ } }, 8000).unref(); })));
     await db.end();
   }
-  const out = { at: new Date().toISOString(), node: process.version, cpus: os.cpus().length, cpu: (os.cpus()[0] || {}).model, synthUsers: N, servers: bases.length || SERVERS, base: bases.length ? 'BASE' : '子进程', reniced: procs.every((p) => p.reniced), durationSec: DURATION, levels: results };
+  const out = { at: new Date().toISOString(), node: process.version, cpus: os.cpus().length, cpu: (os.cpus()[0] || {}).model, synthUsers: N, pool: users.length, heavyInPool: heavyUsers, heavyRequestPct: heavyShare, servers: bases.length || SERVERS, base: bases.length ? 'BASE' : '子进程', reniced: procs.every((p) => p.reniced), durationSec: DURATION, levels: results };
   if (env.JSON === '1') console.log(JSON.stringify(out, null, 2));
   if (env.OUT) fs.writeFileSync(env.OUT, JSON.stringify(out, null, 1));
   if (results.some((r) => r.total.bad)) process.exitCode = 1;

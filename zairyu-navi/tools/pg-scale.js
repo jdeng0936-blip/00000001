@@ -9,7 +9,8 @@
 //       按顺序各跑一次（--only 可以重复写同一个，也可以写 purge、retention 把清理和保存期限分开跑）：清理和保存期限（jobs.maintain）、提醒（scheduler.runOnce）、新咨询通知、展示费、发件箱（假的发信，只记数）。
 //       每个任务：用时、返回的数量、改了几行（pg_stat_user_tables 前后的差）、跑的时候每 0.2 秒看一次锁：
 //       任务自己的连接拿着几把锁、有没有别的连接在等锁（压测时同时有网页请求）。--undo-remind：提醒跑完把它这次排的邮件和记录删掉（前后对比时用）。
-//   REMIND_CONCURRENCY、REMIND_BATCH 照 src/scheduler.js 的说明传给提醒任务。
+//   REMIND_CONCURRENCY、REMIND_BATCH 照 src/scheduler.js 的说明传给提醒任务。REMIND_AT（ISO 时刻）：提醒这一轮按这个时刻算（scheduler.runOnce(at)），
+//   例如合成数据用 --now 生成在某个高峰日的日本时间 9 点之前，REMIND_AT 写那天 9 点，量“一天里的第一轮”；不写按现在。
 const pg = require('pg');
 const path = require('node:path');
 const { HOT, JOBS } = require('./hot-queries');
@@ -32,7 +33,7 @@ async function sample(c) {
   const ch = await one('SELECT code_hash, email, user_id FROM email_challenges LIMIT 1');
   const bucket = (await one('SELECT bucket FROM rate_events LIMIT 1')).bucket || 'x';
   const pageIds = (await c.query("SELECT user_id FROM user_emails WHERE remind_opt_in_at IS NOT NULL AND bounced_at IS NULL AND user_id>'8' ORDER BY user_id LIMIT 500")).rows.map((r) => r.user_id);
-  // 删号时清限流记录：库里真有的一个哈希（key 的第一个哈希；合成数据的 key 是 md5，照样走同一个索引）
+  // 删号时清限流记录：库里真有的一个哈希（key 的第一个哈希；合成数据的 key 和正式的一样是 sha256，2026-12-15 起）
   const rateHash = (await one("SELECT substr(bucket, strpos(bucket, ':') + 1, 64) AS h FROM rate_events LIMIT 1")).h || 'x';
   // 展示费：账单最多的那家服务商
   const billingProvider = (await one('SELECT provider_id AS id FROM invoices GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 1')).id || 'none';
@@ -127,7 +128,7 @@ async function jobs(c, o) {
     maintain: () => maintain(store),
     purge: () => store.purgeExpired(),
     retention: () => store.applyRetention(),
-    remind: () => scheduler.runOnce(),
+    remind: () => scheduler.runOnce(process.env.REMIND_AT || undefined),
     notify: () => notifier.runOnce(),
     billing: async () => { await billing.migrate(); return billing.runOnce(); },
     outbox: async () => { const r = await deliverOutbox(store, sender, { prepare: prepareFor({ scheduler, billing, notifier }) }); return Object.assign(r, { fakeSent: sent }); }

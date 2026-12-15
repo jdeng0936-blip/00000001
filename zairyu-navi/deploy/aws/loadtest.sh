@@ -5,14 +5,15 @@
 #             填随机的连接串和管理员令牌（已经有值的不动，所以 up 可以重跑）。服务个数是 0，还不用镜像
 #   （接着推镜像：./build-image.sh loadtest、./build-image.sh loadtest --loadtest，打印出的 tag 要和 loadtest.tfvars 里的一样）
 #   prepare   确认两个镜像都在仓库里，建账号和库（压测环境另外给 migrator 看统计的权限）、迁移
-#   gen       灌 100 万个合成账号（tools/gen-dataset.js；约 11 分钟、约 12 GB，云上的时间要重量）
+#   gen       灌 100 万个合成账号（tools/gen-dataset.js；本机约 8 分钟、约 12 GB，云上的时间要重量）。“现在”是灌的时刻，后面的 jobs 要在同一个日本日里跑
+#   check     核对合成数据像不像真的（tools/dataset-check.js：时间和主人对得上、提醒记录和定时任务算的一样等，有一项不过任务就失败）
 #   explain   语句的执行计划和用时（tools/pg-scale.js explain）
 #   jobs      定时任务在大库上的用时（tools/pg-scale.js jobs --undo-remind）
 #   run       起 WEB 个网页任务（默认 4）和 1 个 worker，发压的任务（GEN_THREADS 个线程，默认 3）按 CONCURRENCY 一级一级加（POOL=300000，第 7 节第 4 步）
 #   cold      重启数据库（缓存清空）后马上跑一级（COLD_CONCURRENCY，默认 200），和 run 的同一级比
 #   collect   存下数据库和服务的设置、这几个小时数据库、web、worker、发压任务的 CPU 和数据库的连接数
 #   teardown  停掉还在跑的一次性任务，服务个数改成 0，terraform destroy（库、日志、镜像一起删，不留快照）
-#   all       gen explain jobs run cold collect（不含 up、prepare 和 teardown）
+#   all       gen check explain jobs run cold collect（不含 up、prepare 和 teardown）
 # 压测工具都用 migrator 的连接串（应用的表归它；RDS 的主账号读不了这些表），见 modules/zairyu/ecs.tf 的 loadtest。
 # 每一步的输出存在 RESULTS（默认 ./loadtest-results/<UTC 日期>/），一步一个文件（JSON 和表格，没有密钥；合成数据里也没有真人的信息）。
 # 可调的环境变量：USERS（1000000）、WEB（4）、GEN_THREADS（3）、CONCURRENCY（50,100,200,400,800,1200）、DURATION（60 秒一级）、POOL（300000）、
@@ -76,6 +77,8 @@ case "$step" in
     echo "loadtest: 账号、库、表都好了，下一步 ./loadtest.sh gen" >&2 ;;
   gen)
     task gen-dataset 90 -- node tools/gen-dataset.js --users="${USERS:-1000000}" --seed=1 ;;
+  check)
+    task dataset-check 30 -- node tools/dataset-check.js --json ;;
   explain)
     task pg-scale-explain 30 -- node tools/pg-scale.js explain --json ;;
   jobs)
@@ -132,6 +135,6 @@ case "$step" in
     echo "loadtest: 删掉整个压测环境（库、日志、镜像，不留快照）。确认的话下面输入 yes" >&2
     tf destroy -var-file=loadtest.tfvars ;;
   all)
-    for s in gen explain jobs run cold collect; do "$0" "$s"; done ;;
-  *) die "用法：$0 up|prepare|gen|explain|jobs|run|cold|collect|teardown|all（说明在文件开头）" ;;
+    for s in gen check explain jobs run cold collect; do "$0" "$s"; done ;;
+  *) die "用法：$0 up|prepare|gen|check|explain|jobs|run|cold|collect|teardown|all（说明在文件开头）" ;;
 esac
