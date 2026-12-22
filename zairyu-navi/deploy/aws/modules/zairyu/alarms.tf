@@ -86,10 +86,10 @@ locals {
 
   # 日志里的固定说法 → 指标（数次数）→ 告警
   log_alarms = {
-    "chat-daily-cap"   = ["p2", "web", "\"助手全站限额已用完\"", "助手全站限额已用完（CHAT_DAILY_MAX）：今天的助手都答 429 了"]
-    "ai-cost-cap"      = ["p2", "web", "\"助手全站花费上限已到\"", "助手全站花费上限已到（AI_DAILY_USD 或 AI_MONTHLY_USD）"]
-    "job-failed-web"   = ["p2", "web", "{ $.msg = \"job.failed\" }", "定时任务失败（job.failed，网页进程里）"]
-    "job-failed"       = ["p2", "worker", "{ $.msg = \"job.failed\" }", "定时任务失败（job.failed；按退避重试 3 次，docs/ops.md 11.3）"]
+    "chat-daily-cap" = ["p2", "web", "\"助手全站限额已用完\"", "助手全站限额已用完（CHAT_DAILY_MAX）：今天的助手都答 429 了"]
+    "ai-cost-cap"    = ["p2", "web", "\"助手全站花费上限已到\"", "助手全站花费上限已到（AI_DAILY_USD 或 AI_MONTHLY_USD）"]
+    "job-failed-web" = ["p2", "web", "{ $.msg = \"job.failed\" }", "定时任务失败（job.failed，网页进程里）"]
+    "job-failed"     = ["p2", "worker", "{ $.msg = \"job.failed\" }", "定时任务失败（job.failed；按退避重试 3 次，docs/ops.md 11.3）"]
     # 发信商嫌太快（429 等；src/mailer.js）：偶尔一次会自己停几秒再发，不告警；连着 3 次以上、或对方要求停 5 分钟以上才 P2（docs/ops.md 12.10）
     "mail-throttled-web" = ["p2", "web", "{ ($.msg = \"mail.throttled\") && (($.streak >= 3) || ($.pauseMs >= 300000)) }", "发信商一直限流（mail.throttled，网页进程里）：验证码等所有邮件都停着，docs/ops.md 12.10"]
     "mail-throttled"     = ["p2", "worker", "{ ($.msg = \"mail.throttled\") && (($.streak >= 3) || ($.pauseMs >= 300000)) }", "发信商一直限流（mail.throttled）：验证码、提醒等所有邮件都停着，docs/ops.md 12.10"]
@@ -97,8 +97,8 @@ locals {
     "mail-throttled-often-web" = ["p2", "web", "{ $.msg = \"mail.throttled\" }", "30 分钟里被发信商限流超过 3 次（网页进程里）：MAIL_RATE_PER_SEC 设高了，docs/ops.md 12.10"]
     "mail-throttled-often"     = ["p2", "worker", "{ $.msg = \"mail.throttled\" }", "30 分钟里被发信商限流超过 3 次：MAIL_RATE_PER_SEC 设高了，docs/ops.md 12.10"]
     # 今天、明天到期的提醒过了日本时间半夜就不发：按这会儿的快慢发不完时当天就响（src/jobs.js），真的有人没收到时也响（src/mailer.js；零星几封多半是对方的服务器一直拒收，不算）
-    "mail-behind" = ["p2", "worker", "{ $.msg = \"mail.behind\" }", "今天、明天到期的提醒半夜之前发不完（mail.behind）：在发信商的限额以内调高 MAIL_RATE_PER_SEC，docs/ops.md 12.10"]
-    "mail-late"   = ["p2", "worker", "{ ($.msg = \"mail.late\") && ($.n >= 10) }", "有提醒排得太久、过了日子没有发（mail.late），docs/ops.md 12.10"]
+    "mail-behind"      = ["p2", "worker", "{ $.msg = \"mail.behind\" }", "今天、明天到期的提醒半夜之前发不完（mail.behind）：在发信商的限额以内调高 MAIL_RATE_PER_SEC，docs/ops.md 12.10"]
+    "mail-late"        = ["p2", "worker", "{ ($.msg = \"mail.late\") && ($.n >= 10) }", "有提醒排得太久、过了日子没有发（mail.late），docs/ops.md 12.10"]
     "app-start-failed" = ["p1", "web", "\"没有启动\"", "web 启动时报“没有启动”（设置不对，任务在反复重启）"]
   }
   # 默认 5 分钟里出现一次就告警；这里的几条另定：[多长时间（秒）, 超过几次]
