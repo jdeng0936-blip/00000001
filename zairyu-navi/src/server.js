@@ -5,13 +5,13 @@ const path = require('node:path');
 const createEngine = require('./engine');
 const { engineFor: engineOfUser } = require('./state');
 const { createStore, CODE_TTL_MS, PROOF_TTL_MS, KB_GAP_DAYS } = require('./store');
-const { TEXT_NUL_MSG } = require('./store-common');
+const { TEXT_NUL_MSG, PRIO } = require('./store-common');
 
 const { EVENTS_MAX, finishProfilePatch, validateProfilePatch, validateInquiry, validateApplication, assertNoClaims, checkLicense, assertListingText, feeModelOf, LICENSE_RULES, isDate, assertNoSensitive, sensitiveLabel, normalizeEmail, maskEmail, HttpError } = require('./validate');
 const assistant = require('./assistant');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
-const { createSender, deliverOutbox, TEXTS, scrub } = require('./mailer');
+const { createSender, mailConfig, deliverOutbox, TEXTS, scrub } = require('./mailer');
 const { createScheduler, startReminderTimer } = require('./scheduler');
 const { createBilling, billingConfig, prepareFor, CHECK_METHODS, FREE, NO_REG_NO } = require('./billing');
 const { createNotifier, notifyConfig } = require('./notifier');
@@ -241,7 +241,8 @@ function createApp(opts) {
   opts = opts || {};
   // clock：毫秒时间，验证码过期和限流用；测试里可以拨。now 是引擎用的“今天”，两者互不影响。
   const clock = opts.clock || (() => Date.now());
-  const store = opts.store || createStore(opts.dbFile, { clock });
+  // 没给 clock 时不传（PostgreSQL 的发信闸要用数据库的时钟，src/store/pg/mail.js 的 gateUs）
+  const store = opts.store || createStore(opts.dbFile, opts.clock ? { clock } : {});
   // 发件方式：不传就是 outbox（不联网，邮件留在库里）。正式启动时由文件末尾按环境变量建好传进来，测试不会误发真邮件。
   const sender = opts.sender || createSender({});
   const termsVersion = opts.termsVersion || TERMS_VERSION;
@@ -389,7 +390,7 @@ function createApp(opts) {
   // 邮件在响应发出之后再交给发件方式，发得快慢不影响接口的响应时间。
   // 发送那一步自己也要写库，会占住进程几毫秒；找回时邮箱没绑定过就排一行占位（store.enqueuePad），让这一步做的事一样多，
   // 外面的人量紧跟着的下一个请求的快慢，也分不出邮箱绑没绑定过。
-  let delivering = Promise.resolve();
+  let delivering = Promise.resolve(), waiting = 0;
   // 期限提醒邮件的定时任务。这里只建好，不自己定时跑：npm start 按环境变量开定时器，测试直接调 remind()。
   // appUrl：邮件里的链接用的地址（字符串，或返回字符串的函数）；不传就是这个服务器自己监听的端口。
   // ---- 文书准备：行政书士的工作台（/api/provider/inquiries/:id/form...） ----
@@ -511,20 +512,40 @@ function createApp(opts) {
   const applyLimit = opts.applyLimit || APPLY_LIMIT;
   let lastDeliver = { sent: 0, failed: 0, dropped: 0 };
   // 日志里只写错误说明，并把像邮箱的东西换掉
-  const deliver = () => { delivering = delivering.then(() => deliverOutbox(store, sender, { prepare: prepareFor({ scheduler, billing, notifier }) })).then((r) => { lastDeliver = r; return r; }).catch((e) => { if (!closed) console.error('发邮件时出错：' + scrub(e).slice(0, 200)); }); return delivering; };
+  const mailErr = (e) => { if (!closed) console.error('发邮件时出错：' + scrub(e).slice(0, 200)); };
+  // 发信的快慢（src/mailer.js 的 mailConfig）。不传就是一封一封地发、不限速（不读环境变量）
+  const mail = Object.assign({ concurrency: 1, ratePerSec: 0 }, opts.mail || {});
+  // 停机：bulkStop 一开始就停（占下还没发的放回去），urgentStop 到了时限才停（停机时刚回答完的请求排的验证码还是发出去）
+  const bulkStop = new AbortController(), urgentStop = new AbortController();
+  const round = (o) => deliverOutbox(store, sender, Object.assign({ prepare: prepareFor({ scheduler, billing, notifier }), concurrency: mail.concurrency, ratePerSec: mail.ratePerSec, sleep: mail.sleep, log: opts.log || undefined, signal: bulkStop.signal }, o));
+  // 把到时间的全部发一轮，提醒也在内：只给定时任务和测试用，网页请求不调它
+  const deliver = () => { waiting++; delivering = delivering.then(() => round()).then((r) => { lastDeliver = r; return r; }).catch(mailErr).finally(() => { waiting--; }); return delivering; };
+  // 定时器用：上一轮还没发完（高峰日要发几个小时）就不再往后排
+  const deliverIdle = () => (waiting ? delivering : deliver());
+  // 管理员手动“现在跑一轮”之后发信。真实发信时只发到服务商和账单那一档、最多 10 秒：积压的提醒由定时任务发（一分钟内开始），不在网页请求里等几个小时
+  const deliverNow = async () => (sender.dev ? (await deliver()) || lastDeliver : await round({ maxPrio: PRIO.provider, budgetMs: 10000 }).catch((e) => { mailErr(e); return { sent: 0, failed: 0, dropped: 0 }; }));
   // 服务商的定时任务：新咨询通知每次都看，展示费最多每小时跑一轮（两者都可以重复跑，不会重复发）
   let lastBilling = -Infinity;
   const providerTick = async () => { const r = {}; if (clock() - lastBilling >= HOUR) { lastBilling = clock(); r.billing = await billing.runOnce(); } r.notify = await notifier.runOnce(); return r; };
   let closed = false;
-  // 请求里排了邮件（验证码等）时，响应发出去之后马上发一次（不让响应等发信）。kicks：排下了、还没开始的几次
+  // 请求里排了邮件（验证码等）时，响应发出去之后马上发一次（不让响应等发信）。kicks：排下了、还没开始的几次。
+  // 只发最急的一档（验证码、账号安全的通知和占位行）：积压的提醒和服务商的邮件等定时任务，网页进程不会因为一个验证码去发几十万封提醒。
+  // 不排在 deliver() 后面：正在发积压的时候也马上发。同时最多 mail.concurrency 轮，再多的记下来（again），有一轮做完就补一轮
   let kicks = 0;
-  const kick = () => { kicks++; setImmediate(() => { kicks--; if (!closed) deliver(); }); };
+  const kick = () => { kicks++; setImmediate(() => { kicks--; if (!closed) urgent(); }); };
+  const urgents = new Set(); let again = false;
+  const urgent = () => {
+    if (urgents.size >= mail.concurrency) { again = true; return; }
+    const p = round({ maxPrio: PRIO.urgent, concurrency: 1, signal: urgentStop.signal }).catch(mailErr).then(() => { urgents.delete(p); if (again && !closed) { again = false; urgent(); } });
+    urgents.add(p);
+  };
+  const urgentIdle = async () => { while (urgents.size) await Promise.all([...urgents]); };
   // settle：等请求里排下的“马上发一次”做完，不另起一轮，最多等 timeoutMs。测试在读发件箱之前用：
   // 响应先回去，PostgreSQL 上发一轮要几次往返，不等的话测试读到的可能还是“排队中”（SQLite 上几乎是同步做完的）
   const settle = async (timeoutMs) => {
     const end = Date.now() + (timeoutMs || 5000);
     while (kicks > 0 && Date.now() < end) await new Promise((ok) => setImmediate(ok));
-    await Promise.race([delivering, new Promise((ok) => setTimeout(ok, Math.max(0, end - Date.now())).unref())]);
+    await Promise.race([Promise.all([delivering, urgentIdle()]), new Promise((ok) => setTimeout(ok, Math.max(0, end - Date.now())).unref())]);
   };
   // 定期清理和保存期限（src/jobs.js 的 maintain）不在网页请求里做：npm start 每分钟一轮（JOBS_IN_WEB=1 时），或 cron 跑 npm run jobs；PostgreSQL 时是 pg-boss 的 zn-maintain（src/queue.js）
 
@@ -664,11 +685,11 @@ function createApp(opts) {
       return { from, to, rows, total: Object.assign(total, { usd: usd(total.costMicro), cacheReadShare: inTok ? Math.round(total.cacheReadTokens / inTok * 1000) / 1000 : null }), today: { day: jd.day, usd: usd(sp.day) }, month: { from: jd.monthStart, usd: usd(sp.month) },
         caps: { dailyUsd: aiCost.dailyUsd, monthlyUsd: aiCost.monthlyUsd, userDailyUsd: aiCost.userDailyUsd, downgradeModel: aiCost.downgradeModel, downgradeAt: aiCost.downgradeModel ? aiCost.downgradeAt : null }, model: assistant.llmConfig(process.env).model };
     }
-    // 定时提醒的手动入口（管理员令牌）：现在就跑一轮并把到时间的邮件发掉。运维补跑和端到端检查用；跑多少次都不会重复发。
+    // 定时提醒的手动入口（管理员令牌）：现在就跑一轮。本地方式时把到时间的邮件也发掉；真实发信时提醒由定时任务在一分钟内开始发（deliverNow）。运维补跑和端到端检查用；跑多少次都不会重复发。
     if (seg[1] === 'admin' && seg[2] === 'reminders' && seg[3] === 'run' && !seg[4] && m === 'POST') {
       admin(req);
       const r = await scheduler.runOnce();
-      const d = (await deliver()) || lastDeliver;
+      const d = await deliverNow();
       return Object.assign(r, { sent: d.sent, failed: d.failed, dropped: d.dropped });
     }
     // 退订提醒邮件：凭邮件里的链接，不用登录。GET 只显示确认页，什么都不改（邮件服务会预先打开链接，不能因此退订）；POST 才退订。
@@ -763,7 +784,7 @@ function createApp(opts) {
         const x = validateApplication(body || {}, appDeps);
         if (!await store.resubmitApplication(a.id, x, providerTerms)) throw new HttpError(409, '只有被要求修改的申请才能重新提交');
         const mm = TEXTS.applyReceived(a.ref);
-        await store.enqueueMail({ kind: 'notice', to: a.email, subject: mm.subject, body: mm.text });
+        await store.enqueueMail({ kind: 'notice', prio: PRIO.provider, to: a.email, subject: mm.subject, body: mm.text });
         kick();
         return { application: applicantView(await store.getApplication(a.id)) };
       }
@@ -872,7 +893,7 @@ function createApp(opts) {
     if (seg[1] === 'admin' && seg[2] === 'billing' && seg[3] === 'run' && !seg[4] && m === 'POST') {
       admin(req);
       const r = await billing.runOnce(), n = await notifier.runOnce();
-      const d = (await deliver()) || lastDeliver;
+      const d = await deliverNow();
       return Object.assign(r, { notices: n.mails, sent: d.sent, failed: d.failed, dropped: d.dropped });
     }
     if (seg[1] === 'admin' && seg[2] === 'providers') {
@@ -1519,7 +1540,7 @@ function createApp(opts) {
   const shutdown = (o) => {
     if (shutting) return shutting;
     const timeoutMs = (o && o.timeoutMs) || 25000;
-    draining = true;
+    draining = true; bulkStop.abort();
     const wait = (p, ms) => Promise.race([p, new Promise((ok) => { const t = setTimeout(ok, ms); t.unref(); })]);
     shutting = (async () => {
       const closedP = new Promise((ok) => { if (!server.listening) return ok(); server.close(() => ok()); });
@@ -1530,7 +1551,9 @@ function createApp(opts) {
       const forced = inflight;
       if (inflight) server.closeAllConnections();
       await wait(closedP, 1000);
-      await wait(delivering, Math.max(1000, timeoutMs - (Date.now() - t1)));
+      while (kicks > 0) await new Promise((ok) => setImmediate(ok));
+      await wait(Promise.all([delivering, urgentIdle()]), Math.max(1000, timeoutMs - (Date.now() - t1)));
+      if (urgents.size) { urgentStop.abort(); await wait(urgentIdle(), 1000); }
       closed = true;
       try { await store.close(); } catch (e) { /* 已经关了 */ }
       return { forced };
@@ -1538,20 +1561,21 @@ function createApp(opts) {
     return shutting;
   };
   // deliver：现在就把发件箱里到时间的邮件发一轮（定时重试和测试用）；settle：等请求里排下的那一次发完（测试用，见上）；purge：清理过期的验证码等；maintain：purge 加上按保存期限删除（每分钟由 npm start 调，或 npm run jobs）
+  // deliverIdle：同 deliver，但上一轮还没发完就不再排（每分钟的定时器用）
   // remind(at)：跑一轮提醒（at 可以把“现在”定在某个时刻，测试用），只排进发件箱；发出去还要调 deliver()
   // billing、notifier：展示费和新咨询通知；providerTick：每分钟由 npm start 调（通知每次都看，展示费最多每小时一轮）
   // shutdown：停机收尾（见上）；isDraining：是不是正在收尾；ready：建好时开始的老服务商迁移做完（请求都先等它）
   // 以上 deliver、purge、maintain、remind、providerTick 都返回 Promise（store 是异步的接口）
-  return { server, store, sender, deliver, settle, shutdown, isDraining: () => draining, purge: () => store.purgeExpired(), maintain: (o) => maintain(store, o), termsVersion, scheduler, remind: (at) => scheduler.runOnce(at), billing, notifier, providerTick, ready };
+  return { server, store, sender, deliver, deliverIdle, settle, shutdown, isDraining: () => draining, purge: () => store.purgeExpired(), maintain: (o) => maintain(store, o), termsVersion, scheduler, remind: (at) => scheduler.runOnce(at), billing, notifier, providerTick, ready };
 }
 
 module.exports = { createApp, validateProfilePatch, TERMS_VERSION, PROVIDER_TERMS_VERSION, reminderConfig, adminTokens, opsConfig, routeOf, truncateIp, EMAIL_LIMITS, WRITE_LIMITS, SECURITY_HEADERS, limIpOf, chatDailyMaxOf };
 
 if (require.main === module) {
   const port = +process.env.PORT || 8787;
-  let sender, rem, bc, nc, app;
+  let sender, mc, rem, bc, nc, app;
   // 发信、提醒、展示费、新咨询通知的设置不全就不启动，并说清楚缺什么
-  try { sender = createSender(process.env); rem = reminderConfig(process.env, sender); } catch (e) { console.error('邮件发送没有配置好：' + e.message); process.exit(1); }
+  try { sender = createSender(process.env); mc = mailConfig(process.env, sender); rem = reminderConfig(process.env, sender); } catch (e) { console.error('邮件发送没有配置好：' + e.message); process.exit(1); }
   try { bc = billingConfig(process.env, sender); nc = notifyConfig(process.env); adminTokens(process.env.ADMIN_TOKENS); } catch (e) { console.error('服务商相关的设置不对，没有启动：' + e.message); process.exit(1); }
   if (bc.chargeBlocked) console.error('提示：' + NO_REG_NO);
   if (process.env.FORMS_ENABLED !== '0') {
@@ -1573,7 +1597,7 @@ if (require.main === module) {
   if (fake) console.error('提示：压测用的假模型（LOADTEST_FAKE_LLM=1，每句等 ' + fake.delayMs + ' 毫秒）：助手不调用真实的模型');
   // 库文件（有邮箱等个人信息）只给运行服务器的用户读写
   process.umask(0o077);
-  app = createApp({ dbFile: process.env.DB_FILE || path.join(__dirname, '..', 'zairyu.db'), sender, appUrl: rem.appUrl, billing: bc, notify: nc, log: ops.logRequests ? (o) => process.stdout.write(JSON.stringify(o) + '\n') : null, keepAliveTimeoutMs: ops.keepAliveTimeoutMs, proxyRequestId: ops.proxyRequestId, llm: fake ? fakeLlm(fake.delayMs) : undefined });
+  app = createApp({ dbFile: process.env.DB_FILE || path.join(__dirname, '..', 'zairyu.db'), sender, mail: mc, appUrl: rem.appUrl, billing: bc, notify: nc, log: ops.logRequests ? (o) => process.stdout.write(JSON.stringify(o) + '\n') : null, keepAliveTimeoutMs: ops.keepAliveTimeoutMs, proxyRequestId: ops.proxyRequestId, llm: fake ? fakeLlm(fake.delayMs) : undefined });
   app.server.listen(port, () => console.log('在留导航 后端已启动： http://localhost:' + port + ' （数据库：' + (app.store.backend === 'pg' ? 'PostgreSQL' : 'SQLite') + '；邮件：' + sender.name + '；提醒邮件：' + (rem.enabled ? '每 ' + rem.intervalMin + ' 分钟检查一次，日本时间 ' + rem.hour + ' 点以后发' : '定时任务没开') + (app.store.backend === 'pg' ? (jobs.inWeb ? '；定时任务：pg-boss，本进程也领任务' : '；定时任务：pg-boss，由 npm run jobs 领任务（JOBS_IN_WEB=0）') : (jobs.inWeb ? '' : '；定时任务在单独的进程里跑（JOBS_IN_WEB=0）')) + '）'));
   // 每分钟（JOBS_IN_WEB=1，默认）：重试没发出去的邮件，清理过期的验证码和限流记录，按保存期限分批删除
   // 服务商：新咨询通知每分钟看一次，展示费（开账单、付款提醒、过了宽限期不再展示）每小时一轮；日志只有数量和错误说明
@@ -1581,17 +1605,18 @@ if (require.main === module) {
   const providers = async () => { try { const r = await app.providerTick(); if (r.billing && (r.billing.issued || r.billing.reminders || r.billing.hidden)) console.log('展示费：开出 ' + r.billing.issued + ' 张账单，' + r.billing.reminders + ' 封付款提醒，' + r.billing.hidden + ' 封不再展示的告知'); } catch (e) { console.error('服务商定时任务出错：' + scrub(e).slice(0, 200)); } };
   const tidy = async () => { try { const r = await app.maintain(); const t = retentionText(r.retention); if (t) console.log('保存期限：删掉 ' + t); } catch (e) { console.error('清理出错：' + scrub(e).slice(0, 200)); } };
   // 一个接一个做（和改异步之前的顺序一样）：服务商的任务排好的邮件在同一分钟里发出去
-  const minute = async () => { await providers(); app.deliver(); await tidy(); };
+  const minute = async () => { await providers(); app.deliverIdle(); await tidy(); };
   // PostgreSQL（设了 DATABASE_URL）时不用进程里的定时器，交给 pg-boss（src/queue.js）：JOBS_IN_WEB=1 时这个进程也是工作者，0 时不是
   const usePg = app.store.backend === 'pg';
   const timers = jobs.inWeb && !usePg ? [setTimeout(providers, 5000), setInterval(minute, 60 * 1000)] : [];
   timers.forEach((t) => t.unref());
   let remTimer = null, runner = null;
+  const mailStop = new AbortController(); // 停机时让工作者正在发的那一轮不再占新的（src/mailer.js 的 opts.signal）
   if (jobs.inWeb && usePg) {
     const { startJobRunner } = require('./queue');
     const { taskSet } = require('./jobs');
     // 连不上库时多试几次（最多约 4 分钟）；还不行就退出，让容器重启（库都连不上时网页也不就绪）
-    app.ready.then(() => startJobRunner({ rem, tasks: taskSet({ store: app.store, sender, scheduler: app.scheduler, billing: app.billing, notifier: app.notifier, rem }), instanceName: 'zairyu-navi-web', attempts: 8 }))
+    app.ready.then(() => startJobRunner({ rem, tasks: taskSet({ store: app.store, sender, scheduler: app.scheduler, billing: app.billing, notifier: app.notifier, rem, mail: mc, signal: mailStop.signal }), instanceName: 'zairyu-navi-web', attempts: 8 }))
       .then((r) => { runner = r; if (stopping) r.stop(); }, (e) => { console.error('定时任务（pg-boss）起不来：' + scrub(e).slice(0, 200)); process.exit(1); });
   }
   // 提醒邮件（REMINDERS_ENABLED=1 才开）：启动后先看一次，之后每隔 REMINDER_INTERVAL_MIN 分钟看一次；日本时间 REMINDER_HOUR 点之前不发，到点补跑一次。
@@ -1599,7 +1624,7 @@ if (require.main === module) {
   if (rem.enabled && !usePg) {
     // 轮到的时候还没到 REMINDER_HOUR 点，定时器会另外等到那个点再跑一次（src/scheduler.js 的 startReminderTimer）
     remTimer = startReminderTimer(rem, async () => {
-      try { const r = await app.remind(); if (r.mails || r.errors || r.fallbackPages) console.log('提醒邮件：新排了 ' + r.mails + ' 封（' + r.items + ' 条）' + (r.errors ? '，' + r.errors + ' 个账号处理出错' : '') + (r.fallbackPages ? '，' + r.fallbackPages + ' 页改成了逐个读（慢）' : '')); app.deliver(); } catch (e) { console.error('提醒邮件：这一轮出错：' + scrub(e).slice(0, 200)); }
+      try { const r = await app.remind(); if (r.mails || r.errors || r.fallbackPages) console.log('提醒邮件：新排了 ' + r.mails + ' 封（' + r.items + ' 条）' + (r.errors ? '，' + r.errors + ' 个账号处理出错' : '') + (r.fallbackPages ? '，' + r.fallbackPages + ' 页改成了逐个读（慢）' : '')); app.deliverIdle(); } catch (e) { console.error('提醒邮件：这一轮出错：' + scrub(e).slice(0, 200)); }
     });
   }
   // 停机（SIGTERM：docker stop、compose 重新部署；SIGINT：终端里按 Ctrl+C）：先停定时器，不再接新连接，
@@ -1610,6 +1635,7 @@ if (require.main === module) {
     stopping = true;
     console.log(JSON.stringify({ t: new Date().toISOString(), msg: 'shutdown', signal: sig }));
     timers.forEach((t) => clearTimeout(t)); if (remTimer) remTimer.stop();
+    mailStop.abort();
     // pg-boss：不再领新任务，手上的那一轮做完（最多 SHUTDOWN_TIMEOUT_MS），再关数据库
     (runner ? runner.stop({ timeoutMs: ops.shutdownTimeoutMs }) : Promise.resolve()).then(() => app.shutdown({ timeoutMs: ops.shutdownTimeoutMs })).then((r) => {
       console.log(JSON.stringify({ t: new Date().toISOString(), msg: 'stopped', forced: r.forced }));

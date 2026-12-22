@@ -2,7 +2,7 @@
 // EXPLAIN ANALYZE，看实际用时）用同一份。每项是 [PostgreSQL 的写法, SQLite 的写法, 参数]：
 // - 两种写法是同一句（SQLite 按 rowid 排序、按批删的几句在 PG 换成 seq 和主键），必须一一对应；改 store 里的语句时两边一起改。
 // - 参数是 tools/pg-scale.js 里 sample 的键名（在大库上取一个真实的账号、咨询、截止时间…），只给 PG 的 EXPLAIN ANALYZE 用。
-const { rateHashWhere, RETENTION_TABLES, RETENTION_PICKS } = require('../src/store-common');
+const { rateHashWhere, RETENTION_TABLES, RETENTION_PICKS, PRIO, PRIO_LAST, pickSql, pickAnySql, staleSql, dueSql } = require('../src/store-common');
 const { retentionSql: PG_RET } = require('../src/store/pg/maintenance');
 const { retentionSql: SQLITE_RET } = require('../src/store/sqlite/maintenance');
 
@@ -53,9 +53,11 @@ const HOT = [
   ['SELECT COUNT(*) AS n FROM inquiries WHERE provider_id=$1 AND created_at>=$2 AND created_at<=$3', 'SELECT COUNT(*) AS n FROM inquiries WHERE provider_id=? AND created_at>=? AND created_at<=?', ['provider', 'monthAgo', 'nowIso']],
   ['SELECT id FROM email_challenges WHERE code_hash=$1 AND purpose=$2 AND user_id=$3 AND email=$4 AND used_at IS NULL AND expires_at>$5',
     'SELECT id FROM email_challenges WHERE code_hash=? AND purpose=? AND user_id=? AND email=? AND used_at IS NULL AND expires_at>?', ['codeHash', 'purpose', 'user', 'email', 'nowIso']],
-  ["SELECT id FROM outbox WHERE user_id=$1 AND kind='reminder' AND status='queued' ORDER BY seq", "SELECT id FROM outbox WHERE user_id=? AND kind='reminder' AND status='queued'", ['user']],
-  ["SELECT id FROM outbox WHERE status='queued' AND next_try_at<=$1 ORDER BY next_try_at, created_at, seq LIMIT 1 FOR UPDATE SKIP LOCKED",
-    "SELECT id, user_id FROM outbox WHERE status='queued' AND next_try_at<=? ORDER BY next_try_at, created_at, rowid LIMIT 1", ['nowIso']],
+  ["SELECT id FROM outbox WHERE user_id=$1 AND kind='reminder' AND status NOT IN ('sent','failed','dropped') ORDER BY seq", "SELECT id FROM outbox WHERE user_id=? AND kind='reminder' AND status NOT IN ('sent','failed','dropped')", ['user']],
+  // 发件箱：占一封时每一档各取第一行（最急的和最后的两档；整句在下面 JOBS 里）、清掉过期的验证码和占位行
+  ...[PRIO.urgent, PRIO_LAST].map((p) => [pickSql(p, '$1', 'seq', ' FOR UPDATE SKIP LOCKED'), pickSql(p, '?', 'rowid'), ['nowIso']]),
+  ["UPDATE outbox SET status='dropped', next_try_at=NULL, body='', to_addr='', headers=NULL, last_error='验证码已过期' WHERE " + staleSql('$1') + " AND kind='code'",
+    "UPDATE outbox SET status='dropped', next_try_at=NULL, body='', to_addr='', headers=NULL, last_error='验证码已过期' WHERE " + staleSql('?') + " AND kind='code'", ['tenMinAgoIso']],
   ['SELECT COUNT(*) AS n, MIN(at) AS first FROM rate_events WHERE bucket=$1 AND at>$2', 'SELECT COUNT(*) AS n, MIN(at) AS first FROM rate_events WHERE bucket=? AND at>?', ['bucket', 'hourAgoMs']],
   // 限流：全站一个桶（助手每 24 小时最多 CHAT_DAILY_MAX 句，src/server.js 的 chat-all），每问一句在全站一把 advisory lock 里数一次。
   // 2026-12-10 起按分钟累计（rate_minutes，主键 (bucket, minute)）：24 小时的窗口最多 1,441 行；原来是上面那句数 rate_events 的每一行（docs/loadtest-2026-12.md 第 4 节）
@@ -99,13 +101,15 @@ const JOBS = [
   ['提醒：一页的考试计划', 'SELECT * FROM exam_plans WHERE user_id = ANY($1::text[]) ORDER BY user_id, created_at, id', ['pageIds']],
   ['提醒：一页的考试成绩', 'SELECT * FROM exam_results WHERE user_id = ANY($1::text[]) ORDER BY user_id, COALESCE(taken_on, substr(created_at,1,10)), created_at, seq', ['pageIds']],
   // 新咨询通知（notifier.runOnce → store.dueNotices）
-  ['通知：到时间的新咨询通知', "SELECT n.provider_id AS \"providerId\", n.pending_since AS \"pendingSince\" FROM provider_notices n WHERE n.pending_since IS NOT NULL AND n.pending_since<=$1 AND (n.last_sent_at IS NULL OR n.last_sent_at<=$2) AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.id=n.outbox_id AND o.status='queued') ORDER BY n.seq", ['fiveMinAgoIso', 'hourAgoIso']],
+  ['通知：到时间的新咨询通知', "SELECT n.provider_id AS \"providerId\", n.pending_since AS \"pendingSince\" FROM provider_notices n WHERE n.pending_since IS NOT NULL AND n.pending_since<=$1 AND (n.last_sent_at IS NULL OR n.last_sent_at<=$2) AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.id=n.outbox_id AND o.status NOT IN ('sent','failed','dropped')) ORDER BY n.seq", ['fiveMinAgoIso', 'hourAgoIso']],
   // 展示费（billing.runOnce）
   ['展示费：要收费的服务商', "SELECT p.id, p.category FROM providers p JOIN provider_meta m ON m.provider_id=p.id WHERE p.active=1 AND (m.source='legacy' OR (m.source='apply' AND m.claimed_at IS NOT NULL)) ORDER BY p.created_at, p.seq", []],
   ['展示费：已开出的账单', "SELECT * FROM invoices WHERE status=$1 ORDER BY period DESC, issued_at DESC, seq", ['issued']],
   // 发件箱（deliverOutbox → store.claimNext）：整句
-  ['发件箱：占一封', "UPDATE outbox o SET next_try_at=$2 WHERE o.id=(SELECT id FROM outbox WHERE status='queued' AND next_try_at<=$1 ORDER BY next_try_at, created_at, seq LIMIT 1 FOR UPDATE SKIP LOCKED) AND o.status='queued' AND o.next_try_at<=$1 RETURNING o.id", ['nowIso', 'tenMinLaterIso']],
-  ['发件箱：过期的验证码不再发', "UPDATE outbox SET status='dropped', next_try_at=NULL, body='', to_addr='', headers=NULL, last_error='验证码已过期' WHERE kind='code' AND status='queued' AND created_at<=$1", ['tenMinAgoIso']],
+  ['发件箱：占一封', 'UPDATE outbox SET next_try_at=$2 WHERE id=' + pickAnySql(null, '$1', 'seq', ' FOR UPDATE SKIP LOCKED') + ' RETURNING id', ['nowIso', 'tenMinLaterIso']],
+  ['发件箱：有没有过期的验证码和占位行', 'SELECT id FROM outbox WHERE ' + staleSql('$1') + ' ORDER BY created_at LIMIT 1', ['tenMinAgoIso']],
+  ['发件箱：今天、明天到期的提醒还排着几封（一轮没发完时算来不来得及）', 'SELECT COUNT(*) AS n FROM outbox WHERE ' + dueSql, []],
+  ['发件箱：过期的验证码和占位行不再发', 'WITH p AS (DELETE FROM outbox WHERE ' + staleSql('$1') + " AND kind='pad') UPDATE outbox SET status='dropped', next_try_at=NULL, body='', to_addr='', headers=NULL, last_error='验证码已过期' WHERE " + staleSql('$1') + " AND kind='code'", ['tenMinAgoIso']],
   // 删号、换邮箱时清限流记录：2026-12-11 以前的写法（整表扫；现在的在上面 HOT 里），留着对比
   ['删号、换邮箱：清这个人的限流记录（旧）', "DELETE FROM rate_events WHERE bucket LIKE '%:' || $1 || '%'", ['rateHash']],
   // 每个请求都有的几句

@@ -230,7 +230,82 @@ const KB_GAP_OK = (day, category, nodes) => /^\d{4}-\d{2}-\d{2}$/.test(day) && /
 const SYNC_METHODS = new Set(['rateKey', 'configureListing', 'schemaNames']);
 const IN_TX_MSG = (k) => 'store.' + k + '：事务回调里不能调用对外的接口（回调必须同步，只用 store.js 内部的方法）';
 
+// ==== 发件箱的先后（2026-12-22，负责人同意的方案 A；docs/loadtest-2026-12.md 第 9 节） ====
+// 高峰日（年末调整、确定申告那几天）一早会排进几十万封提醒，要几个小时才发得完；登录验证码 10 分钟就过期，不能排在它们后面。
+// outbox.prio 是先后，数字小的先发，同一档里按到时间的先后：
+//   0 urgent    验证码、账号安全的通知（新设备登录、邮箱更换和解除、已经绑定过、服务商令牌重新发放）、发给已换掉的邮箱的最后一封，
+//               和验证码的占位行（pad）。占位行和它代替的验证码一样对待，外面的人不能从先后、快慢看出一个邮箱绑没绑定过
+//   1 provider  服务商的（入驻申请的收到、审核结果、账单、新咨询通知）
+//   2 到 7      期限提醒：今天到期、明天到期、2 到 7 天以内，每一档里真正的期限（dl）在“该留意的日子”前面。一封里有几件事的按最急的那一件
+// prio 空着时按 kind 算（PRIO_SQL）：这一列之前写的行、滚动发布时旧进程写的行都是空的，照样排得上；旧的提醒不知道是哪一档，算在最急的一档，宁早不晚。
+// 验证码和占位行不写 prio（都按 kind 算成 0），新旧进程写的一样。
+const PRIO = { urgent: 0, provider: 1, reminder: 2 };
+const PRIO_LAST = 7;
+// 一件提醒的先后：stage 是 0（当天）、1（前一天）、7（2 到 7 天），dl 是不是真正的期限
+const reminderPrio = (stage, dl) => PRIO.reminder + (stage === 0 ? 0 : stage === 1 ? 2 : 4) + (dl ? 0 : 1);
+// 两种存储建索引和查询用同一个式子（PostgreSQL 的在 src/pg/009_outbox_lanes.sql，已经执行过的迁移不能改：这里要改就另写一号迁移重建索引）
+const PRIO_SQL = "COALESCE(prio, CASE WHEN kind IN ('pnotice','billing') THEN 1 WHEN kind='reminder' THEN 2 ELSE 0 END)";
+// 还要发的行：发出、丢弃、放弃以后 next_try_at 都清空，所以“next_try_at 不空”就是在排队。索引只收这些行，查的时候也不写 status='queued'
+// （写了的话 PostgreSQL 可能改用 outbox_due，积压几十万封、统计信息还是旧的时候每占一封要把排队的全看一遍），多写一句不能走索引的核对
+const NOT_DONE_SQL = "status NOT IN ('sent','failed','dropped')";
+// 占一封时从 prio 这一档取第一行的子查询（tie 是最后的排序：PostgreSQL 的 seq、SQLite 的 rowid；now 是现在的参数）
+const pickSql = (prio, now, tie, lock) => 'SELECT id FROM outbox WHERE ' + PRIO_SQL + '=' + prio + ' AND next_try_at<=' + now + ' AND ' + NOT_DONE_SQL + ' ORDER BY next_try_at, created_at, ' + tie + ' LIMIT 1' + (lock || '');
+// 从 0 到 maxPrio（不给就是全部）每一档一个，COALESCE 从左到右，前一档有就不看后面的。前面的 NULL 是因为 COALESCE 至少要两个值（SQLite）
+const pickAnySql = (maxPrio, now, tie, lock) => {
+  const n = maxPrio == null ? PRIO_LAST : Math.max(0, Math.min(PRIO_LAST, maxPrio | 0));
+  return 'COALESCE(NULL, ' + Array.from({ length: n + 1 }, (_, i) => '(' + pickSql(i, now, tie, lock) + ')').join(', ') + ')';
+};
+// 过期的验证码和占位行（outbox_stale 这个索引）
+const staleSql = (cut) => "kind IN ('code','pad') AND next_try_at IS NOT NULL AND created_at<=" + cut + ' AND ' + NOT_DONE_SQL;
+
+// 今天、明天到期的提醒（2 到 5 档）还排着几封：过了日本时间半夜就不发了，来不来得及看它（src/jobs.js 的 mail.behind）。走 outbox_lane
+const dueSql = PRIO_SQL + ' BETWEEN ' + PRIO.reminder + ' AND ' + (reminderPrio(7, true) - 1) + ' AND next_try_at IS NOT NULL';
+
+// ==== 发信的闸（mail_gate，一行，所有进程共用） ====
+// 每秒封数的上限：每封先在 next_us 上排一个时刻，相邻两封至少隔 1/上限 秒，不攒着一起发。
+// 验证码那一档可以一直往后排；别的只有在下一个时刻离现在不到 GATE.lookaheadMs 时才排得上，不然等着：积压再多，验证码前面最多只有这么久的几封。
+// 对方说太快了（429 等）：全部进程停到 paused_until_us。第一次按对方说的 Retry-After，没说就 baseMs；停完以后先只放一封去试
+//（probe，给它 probeMs：比默认的 MAIL_TIMEOUT_MS 长、比 mailer.js 的 PAUSE_WAIT_MS 短，别的循环就在这一轮里等它的结果；MAIL_TIMEOUT_MS 设得更长时跟着变长），
+// 又被限的每次加倍，最多 maxMs；成了才放开，不会几个进程一起又冲上去。
+// 放开以后也不是马上回到设的速度：正常发着的时候被限一次，速度就降到当时的 slowTo（slow_step_us），以后每分钟快 speedUp 倍，直到设的上限。
+// 这样上限设得比对方的真实限额高时，会自己停在限额下面一点来回，不会一直“发一小串、停 5 秒”。降到每秒 slowestPerSec 封为止。
+// 一封信自己的问题（对方对某个收件人总是这样答）不能让全部的信一直停着：同一封被限过、之后别的信发得出去、它又被限，就算这一封普通的失败（own）；
+// 去试的那一封又被限时，放回去多等 asideMs，让别的信先去试。
+const GATE = { lookaheadMs: 200, baseMs: 5000, maxMs: 5 * 60 * 1000, minMs: 1000, retryAfterMaxMs: 60 * 60 * 1000, probeMs: 20 * 1000, sanityMs: 2 * 60 * 60 * 1000, slowTo: 0.7, speedUp: 1.1, slowestPerSec: 0.5, asideMs: 15 * 1000 };
+// 第 streak 次连着被限时停多久。retryAfterMs：对方说的（没说是空）
+const throttlePauseMs = (streak, retryAfterMs) => {
+  const ra = retryAfterMs == null ? null : Math.max(GATE.minMs, Math.min(GATE.retryAfterMaxMs, retryAfterMs));
+  const back = Math.min(GATE.maxMs, GATE.baseMs * 2 ** Math.min(20, Math.max(0, streak - 1)));
+  return ra != null && streak <= 1 ? ra : Math.max(ra || 0, back);
+};
+// 眼下相邻两封至少隔多少微秒。step 是按设的上限算的（0 是不限）；g 是 mail_gate 那一行（slow_step_us 是降速时定的间隔，0 是没降；slow_at_us 是从什么时候起慢慢放快）。
+// PostgreSQL 的 takeMailSlot 在语句里用同一个算法（src/store/pg/mail.js 的 STEP_SQL），改这里要一起改
+const gateStep = (step, g, us) => {
+  if (!(step > 0) || !(g.slow_step_us > step) || g.slow_at_us > us + GATE.sanityMs * 1000) return step;
+  return Math.max(step, Math.round(g.slow_step_us * GATE.speedUp ** -Math.min(1000, Math.max(0, us - g.slow_at_us) / 6e7)));
+};
+// 被限流以后 mail_gate 那一行变成什么样（两种存储共用，各自在事务里先锁住那一行）。g：现在那一行（数字）；us：现在；
+// w：{ retryAfterMs, token（去试的那一封：排时刻时给的凭据）, ratePerSec, limitedUs（这一封上次被限的时刻，没有是空） }。
+// 返回 { own: true }（只是这一封的事，那一行不变）或 { own: false, counted, streak, until, slowStep, slowAt, pauseMs, retryMs（这一封过多久再发）, ratePerSec（降到每秒几封，不限速是空） }
+const throttleNext = (g, us, w) => {
+  if (w.limitedUs && g.resumed_us > w.limitedUs) return { own: true };
+  const stuck = g.paused_until_us > us + GATE.sanityMs * 1000; // 时钟被拨过：不管原来的
+  const probe = !!w.token && g.paused_until_us === w.token;
+  const counted = probe || stuck || g.paused_until_us <= us;
+  const streak = counted ? Math.min(1000, g.streak + 1) : g.streak;
+  // 已经在停着（同时发出去的几封一起被限）：只算一次，对方要求更久的才往后延
+  const until = counted ? us + throttlePauseMs(streak, w.retryAfterMs) * 1000 : Math.max(g.paused_until_us, w.retryAfterMs == null ? 0 : us + throttlePauseMs(1, w.retryAfterMs) * 1000);
+  const step = w.ratePerSec > 0 ? Math.round(1e6 / w.ratePerSec) : 0;
+  let slowStep = g.slow_step_us, slowAt = g.slow_at_us;
+  // 只有正常发着的时候被限才降速；去试的那一封被限说明对方还没放开，和快慢无关。停着的时间不算进“慢慢放快”
+  if (step && counted && !probe) slowStep = Math.min(Math.max(step, Math.round(1e6 / GATE.slowestPerSec)), Math.round(gateStep(step, g, us) / GATE.slowTo));
+  if (slowStep) slowAt = Math.max(until, counted ? 0 : slowAt);
+  const pauseMs = Math.ceil((until - us) / 1000);
+  return { own: false, counted, streak, until, slowStep, slowAt, pauseMs, retryMs: pauseMs + (probe || w.limitedUs ? GATE.asideMs : 0), ratePerSec: step ? Math.round(1e8 / Math.max(step, slowStep)) / 100 : null };
+};
+
 module.exports = {
+  PRIO, PRIO_LAST, PRIO_SQL, NOT_DONE_SQL, pickSql, pickAnySql, staleSql, dueSql, reminderPrio, GATE, throttlePauseMs, gateStep, throttleNext,
   EMPTY_PROFILE, MAX_ATTEMPTS, MAX_SESSIONS, BACKOFF_MIN, LEDGER_MAX, DAY, KB_GAP_DAYS, KB_GAP_KEEP_FROM, CODE_TTL_MS, PROOF_TTL_MS, UNAUTH_PURPOSES,
   addDays, jstToday, RETENTION, monthsBefore, RATE_MINUTE_MS, minuteOf, rateFromMinute, rateWaitOf, RATE_KEY_MAX_VALUES, rateKeyOf, assertRateKey, rateHashExprs, rateHashWhere, RETENTION_TABLES, RETENTION_PICKS, retentionCuts, lastKeyOf, isRoundStart, safeCode, isoOf, hash, newToken, same, jsonOr,
   row, lrow, eprow, errow, reviewKeyOf, arow, irow, prow, pmeta, drow, rrow, draftSummary, aiUsageRow, ledgerVals, chatTimes, trimChat, listingOf,

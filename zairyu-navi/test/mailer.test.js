@@ -165,7 +165,16 @@ test('smtp：TLS 直连，命令顺序正确，账号密码用 AUTH PLAIN（对�
     assert.deepEqual(await deliverOutbox(st, s), { sent: 0, failed: 1, dropped: 0 });
     const errText = (await st.listOutbox())[0].lastError;
     assert.match(errText, /SMTP 第 \d 步被拒绝：550/); assert.ok(!errText.includes('li@example.com') && !errText.includes('@'), errText);
-    await st.close(); rejectAt = null; rejectText = 'no';
+    await st.close();
+    // 哪些拒绝算“对方说太快了”：真的连上去走一遍，收件地址、是不是对 RCPT TO 的应答都要传到判断那里（src/mailer.js 的 smtpThrottled）
+    const refused = async (at, text, to) => { rejectAt = at; rejectText = text; try { await s.send(Object.assign({}, MAIL, { to })); return null; } catch (e) { return !!e.throttled; } };
+    assert.equal(await refused('DATA', '5.7.1 Message to sending quota rejected', 'sending.quota@quota.example'), true, '真的说到每日、发信的限额（不是地址里的字）：算');
+    assert.equal(await refused('DATA', '5.7.1 sending.quota@quota.example refused', 'sending.quota@quota.example'), false, '只是把地址抄回来：不算');
+    assert.equal(await refused('DATA', '5.7.1 user sending.quota refused', 'sending.quota@quota.example'), false, '只抄了 @ 前面一半：不算');
+    assert.equal(await refused('DATA', 'daily sending quota exceeded', 'li@example.com'), true);
+    assert.equal(await refused('RCPT', 'daily sending quota exceeded', 'li@example.com'), false, '对 RCPT TO 的应答、没有说是策略或流量：只算这一个收件人的事');
+    assert.equal(await refused('RCPT', '5.7.1 daily sending quota exceeded', 'li@example.com'), true);
+    rejectAt = null; rejectText = 'no';
     // 不信任这张证书（没有给 ca）：连接失败，不发任何命令
     const n = sessions.length;
     const strict = createSender(env, { helo: 'test.local' });

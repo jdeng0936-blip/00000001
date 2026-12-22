@@ -447,7 +447,7 @@ test('升级前做的备份照样核对得过：旧库打开时才补的表和�
   const { DatabaseSync } = require('node:sqlite');
   const { openSchema } = require('../src/store/sqlite/schema');
   const ref = new DatabaseSync(':memory:'); const { SCHEMA_NAMES, LATE_NAMES } = openSchema(ref); ref.close();
-  for (const n of ['chat_leases', 'outbox_code_body', 'outbox_addr']) assert.ok(LATE_NAMES.includes(n), n + ' 是旧库打开时才补的');
+  for (const n of ['chat_leases', 'outbox_code_body', 'outbox_addr', 'outbox_lane', 'outbox_stale', 'mail_gate']) assert.ok(LATE_NAMES.includes(n), n + ' 是旧库打开时才补的');
   assert.ok(LATE_NAMES.every((n) => SCHEMA_NAMES.includes(n)));
   const dir = tmp(), dbFile = path.join(dir, 'live.db'), bdir = path.join(dir, 'backups');
   try {

@@ -1,9 +1,11 @@
 // 发件箱和提醒邮件：排信、占一封来发、发出和失败、提醒的开关和退订、提醒的去重账本。
 // PostgreSQL 版；SQLite 版是 src/store/sqlite/mail.js（同样的方法、参数、返回值和错误，并排看）。
 // 先查再写的办法（编号见 src/store-pg.js 开头）：
-//   - claimNext（发件箱一封一封地占）：一条 UPDATE … WHERE id=(SELECT … FOR UPDATE SKIP LOCKED) RETURNING，几个进程同时发不会占到同一封。
+//   - claimNext（发件箱一封一封地占，先急后缓）：一条 UPDATE … WHERE id=COALESCE((SELECT … FOR UPDATE SKIP LOCKED), …) RETURNING，几个进程同时发不会占到同一封。
 //     “至少发一次”：占的时间过了还没 markSent 的会被别人接手再发；markFailed 只改还在排队的（① FOR UPDATE 后看 status），
 //     晚到的失败不把别人已经发出的改回排队；重发的同一封带同样的编号（src/mailer.js：Message-ID、Idempotency-Key）。
+//   - releaseMail、takeMailSlot、mailProbeDone：② 一条条件 UPDATE。mailThrottled：① 锁住 mail_gate 那一行再看是不是已经停着了。
+//   - mailCheck（发之前最后看一眼）：只读一句。看完到真的发出去之间改的来不及，和原来“prepare 之后马上发”一样，只差几毫秒。
 //   - queueReminderMail：① user_emails 那一行 FOR SHARE（刚退订的不发）+ ③ claimReminder（同一档只排一封）。
 //   - claimReminder：③ ON CONFLICT DO NOTHING + rowCount。
 //   - setRemindOptIn：② 本来就是一条条件 UPDATE。unsubscribeByToken：① 在一个事务里先锁再改。
@@ -11,10 +13,16 @@
 // 由 src/store-pg.js 的 ops 拼进 o：c 是各块共用的东西（q、one、all、run、o…，见那里）；o 是拼好的整套方法，o.tx(async (t) => …) 的 t 是绑在事务那个连接上的一套。
 // 连接、事务和重试的规则见 src/store-pg.js 开头。
 const crypto = require('node:crypto');
-const { BACKOFF_MIN, CODE_TTL_MS, isoOf, row, lrow, eprow, errow } = require('../../store-common');
+const { BACKOFF_MIN, CODE_TTL_MS, isoOf, row, lrow, eprow, errow, PRIO_SQL, NOT_DONE_SQL, pickAnySql, staleSql, dueSql, reminderPrio, GATE, throttleNext } = require('../../store-common');
 
 module.exports = function mailArea(c) {
-  const { o, q, one, all, run, clock, now, insertOutbox } = c;
+  const { o, q, one, all, run, clock, now, insertOutbox, ownClock } = c;
+  // 发信的闸的时刻（微秒）：几台机器的时钟不一定一样，用数据库的；测试给了 clock 的用它（往前拨时间的测试才说得通）
+  const gateUs = () => (ownClock ? Math.round(clock() * 1000) + '::bigint' : '(EXTRACT(EPOCH FROM clock_timestamp())*1000000)::bigint');
+  // 眼下相邻两封至少隔多少微秒：和 src/store-common.js 的 gateStep 同一个算法（$1 是按设的上限算的间隔，$5 是 sanityMs 的微秒数）
+  const STEP_SQL = '(CASE WHEN $1::bigint>0 AND g.slow_step_us>$1::bigint AND g.slow_at_us<=n.us+$5::bigint ' +
+    'THEN GREATEST($1::bigint, round(g.slow_step_us*power(' + GATE.speedUp + '::float8, -LEAST(1000, GREATEST(0, n.us-g.slow_at_us)/6e7::float8)))::bigint) ELSE $1::bigint END)';
+  const GATE_ROW = 'INSERT INTO mail_gate (id, next_us, paused_until_us, streak, slow_step_us, slow_at_us, resumed_us) VALUES (1, 0, 0, 0, 0, 0, 0) ON CONFLICT (id) DO NOTHING';
   return {
     // ---- 提醒邮件：开关、退订、去重账本 ----
     async setRemindOptIn(userId, on) {
@@ -71,7 +79,7 @@ module.exports = function mailArea(c) {
     async remindersOfMail(outboxId) { return all('SELECT rkey, due, stage FROM reminder_sends WHERE outbox_id=$1 ORDER BY seq', [outboxId]); },
     async listReminderSends(userId) { return all('SELECT rkey, due, stage, status, outbox_id AS "outboxId" FROM reminder_sends WHERE user_id=$1 ORDER BY due, stage DESC, rkey', [userId]); },
     async dropReminderMails(userId, why) {
-      for (const r of await all("SELECT id FROM outbox WHERE user_id=$1 AND kind='reminder' AND status='queued' ORDER BY seq", [userId])) {
+      for (const r of await all("SELECT id FROM outbox WHERE user_id=$1 AND kind='reminder' AND status NOT IN ('sent','failed','dropped') ORDER BY seq", [userId])) {
         await q("DELETE FROM reminder_sends WHERE outbox_id=$1 AND status='queued'", [r.id]);
         await o.dropMail(r.id, why);
       }
@@ -79,7 +87,7 @@ module.exports = function mailArea(c) {
     // ---- 发件箱 ----
     async enqueueMail(m) {
       const id = crypto.randomUUID();
-      await insertOutbox(id, m.userId || null, m.kind, m.to, m.subject, m.body, m.headers ? JSON.stringify(m.headers) : null, now());
+      await insertOutbox(id, m.userId || null, m.kind, m.to, m.subject, m.body, m.headers ? JSON.stringify(m.headers) : null, now(), m.prio);
       return id;
     },
     async enqueuePad() {
@@ -94,16 +102,66 @@ module.exports = function mailArea(c) {
         await t._q("UPDATE reminder_sends SET status='sent' WHERE outbox_id=$1", [id]);
       });
     },
+    // 过期的验证码和占位行（两种一样对待，见 SQLite 那边），按 outbox_stale 找。先看有没有（每占一封都看一次，几乎总是没有），有才改：
+    // 直接改的那句规划器会高估行数，积压几十万封、统计信息是新的时候要为它做 JIT 编译，每次白花约 10 毫秒
     async dropStaleCodes() {
-      await q("UPDATE outbox SET status='dropped', next_try_at=NULL, body='', to_addr='', headers=NULL, last_error='验证码已过期' WHERE kind='code' AND status='queued' AND created_at<=$1", [isoOf(clock() - CODE_TTL_MS)]);
+      const stale = staleSql('$1'), cut = isoOf(clock() - CODE_TTL_MS);
+      if (!await one('SELECT id FROM outbox WHERE ' + stale + ' ORDER BY created_at LIMIT 1', [cut])) return;
+      await q('WITH p AS (DELETE FROM outbox WHERE ' + stale + " AND kind='pad') " +
+        "UPDATE outbox SET status='dropped', next_try_at=NULL, body='', to_addr='', headers=NULL, last_error='验证码已过期' WHERE " + stale + " AND kind='code'", [cut]);
     },
-    // 取出一封到时间该发的邮件并把下次重试时间推后 leaseMs。一条语句占下：别的进程正锁着的跳过（SKIP LOCKED），不会两个进程占到同一封
-    async claimNext(leaseMs) {
+    // 取出一封到时间该发的邮件并把下次重试时间推后 leaseMs。一条语句占下：别的进程正锁着的跳过（SKIP LOCKED），不会两个进程占到同一封。
+    // 先后（prio 的每一档一个子查询，前一档有就不执行后面的）、maxPrio、lease 见 SQLite 那边。每个子查询都是在 outbox_lane 上取第一行，
+    // 不写 status='queued'（写了可能改用 outbox_due，积压几十万封时每占一封要把排队的全看一遍，src/pg/009_outbox_lanes.sql）。
+    // 外层只写 id=…：到没到时间、是不是还在排队在里面锁住那一行时已经看过了（锁到的是最新的一版）。外层再写一遍 next_try_at<=… 的话，
+    // 统计信息还是旧的时候规划器会用那个条件去找，36 万封积压时每占一封 0.35 秒（docs/loadtest-2026-12.md 第 9 节）
+    async claimNext(leaseMs, maxPrio) {
       await o.dropStaleCodes();
       const ts = now(), later = isoOf(clock() + (leaseMs || 10 * 60 * 1000));
-      const r = await one("UPDATE outbox o SET next_try_at=$2 WHERE o.id=(SELECT id FROM outbox WHERE status='queued' AND next_try_at<=$1 ORDER BY next_try_at, created_at, seq LIMIT 1 FOR UPDATE SKIP LOCKED) AND o.status='queued' AND o.next_try_at<=$1 " +
-        'RETURNING o.id, o.user_id AS "userId", o.kind, o.to_addr AS "to", o.subject, o.body, o.headers', [ts, later]);
-      return r ? Object.assign(r, { headers: r.headers ? JSON.parse(r.headers) : null }) : null;
+      const r = await one('UPDATE outbox SET next_try_at=$2 WHERE id=' + pickAnySql(maxPrio, '$1', 'seq', ' FOR UPDATE SKIP LOCKED') + ' ' +
+        'RETURNING id, user_id AS "userId", kind, to_addr AS "to", subject, body, headers, created_at AS "createdAt", ' + PRIO_SQL + ' AS prio', [ts, later]);
+      return r ? Object.assign(r, { headers: r.headers ? JSON.parse(r.headers) : null, lease: later }) : null;
+    },
+    // 占下了但没有发的还回去（SQLite 那边有说明）：一条条件 UPDATE，只还自己占的。COALESCE 是为了只按主键找，不让规划器去翻 next_try_at 的索引
+    async releaseMail(id, lease, w) {
+      const at = w && w.afterMs != null ? isoOf(clock() + w.afterMs) : null;
+      return (await run("UPDATE outbox SET next_try_at=COALESCE($1, created_at), last_error=COALESCE($2, last_error) WHERE id=$3 AND status NOT IN ('sent','failed','dropped') AND COALESCE(next_try_at,'')=$4", [at, w && w.why ? String(w.why).slice(0, 300) : null, id, lease])) === 1;
+    },
+    // ---- 发信的闸（mail_gate；参数、返回值和规则见 SQLite 那边和 src/store-common.js 的 GATE） ----
+    // 都是对那一行的一条条件 UPDATE，几台机器同时来也一个一个地排；时刻用数据库的时钟（测试给了 clock 的用它）。
+    async takeMailSlot(w) {
+      const step = w.ratePerSec > 0 ? Math.round(1e6 / w.ratePerSec) : 0, urgent = !!w.urgent;
+      for (let i = 0; ; i++) {
+        const r = await one('UPDATE mail_gate g SET next_us=CASE WHEN $1::bigint>0 THEN GREATEST(CASE WHEN g.next_us>n.us+$5::bigint THEN n.us ELSE g.next_us END, n.us)+' + STEP_SQL + ' ELSE g.next_us END, ' +
+          'paused_until_us=CASE WHEN g.streak>0 THEN n.us+$4::bigint ELSE g.paused_until_us END FROM (SELECT ' + gateUs() + ' AS us) n ' +
+          'WHERE g.id=1 AND (g.paused_until_us<=n.us OR g.paused_until_us>n.us+$5::bigint) AND ($2::boolean OR $1::bigint=0 OR g.next_us<=n.us+$3::bigint OR g.next_us>n.us+$5::bigint) ' +
+          'RETURNING g.next_us AS next, g.streak, g.paused_until_us AS until, n.us, ' + STEP_SQL + ' AS step', [step, urgent, GATE.lookaheadMs * 1000, Math.max(GATE.probeMs, w.probeMs || 0) * 1000, GATE.sanityMs * 1000]);
+        if (r) return { ok: true, waitMs: step ? Math.max(0, (r.next - r.step - r.us) / 1000) : 0, probe: r.streak > 0, token: r.streak > 0 ? r.until : 0 };
+        const g = await one('SELECT next_us, paused_until_us, streak, ' + gateUs() + ' AS us FROM mail_gate WHERE id=1');
+        if (!g) { await q(GATE_ROW); if (i < 5) continue; }
+        if (g && g.paused_until_us > g.us) return { ok: false, waitMs: Math.ceil((g.paused_until_us - g.us) / 1000), paused: true, streak: g.streak };
+        return { ok: false, waitMs: g ? Math.max(1, Math.ceil((g.next_us - g.us) / 1000) - GATE.lookaheadMs) : 1000, paused: false, streak: g ? g.streak : 0 };
+      }
+    },
+    async mailCheck(id, lease, token) {
+      const r = await one('SELECT EXISTS (SELECT 1 FROM outbox WHERE id=$1 AND ' + NOT_DONE_SQL + " AND COALESCE(next_try_at,'')=$2) AS mine, COALESCE((SELECT paused_until_us FROM mail_gate WHERE id=1), 0) AS until, " + gateUs() + ' AS us', [id, lease]);
+      return { mine: r.mine, paused: token ? r.until !== token : r.until > r.us && r.until <= r.us + GATE.sanityMs * 1000 };
+    },
+    async mailThrottled(w) {
+      return o.tx(async (t) => {
+        await t._q(GATE_ROW);
+        await t._one('SELECT id FROM mail_gate WHERE id=1 FOR UPDATE'); // ① 先锁住，再看是不是已经停着了
+        const g = await t._one('SELECT paused_until_us, streak, slow_step_us, slow_at_us, resumed_us, ' + gateUs() + ' AS us FROM mail_gate WHERE id=1');
+        const m = w.id ? await t._one('SELECT limited_us FROM outbox WHERE id=$1', [w.id]) : null;
+        const x = throttleNext(g, g.us, Object.assign({}, w, { limitedUs: m && m.limited_us }));
+        if (x.own) return { own: true };
+        await t._q('UPDATE mail_gate SET streak=$1, paused_until_us=$2, slow_step_us=$3, slow_at_us=$4 WHERE id=1', [x.streak, x.until, x.slowStep, x.slowAt]);
+        if (w.id) await t._q('UPDATE outbox SET limited_us=$1 WHERE id=$2', [g.us, w.id]);
+        return { own: false, pauseMs: x.pauseMs, retryMs: x.retryMs, streak: x.streak, counted: x.counted, ratePerSec: x.ratePerSec };
+      });
+    },
+    async mailProbeDone(sent, token) {
+      await q('UPDATE mail_gate SET paused_until_us=0' + (sent ? ', streak=0, resumed_us=' + gateUs() : '') + ' WHERE id=1 AND streak>0 AND paused_until_us=$1', [token]);
     },
     async markSent(id, blankCode) {
       await o.tx(async (t) => {
@@ -115,7 +173,7 @@ module.exports = function mailArea(c) {
     },
     async dropMail(id, why) {
       await o.tx(async (t) => {
-        await t._q("UPDATE outbox SET status='dropped', next_try_at=NULL, body='', to_addr='', headers=NULL, last_error=$1 WHERE id=$2 AND status='queued'", [String(why || '').slice(0, 300), id]);
+        await t._q("UPDATE outbox SET status='dropped', next_try_at=NULL, body='', to_addr='', headers=NULL, last_error=$1 WHERE id=$2 AND status NOT IN ('sent','failed','dropped')", [String(why || '').slice(0, 300), id]);
         await t._q("UPDATE reminder_sends SET status='dropped' WHERE outbox_id=$1 AND status='queued'", [id]);
       });
     },
@@ -130,9 +188,10 @@ module.exports = function mailArea(c) {
         if (giveUp && (r.kind === 'code' || r.kind === 'last')) await t._q("UPDATE outbox SET body='', to_addr='', headers=NULL WHERE id=$1", [id]);
       });
     },
+    async mailDueBacklog() { return (await one('SELECT COUNT(*) AS n FROM outbox WHERE ' + dueSql)).n; },
     async listOutbox(f) {
       f = f || {};
-      return (await all('SELECT id, user_id AS "userId", kind, to_addr AS "to", subject, body, headers, status, tries, next_try_at AS "nextTryAt", last_error AS "lastError", created_at AS "createdAt", sent_at AS "sentAt" FROM outbox WHERE kind<>\'pad\' ORDER BY created_at, seq'))
+      return (await all('SELECT id, user_id AS "userId", kind, to_addr AS "to", subject, body, headers, status, tries, next_try_at AS "nextTryAt", last_error AS "lastError", created_at AS "createdAt", sent_at AS "sentAt", ' + PRIO_SQL + ' AS prio FROM outbox WHERE kind<>\'pad\' ORDER BY created_at, seq'))
         .filter((r) => (!f.status || r.status === f.status) && (!f.to || r.to === f.to)).map((r) => Object.assign(r, { headers: r.headers ? JSON.parse(r.headers) : null }));
     },
     async queueReminderMail(userId, items, stages, mailFor) {
@@ -147,7 +206,7 @@ module.exports = function mailArea(c) {
         }
         if (!fresh.length) return 0;
         const m = mailFor(fresh, target);
-        await t.attachReminders(userId, fresh, await t.enqueueMail({ userId, kind: 'reminder', to: target.email, subject: m.subject, body: m.body, headers: m.headers }));
+        await t.attachReminders(userId, fresh, await t.enqueueMail({ userId, kind: 'reminder', to: target.email, subject: m.subject, body: m.body, headers: m.headers, prio: Math.min(...fresh.map((it) => reminderPrio(it.stage, it.dl))) }));
         return fresh.length;
       });
     },

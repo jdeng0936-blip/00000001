@@ -292,8 +292,9 @@ function createPgStore(file, opts) {
       if (had) return q('UPDATE ledger_items SET via=$1, due=$2, due_src=$3, paid_on=$4, on_time=$5, method=$6, receipt=$7, backfill=$8, updated_at=$9 WHERE id=$10', [...v, t, had.id]);
       return q('INSERT INTO ledger_items (via, due, due_src, paid_on, on_time, method, receipt, backfill, updated_at, id, user_id, kind, period, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)', [...v, t, crypto.randomUUID(), userId, it.kind, it.period, t]);
     };
-    const insertOutbox = (id, userId, kind, to, subject, body, headers, nextTry) => q('INSERT INTO outbox (id,user_id,kind,to_addr,subject,body,headers,status,tries,next_try_at,last_error,created_at,sent_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,0,$9,NULL,$10,NULL)',
-      [id, userId, kind, to, subject, body, headers, 'queued', nextTry, now()]);
+    // prio：先后（src/store-common.js 的 PRIO），不给就空着、按 kind 算
+    const insertOutbox = (id, userId, kind, to, subject, body, headers, nextTry, prio) => q('INSERT INTO outbox (id,user_id,kind,to_addr,subject,body,headers,status,tries,next_try_at,last_error,created_at,sent_at,prio) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,0,$9,NULL,$10,NULL,$11)',
+      [id, userId, kind, to, subject, body, headers, 'queued', nextTry, now(), prio == null ? null : prio]);
     const insertChallenge = (id, purpose, userId, email, codeHash, expires, created) => q('INSERT INTO email_challenges (id,purpose,user_id,email,code_hash,attempts,expires_at,used_at,created_at) VALUES ($1,$2,$3,$4,$5,0,$6,NULL,$7)',
       [id, purpose, userId, email, codeHash, expires, created]);
 
@@ -343,7 +344,7 @@ function createPgStore(file, opts) {
       _useProof: useProof, _dropRate: dropRate, _insertOutbox: insertOutbox, _insertChallenge: insertChallenge, _ledgerWrite: ledgerWrite, _touchInquiry: touchInquiry, _inqUser: inqUser, _mustUser: mustUser
     };
     // 各业务块的方法拼进 o（块的清单在文件开头）。c 是各块共用的东西；块里的方法用 o 调别的方法。同名的方法直接报错，不会悄悄盖掉
-    const c = { o, q, one, all, run, log, clock, now, schema, listing, findProof, insertOutbox, insertChallenge };
+    const c = { o, q, one, all, run, log, clock, now, schema, listing, findProof, insertOutbox, insertChallenge, ownClock: !!opts.clock };
     for (const area of AREAS) {
       const m = area(c);
       for (const k of Object.keys(m)) if (Object.hasOwn(o, k)) throw new Error('store 的方法重名：' + k);

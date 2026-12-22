@@ -271,3 +271,28 @@
 - 日活约 3%（月活的十分之一）、请求的组成、写的动作有多少是假设，限流记录由这些动作推出来（100 万用户一天约 17 万行，原来假设 200 万行；两个哈希的约 5%），没有真实的日志。
 - 每句记的 AI 花费是故意压低的（不是真实的单价），只为了不用完默认的全站上限；容量模型估的单价（每句 0.05 到 0.11 美元）是它的 50 到 100 多倍。
 - `traitsOf` 的“最近 30 天活跃”只看序号和 seed（不看“现在”），压测脚本不用知道生成时的 `--now`；改了这个规则要同时改压测挑人（两边用的是同一个函数）。
+
+## 2026-12-22 高峰日的邮件怎么发（E1 主审；还没有人审；`docs/loadtest-2026-12.md` 第 9 节）
+
+负责人同意方案 A：验证码不再排在几十万封提醒后面，几封同时发，按发信商的限额限速，被限流时一起停。发多少封、哪几档、几点发没有动（选项在 `owner-inputs.md` 最后一节）。
+
+| 文件 | 看什么 |
+|---|---|
+| `src/pg/009_outbox_lanes.sql`、`src/store/sqlite/schema.js` | 加列、两个部分索引、`mail_gate` 一行、发件箱的 autovacuum 门槛；索引里的式子和 `src/store-common.js` 的 `PRIO_SQL` 一字不差（测试查）；旧库、旧备份补列 |
+| `src/store-common.js` | `PRIO`（先后）、`GATE`（闸、暂停、降速的几个数）、`throttlePauseMs`、`gateStep`（现在隔多久一封）、`throttleNext`（被限一次以后停多久、降到多快） |
+| `src/store/{pg,sqlite}/mail.js` | `claimNext`（每档一个子查询）、`releaseMail`（只还自己占的）、`takeMailSlot`、`mailCheck`（真的要发之前再看一眼）、`mailThrottled`、`mailProbeDone`（凭 token，只了结自己那一次）、`mailDueBacklog`；`gateStep` 在 PostgreSQL 里另有一份 SQL（`STEP_SQL`），两份要一样；PostgreSQL 的写法每一处都是为了规划器在统计信息旧的时候也走索引，注释里写了原因 |
+| `src/store/{pg,sqlite}/{email,providers}.js` | `status='queued'` 换成 `status NOT IN (…)`；入驻申请的通知算服务商那一档 |
+| `src/mailer.js` | `deliverOutbox` 重写（几个循环同时跑、一轮的结束原因、停机）、`mailConfig`、哪些应答算限流（SMTP 的文字先去掉收件地址）、库出错时放回去而不是算发信失败、`mail.late` |
+| `src/server.js`、`src/jobs.js`、`src/scheduler.js`、`src/billing.js` | 网页进程只发最急的一档；管理员的两个“现在就跑”真实发信时不当场发提醒；停机时先停积压；cron 跑的一轮有上限；`scheduler.prepare` 分清“办完了”和“排得太久过了日子”；`jobs.js` 的 `mail.behind` |
+| `deploy/aws/modules/zairyu/alarms.tf` | 六条发信的告警（一直限流、隔一会儿就限流各两条，`mail-behind`、`mail-late`），其中两条数 30 分钟（`log_alarm_windows`）；没有跑过 `terraform test` |
+| `tools/hot-queries.js`、`tools/gen-dataset.js`、`tools/dataset-check.js` | 新语句、`prio` 列、`prio` 对不对的核对 |
+| `test/mail-lanes.test.js`（新，35 条） | 先后、闸、限流和降速、退订和删号、过了半夜、库出错、停机、两个进程同时升级旧的 SQLite 文件、两个连接池同时发、统计信息旧时的查询计划 |
+
+要特别看的：
+- **占位行**（`kind='pad'`）和验证码是不是处处一样：同一档、排同样的时刻、停着时一样等、占的时间是最近几封急件的平均、一起过期。它不真的联网，单看一封的时间仍不会和真的一模一样，但这个时间不在请求里，外面的人看不到。
+- 至少发一次没变：发出去以后、记下来以前进程死了，10 分钟后会再发一次（带同样的 `Idempotency-Key`）。
+- “排了 24 小时还在被限流”的邮件改按普通的失败算：发信商停一整天的话，前一天的提醒会作废（本来也过期了）。
+- 被限流时**验证码也停**：没有给验证码留单独的通道，因为多数发信商的限额是按账号算的；对方有单独通道的话另做（问题在 `owner-inputs.md` 第 4 项）。
+- **自己降速**（`gateStep`、`throttleNext`）：被限一次降到七成、每分钟快一成。数是定的，不是从哪家发信商的规则来的；要看的是会不会降过头、会不会一直回不去（量的结果在 `docs/loadtest-2026-12.md` 9.4）。
+- **“只有它自己被限”的邮件**：同一封被限过、这之后别的都发得出去、它又被限，按普通的失败退避，不再让大家停。防的是一封（或一个收件地址）让所有人的验证码一直停。
+- 滚动发布 009 号时旧进程照旧不分先后、不限速：不要在高峰日发布。迁移期间发件箱不能读也不能写。

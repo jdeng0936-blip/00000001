@@ -4,7 +4,9 @@
 // 由 src/store.js 的 createSqliteStore 拼进 impl：c 是各块共用的东西（db、now、log、mustUser…，见那里），方法里的 this 是拼好的整个 impl。
 // 规则（事务回调必须同步、有名字的方法、按账号写之前 mustUser）见 src/store.js 开头。
 const crypto = require('node:crypto');
-const { BACKOFF_MIN, CODE_TTL_MS, isoOf, row, lrow, eprow, errow } = require('../../store-common');
+const { BACKOFF_MIN, CODE_TTL_MS, isoOf, row, lrow, eprow, errow, PRIO_SQL, pickAnySql, staleSql, dueSql, reminderPrio, GATE, gateStep, throttleNext } = require('../../store-common');
+
+const GATE_ROW = 'INSERT OR IGNORE INTO mail_gate (id, next_us, paused_until_us, streak, slow_step_us, slow_at_us, resumed_us) VALUES (1, 0, 0, 0, 0, 0, 0)';
 
 module.exports = function mailArea(c) {
   const { db, clock, now, log, mustUser } = c;
@@ -76,17 +78,18 @@ module.exports = function mailArea(c) {
     // 用户关掉提醒、退订、换掉或解除邮箱：还在排队的提醒邮件不发了，清掉正文和地址，记为 dropped。
     // 账本里这几条（从没发出去过）直接删掉，不记成 dropped：用户马上又打开提醒的话，这一档还能重新排上，不会白白少一封。
     dropReminderMails(userId, why) {
-      for (const r of db.prepare("SELECT id FROM outbox WHERE user_id=? AND kind='reminder' AND status='queued'").all(userId)) {
+      for (const r of db.prepare("SELECT id FROM outbox WHERE user_id=? AND kind='reminder' AND status NOT IN ('sent','failed','dropped')").all(userId)) {
         db.prepare("DELETE FROM reminder_sends WHERE outbox_id=? AND status='queued'").run(r.id);
         this.dropMail(r.id, why);
       }
     },
     // ---- 发件箱 ----
+    // m.prio：先后（src/store-common.js 的 PRIO）；不给就空着，按 kind 算（验证码、账号安全的通知最先）
     enqueueMail(m) {
       mustUser(m.userId);
       const id = crypto.randomUUID();
-      db.prepare('INSERT INTO outbox (id,user_id,kind,to_addr,subject,body,headers,status,tries,next_try_at,last_error,created_at,sent_at) VALUES (?,?,?,?,?,?,?,?,0,?,NULL,?,NULL)')
-        .run(id, m.userId || null, m.kind, m.to, m.subject, m.body, m.headers ? JSON.stringify(m.headers) : null, 'queued', now(), now());
+      db.prepare('INSERT INTO outbox (id,user_id,kind,to_addr,subject,body,headers,status,tries,next_try_at,last_error,created_at,sent_at,prio) VALUES (?,?,?,?,?,?,?,?,0,?,NULL,?,NULL,?)')
+        .run(id, m.userId || null, m.kind, m.to, m.subject, m.body, m.headers ? JSON.stringify(m.headers) : null, 'queued', now(), now(), m.prio == null ? null : m.prio);
       return id;
     },
     // 不是邮件的占位行。找回账号时邮箱没绑定过就不发邮件，但发邮件那一步要写几次库、会占住进程几毫秒，
@@ -104,22 +107,80 @@ module.exports = function mailArea(c) {
         db.prepare("UPDATE reminder_sends SET status='sent' WHERE outbox_id=?").run(id);
       });
     },
-    // 验证码过期以后，还没发出去的验证码邮件不再发：记为 dropped，清掉正文和地址
+    // 验证码过期以后，还没发出去的验证码邮件不再发：记为 dropped，清掉正文和地址。代替验证码的占位行到了同样的时间也不再排（直接删掉），两种一样对待。
     dropStaleCodes() {
-      db.prepare("UPDATE outbox SET status='dropped', next_try_at=NULL, body='', to_addr='', headers=NULL, last_error='验证码已过期' WHERE kind='code' AND status='queued' AND created_at<=?").run(isoOf(clock() - CODE_TTL_MS));
+      const cut = isoOf(clock() - CODE_TTL_MS), stale = ' WHERE ' + staleSql('?');
+      db.prepare("UPDATE outbox SET status='dropped', next_try_at=NULL, body='', to_addr='', headers=NULL, last_error='验证码已过期'" + stale + " AND kind='code'").run(cut);
+      db.prepare('DELETE FROM outbox' + stale + " AND kind='pad'").run(cut);
     },
     // 取出一封到时间该发的邮件（没有就返回 null），并把它的下次重试时间先推后 leaseMs（默认 10 分钟，要比发一封最慢的情况长）。
+    // 先后：先按 prio 那一档（src/store-common.js 的 PRIO），同一档里按到时间的先后。maxPrio：只取到这一档为止（网页进程只发最急的一档）。
     // 一封一封地占：占下之后马上就发，所以这一轮发得再久，排在后面的邮件也不会因为“占得太久”被另一个进程再发一遍；
-    // 发到一半进程退出的，过了这段时间会再试。
-    claimNext(leaseMs) {
+    // 发到一半进程退出的，过了这段时间会再试。返回里的 lease 是推后到的时间：没发就要还回去时凭它（releaseMail）。
+    claimNext(leaseMs, maxPrio) {
       this.dropStaleCodes();
       const t = now(), later = isoOf(clock() + (leaseMs || 10 * 60 * 1000));
+      // 每一档一个子查询，前一档有就不看后面的（COALESCE 从左到右，找到就停）：每档都是在 outbox_lane 上取第一行，积压多少封都一样快
+      const pick = 'SELECT id, user_id AS userId, kind, to_addr AS "to", subject, body, headers, created_at AS createdAt, ' + PRIO_SQL + ' AS prio FROM outbox WHERE id=' + pickAnySql(maxPrio, '?1', 'rowid');
       for (;;) {
-        const r = db.prepare("SELECT id, user_id AS userId, kind, to_addr AS \"to\", subject, body, headers FROM outbox WHERE status='queued' AND next_try_at<=? ORDER BY next_try_at, created_at, rowid LIMIT 1").get(t);
+        const r = db.prepare(pick).get(t);
         if (!r) return null;
         // 别的进程刚好先占了这一封：再取下一封
-        if (db.prepare("UPDATE outbox SET next_try_at=? WHERE id=? AND status='queued' AND next_try_at<=?").run(later, r.id, t).changes === 1) return Object.assign(r, { headers: r.headers ? JSON.parse(r.headers) : null });
+        if (db.prepare("UPDATE outbox SET next_try_at=? WHERE id=? AND status='queued' AND next_try_at<=?").run(later, r.id, t).changes === 1) return Object.assign(r, { headers: r.headers ? JSON.parse(r.headers) : null, lease: later });
       }
+    },
+    // 占下了但没有发（停机、这一轮到时间了、对方限流）：还回去，不算试过一次。只还自己占的（lease 是 claimNext 返回的）：占的时间过了、别人已经接手的不动。
+    // o.afterMs：过这么久再发（对方限流时）；不给就回到原来的位置（按排进来的时间，排在这一档的前面）。o.why：记下原因
+    releaseMail(id, lease, o) {
+      const at = o && o.afterMs != null ? isoOf(clock() + o.afterMs) : null;
+      return db.prepare("UPDATE outbox SET next_try_at=COALESCE(?, created_at), last_error=COALESCE(?, last_error) WHERE id=? AND status='queued' AND next_try_at=?").run(at, o && o.why ? String(o.why).slice(0, 300) : null, id, lease).changes === 1;
+    },
+    // ---- 发信的闸（mail_gate，src/store-common.js 的 GATE）：所有进程共用的每秒封数上限和限流后的暂停 ----
+    // 排一个时刻。o：{ ratePerSec（0 是不限）, urgent（最急的一档：可以一直往后排）, probeMs（去试的那一封最多给多久，不给或比 GATE.probeMs 短就用它） }。
+    // 返回 { ok: true, waitMs（过这么久再发）, probe（暂停以后去试的那一封）, token（去试的凭据，结果出来时交给 mailProbeDone、mailThrottled） }
+    // 或 { ok: false, waitMs（过这么久再来问）, paused（是因为暂停）, streak }
+    takeMailSlot(o) {
+      return this.tx(() => {
+        db.prepare(GATE_ROW).run();
+        const g = db.prepare('SELECT * FROM mail_gate WHERE id=1').get(), us = Math.round(clock() * 1000), sane = us + GATE.sanityMs * 1000;
+        if (g.paused_until_us > us && g.paused_until_us <= sane) return { ok: false, waitMs: Math.ceil((g.paused_until_us - us) / 1000), paused: true, streak: g.streak };
+        const next = g.next_us > sane ? us : g.next_us, step = gateStep(o.ratePerSec > 0 ? Math.round(1e6 / o.ratePerSec) : 0, g, us);
+        if (step && !o.urgent && next > us + GATE.lookaheadMs * 1000) return { ok: false, waitMs: Math.ceil((next - us) / 1000) - GATE.lookaheadMs, paused: false, streak: g.streak };
+        const slot = step ? Math.max(next, us) : us, probe = g.streak > 0, until = probe ? us + Math.max(GATE.probeMs, o.probeMs || 0) * 1000 : g.paused_until_us;
+        if (step || probe) db.prepare('UPDATE mail_gate SET next_us=?, paused_until_us=? WHERE id=1').run(step ? slot + step : g.next_us, until);
+        return { ok: true, waitMs: (slot - us) / 1000, probe, token: probe ? until : 0 };
+      });
+    },
+    // 等到了时刻、马上要发之前最后看一眼（等的时候可能有人退订、删号，或者又开始停了）。返回：
+    // mine：这一封还在、还在排队、还是我占的（lease 是 claimNext 返回的）；paused：这会儿不能发（在停着；去试的那一封看是不是还轮到它，token 是排时刻时给的）
+    mailCheck(id, lease, token) {
+      const mine = !!db.prepare("SELECT 1 FROM outbox WHERE id=? AND status='queued' AND next_try_at=?").get(id, lease);
+      const g = db.prepare('SELECT paused_until_us AS until FROM mail_gate WHERE id=1').get(), until = g ? g.until : 0, us = Math.round(clock() * 1000);
+      return { mine, paused: token ? until !== token : until > us && until <= us + GATE.sanityMs * 1000 };
+    },
+    // 对方说太快了：全部进程一起停（规则见 src/store-common.js 的 throttleNext）。
+    // o：{ id（哪一封，可以不给）, retryAfterMs, token（这一封是暂停以后去试的那一封时给）, ratePerSec（设的上限） }。
+    // 返回 { own: true }：只是这一封的事，没有停，按普通的失败算；
+    // 或 { own: false, pauseMs（从现在起还要停多久）, retryMs（这一封过多久再发）, streak, counted, ratePerSec（降到每秒几封） }，
+    // counted 为 false：已经在停着了（同时发出去的几封一起被限），只算一次
+    mailThrottled(o) {
+      return this.tx(() => {
+        db.prepare(GATE_ROW).run();
+        const g = db.prepare('SELECT * FROM mail_gate WHERE id=1').get(), us = Math.round(clock() * 1000);
+        const m = o.id ? db.prepare('SELECT limited_us FROM outbox WHERE id=?').get(o.id) : null;
+        const x = throttleNext(g, us, Object.assign({}, o, { limitedUs: m && m.limited_us }));
+        if (x.own) return { own: true };
+        db.prepare('UPDATE mail_gate SET streak=?, paused_until_us=?, slow_step_us=?, slow_at_us=? WHERE id=1').run(x.streak, x.until, x.slowStep, x.slowAt);
+        if (o.id) db.prepare('UPDATE outbox SET limited_us=? WHERE id=?').run(us, o.id);
+        return { own: false, pauseMs: x.pauseMs, retryMs: x.retryMs, streak: x.streak, counted: x.counted, ratePerSec: x.ratePerSec };
+      });
+    },
+    // 去试的那一封有结果了。sent 为真：对方没有再说太快，放开；为假：没有真的去试（占位行、停机、不用发了），让下一封去试。
+    // 只动它自己那一次（token 对得上）：这期间别的信带回来更长的暂停，或者已经换了一封去试，就不动
+    mailProbeDone(sent, token) {
+      const us = Math.round(clock() * 1000);
+      if (sent) db.prepare('UPDATE mail_gate SET paused_until_us=0, streak=0, resumed_us=? WHERE id=1 AND streak>0 AND paused_until_us=?').run(us, token);
+      else db.prepare('UPDATE mail_gate SET paused_until_us=0 WHERE id=1 AND streak>0 AND paused_until_us=?').run(token);
     },
     // blankCode：真实发信时，验证码邮件发完就把正文和收件地址清掉。发给已换掉的邮箱的最后一封（last）不管哪种发件方式都清。
     markSent(id, blankCode) {
@@ -147,14 +208,16 @@ module.exports = function mailArea(c) {
       // 放弃的验证码邮件、发给已换掉的邮箱的最后一封：地址和正文不留
       if (giveUp && (r.kind === 'code' || r.kind === 'last')) db.prepare("UPDATE outbox SET body='', to_addr='', headers=NULL WHERE id=?").run(id);
     },
+    // 今天、明天到期的提醒还排着几封（过了半夜就不发了）
+    mailDueBacklog() { return db.prepare('SELECT COUNT(*) AS n FROM outbox WHERE ' + dueSql).get().n; },
     // 测试、本地开发和运维排查用。f：{ status, to }
     listOutbox(f) {
       f = f || {};
-      return db.prepare('SELECT id, user_id AS userId, kind, to_addr AS "to", subject, body, headers, status, tries, next_try_at AS nextTryAt, last_error AS lastError, created_at AS createdAt, sent_at AS sentAt FROM outbox WHERE kind<>\'pad\' ORDER BY created_at, rowid').all()
+      return db.prepare('SELECT id, user_id AS userId, kind, to_addr AS "to", subject, body, headers, status, tries, next_try_at AS nextTryAt, last_error AS lastError, created_at AS createdAt, sent_at AS sentAt, ' + PRIO_SQL + ' AS prio FROM outbox WHERE kind<>\'pad\' ORDER BY created_at, rowid').all()
         .filter((r) => (!f.status || r.status === f.status) && (!f.to || r.to === f.to)).map((r) => Object.assign(r, { headers: r.headers ? JSON.parse(r.headers) : null }));
     },
     // 一个账号这一轮的期限提醒邮件（一个事务，scheduler.runOnce 用）：再确认一次还开着提醒（刚退订的不发）；每条占下自己的一档，
-    // 更早的档记成 skipped（以后也不补发）；新占到的合成一封排进发件箱。items：[{ rkey, due, stage, … }]；stages：全部的档（[7, 1, 0]）；
+    // 更早的档记成 skipped（以后也不补发）；新占到的合成一封排进发件箱。items：[{ rkey, due, stage, dl, … }]（这一封的先后按最急的那一条）；stages：全部的档（[7, 1, 0]）；
     // mailFor(新占到的几条, { email, unsubToken }) 返回 { subject, body, headers }。返回排进去的条数（0 表示没排）
     queueReminderMail(userId, items, stages, mailFor) {
       return this.tx(() => {
@@ -167,7 +230,7 @@ module.exports = function mailArea(c) {
         }
         if (!fresh.length) return 0;
         const m = mailFor(fresh, target);
-        this.attachReminders(userId, fresh, this.enqueueMail({ userId, kind: 'reminder', to: target.email, subject: m.subject, body: m.body, headers: m.headers }));
+        this.attachReminders(userId, fresh, this.enqueueMail({ userId, kind: 'reminder', to: target.email, subject: m.subject, body: m.body, headers: m.headers, prio: Math.min(...fresh.map((it) => reminderPrio(it.stage, it.dl))) }));
         return fresh.length;
       });
     },

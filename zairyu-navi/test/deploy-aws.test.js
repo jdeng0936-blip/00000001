@@ -366,6 +366,24 @@ test('PITR 落后：东京的 Lambda 每 5 分钟看主库和大阪的备份；�
   for (const f of ['backup-lag', 'uptime-probe']) assert.ok(fs.existsSync(path.join(AWS, 'lambda', f + '.zip')), f + '.zip');
 });
 
+test('发信的告警：一直限流、隔一会儿就限流（上限设高了）、今天的提醒发不完、过了日子没有发，都是 P2；看的字段和程序写的一样', () => {
+  const a = tf('modules/zairyu/alarms.tf');
+  const rows = Object.fromEntries([...block(a, 'log_alarms = {').matchAll(/"(mail-[a-z-]*)"\s*= \["(p\d)", "(web|worker)", "(\{.*?\})", /g)].map((m) => [m[1], m.slice(2)]));
+  const hard = '{ ($.msg = \\"mail.throttled\\") && (($.streak >= 3) || ($.pauseMs >= 300000)) }', any = '{ $.msg = \\"mail.throttled\\" }';
+  assert.deepEqual(rows, {
+    'mail-throttled-web': ['p2', 'web', hard], 'mail-throttled': ['p2', 'worker', hard], 'mail-throttled-often-web': ['p2', 'web', any], 'mail-throttled-often': ['p2', 'worker', any],
+    'mail-behind': ['p2', 'worker', '{ $.msg = \\"mail.behind\\" }'], 'mail-late': ['p2', 'worker', '{ ($.msg = \\"mail.late\\") && ($.n >= 10) }']
+  });
+  // “隔一会儿就限流”的两条数 30 分钟，别的照默认 5 分钟里一次
+  assert.deepEqual([...block(a, 'log_alarm_windows = {').matchAll(/"([a-z-]+)"\s*= \[(\d+), (\d+)\]/g)].map((m) => m.slice(1)), [['mail-throttled-often-web', '1800', '3'], ['mail-throttled-often', '1800', '3']]);
+  const res = block(a, 'resource "aws_cloudwatch_metric_alarm" "log" {');
+  assert.match(res, /period\s*= lookup\(local\.log_alarm_windows, each\.key, \[300, 0\]\)\[0\]/); assert.match(res, /threshold\s*= lookup\(local\.log_alarm_windows, each\.key, \[300, 0\]\)\[1\]/);
+  const src = (f) => fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8');
+  assert.match(src('mailer.js'), /log\(\{ msg: 'mail\.throttled', pauseMs: p\.pauseMs, streak: p\.streak,/);
+  assert.match(src('mailer.js'), /log\(\{ msg: 'mail\.late', n: extra\.late,/);
+  assert.match(src('jobs.js'), /msg: 'mail\.behind', n,/);
+});
+
 test('worker 卡住：按 worker 日志里的 job.done 数，每分钟的三个队列 10 分钟、展示费 2 小时一轮都没做完就 P2；job.slow、eventloop.stall 出现就 P2', () => {
   const a = tf('modules/zairyu/alarms.tf');
   const q = block(a, 'job_queues = {');

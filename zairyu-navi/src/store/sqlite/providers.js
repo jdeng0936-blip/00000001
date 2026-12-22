@@ -4,7 +4,7 @@
 // 由 src/store.js 的 createSqliteStore 拼进 impl：c 是各块共用的东西（db、now、log、mustUser…，见那里），方法里的 this 是拼好的整个 impl。
 // 规则（事务回调必须同步、有名字的方法、按账号写之前 mustUser）见 src/store.js 开头。
 const crypto = require('node:crypto');
-const { jstToday, safeCode, isoOf, hash, newToken, reviewKeyOf, arow, prow, pmeta, listingOf } = require('../../store-common');
+const { jstToday, safeCode, isoOf, hash, newToken, reviewKeyOf, arow, prow, pmeta, listingOf, PRIO } = require('../../store-common');
 
 module.exports = function providersArea(c) {
   const { db, clock, now, log, listing } = c;
@@ -69,7 +69,7 @@ module.exports = function providersArea(c) {
     dropProviderMails(id, why) {
       const c = db.prepare('SELECT email FROM provider_contacts WHERE provider_id=?').get(id);
       if (!c) return;
-      for (const r of db.prepare("SELECT id FROM outbox WHERE to_addr=? AND kind IN ('pnotice','billing') AND status='queued'").all(c.email)) this.dropMail(r.id, why);
+      for (const r of db.prepare("SELECT id FROM outbox WHERE to_addr=? AND kind IN ('pnotice','billing') AND status NOT IN ('sent','failed','dropped')").all(c.email)) this.dropMail(r.id, why);
     },
     // ---- 入驻申请 ----
     // a：validateApplication 整理好的字段，加上 email、termsVersion。返回 { id, ref }。
@@ -113,7 +113,7 @@ module.exports = function providersArea(c) {
         if (!a || reviewKeyOf(a) !== key) return false;
         const r = db.prepare("UPDATE provider_applications SET status=?, review_msg=?, decided_by=?, decided_at=?, updated_at=? WHERE id=? AND status='pending'").run(status, msg, by, now(), now(), id);
         if (r.changes !== 1) return false;
-        if (notice) this.enqueueMail({ kind: 'notice', to: notice.to, subject: notice.subject, body: notice.body });
+        if (notice) this.enqueueMail({ kind: 'notice', prio: PRIO.provider, to: notice.to, subject: notice.subject, body: notice.body });
         log(null, status === 'rejected' ? 'papply.reject' : 'papply.changes', { id, by });
         return true;
       });
@@ -133,7 +133,7 @@ module.exports = function providersArea(c) {
           .run(pid, check ? check.method : null, check ? check.note || null : null, check ? check.checkedOn : null, check ? by : null, by, t, t, id);
         const inv = this.createInvoice(Object.assign({}, invoice, { providerId: pid }));
         const m = mail(this.getInvoice(inv));
-        this.enqueueMail({ kind: 'notice', to: a.email, subject: m.subject, body: m.body });
+        this.enqueueMail({ kind: 'notice', prio: PRIO.provider, to: a.email, subject: m.subject, body: m.body });
         log(null, 'papply.approve', { id, providerId: pid, by, method: check ? check.method : null });
         return { providerId: pid, freeUntil: invoice.periodEnd };
       });
@@ -155,7 +155,7 @@ module.exports = function providersArea(c) {
         db.prepare('UPDATE providers SET token_hash=? WHERE id=?').run(hash(token), id);
         // claimed_at 只记第一次领取（换令牌不改）：展示费从第一次领取那天算（src/billing.js 的 claimDayOf）
         db.prepare('UPDATE provider_meta SET claimed_at=COALESCE(claimed_at, ?) WHERE provider_id=?').run(now(), id);
-        if (notice) this.enqueueMail({ kind: 'notice', to: notice.to, subject: notice.subject, body: notice.body });
+        if (notice) this.enqueueMail({ kind: 'notice', prio: PRIO.provider, to: notice.to, subject: notice.subject, body: notice.body });
         log(null, 'provider.claim', { id });
       });
       return token;
@@ -167,7 +167,7 @@ module.exports = function providersArea(c) {
         if (r.changes !== 1) return false;
         if (!on) {
           const c = db.prepare('SELECT email FROM provider_contacts WHERE provider_id=?').get(id);
-          for (const m of db.prepare("SELECT id FROM outbox WHERE to_addr=? AND kind='pnotice' AND status='queued'").all(c.email)) this.dropMail(m.id, '已关闭新咨询通知');
+          for (const m of db.prepare("SELECT id FROM outbox WHERE to_addr=? AND kind='pnotice' AND status NOT IN ('sent','failed','dropped')").all(c.email)) this.dropMail(m.id, '已关闭新咨询通知');
           db.prepare('UPDATE provider_notices SET pending_since=NULL WHERE provider_id=?').run(id);
         }
         log(null, 'provider.notify', { id, on: !!on });
@@ -183,7 +183,7 @@ module.exports = function providersArea(c) {
     // 到时间该排一封通知的服务商：第一条新咨询之后过了 delayMs，离上一封过了 intervalMs，没有还在排队的一封
     dueNotices(delayMs, intervalMs) {
       const t = clock();
-      return db.prepare("SELECT n.provider_id AS providerId, n.pending_since AS pendingSince FROM provider_notices n WHERE n.pending_since IS NOT NULL AND n.pending_since<=? AND (n.last_sent_at IS NULL OR n.last_sent_at<=?) AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.id=n.outbox_id AND o.status='queued')")
+      return db.prepare("SELECT n.provider_id AS providerId, n.pending_since AS pendingSince FROM provider_notices n WHERE n.pending_since IS NOT NULL AND n.pending_since<=? AND (n.last_sent_at IS NULL OR n.last_sent_at<=?) AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.id=n.outbox_id AND o.status NOT IN ('sent','failed','dropped'))")
         .all(isoOf(t - delayMs), isoOf(t - intervalMs));
     },
     // 这段时间里发给这家的新咨询有几条（用户删了账号的已经不在了）
@@ -200,7 +200,7 @@ module.exports = function providersArea(c) {
         if (this.openApplicationByEmail(a.email)) return { conflict: 'open' };
         if (this.providerByContact(a.email)) return { conflict: 'provider' };
         const x = this.createApplication(a), m = mailFor(x.ref);
-        this.enqueueMail({ kind: 'notice', to: a.email, subject: m.subject, body: m.body });
+        this.enqueueMail({ kind: 'notice', prio: PRIO.provider, to: a.email, subject: m.subject, body: m.body });
         return x;
       });
     },

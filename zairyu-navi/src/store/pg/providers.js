@@ -9,7 +9,7 @@
 // 由 src/store-pg.js 的 ops 拼进 o：c 是各块共用的东西（q、one、all、run、o…，见那里）；o 是拼好的整套方法，o.tx(async (t) => …) 的 t 是绑在事务那个连接上的一套。
 // 连接、事务和重试的规则见 src/store-pg.js 开头。
 const crypto = require('node:crypto');
-const { jstToday, safeCode, isoOf, hash, newToken, reviewKeyOf, arow, prow, pmeta, listingOf } = require('../../store-common');
+const { jstToday, safeCode, isoOf, hash, newToken, reviewKeyOf, arow, prow, pmeta, listingOf, PRIO } = require('../../store-common');
 
 module.exports = function providersArea(c) {
   const { o, q, one, all, clock, now, listing } = c;
@@ -60,7 +60,7 @@ module.exports = function providersArea(c) {
     async dropProviderMails(id, why) {
       const c = await one('SELECT email FROM provider_contacts WHERE provider_id=$1', [id]);
       if (!c) return;
-      for (const r of await all("SELECT id FROM outbox WHERE to_addr=$1 AND kind IN ('pnotice','billing') AND status='queued' ORDER BY seq", [c.email])) await o.dropMail(r.id, why);
+      for (const r of await all("SELECT id FROM outbox WHERE to_addr=$1 AND kind IN ('pnotice','billing') AND status NOT IN ('sent','failed','dropped') ORDER BY seq", [c.email])) await o.dropMail(r.id, why);
     },
     // ---- 入驻申请 ----
     async createApplication(a) {
@@ -101,7 +101,7 @@ module.exports = function providersArea(c) {
         const a = await t._one("SELECT * FROM provider_applications WHERE id=$1 AND status='pending' FOR UPDATE", [id]);
         if (!a || reviewKeyOf(a) !== key) return false;
         if ((await t._run("UPDATE provider_applications SET status=$1, review_msg=$2, decided_by=$3, decided_at=$4, updated_at=$5 WHERE id=$6 AND status='pending'", [status, msg, by, now(), now(), id])) !== 1) return false;
-        if (notice) await t.enqueueMail({ kind: 'notice', to: notice.to, subject: notice.subject, body: notice.body });
+        if (notice) await t.enqueueMail({ kind: 'notice', prio: PRIO.provider, to: notice.to, subject: notice.subject, body: notice.body });
         await t._log(null, status === 'rejected' ? 'papply.reject' : 'papply.changes', { id, by });
         return true;
       });
@@ -120,7 +120,7 @@ module.exports = function providersArea(c) {
           [pid, check ? check.method : null, check ? check.note || null : null, check ? check.checkedOn : null, check ? by : null, by, ts, ts, id]);
         const inv = await t.createInvoice(Object.assign({}, invoice, { providerId: pid }));
         const m = mail(await t.getInvoice(inv));
-        await t.enqueueMail({ kind: 'notice', to: a.email, subject: m.subject, body: m.body });
+        await t.enqueueMail({ kind: 'notice', prio: PRIO.provider, to: a.email, subject: m.subject, body: m.body });
         await t._log(null, 'papply.approve', { id, providerId: pid, by, method: check ? check.method : null });
         return { providerId: pid, freeUntil: invoice.periodEnd };
       });
@@ -139,7 +139,7 @@ module.exports = function providersArea(c) {
       await o.tx(async (t) => {
         await t._q('UPDATE providers SET token_hash=$1 WHERE id=$2', [hash(token), id]);
         await t._q('UPDATE provider_meta SET claimed_at=COALESCE(claimed_at, $1) WHERE provider_id=$2', [now(), id]);
-        if (notice) await t.enqueueMail({ kind: 'notice', to: notice.to, subject: notice.subject, body: notice.body });
+        if (notice) await t.enqueueMail({ kind: 'notice', prio: PRIO.provider, to: notice.to, subject: notice.subject, body: notice.body });
         await t._log(null, 'provider.claim', { id });
       });
       return token;
@@ -149,7 +149,7 @@ module.exports = function providersArea(c) {
         if ((await t._run('UPDATE provider_contacts SET notify_on=$1 WHERE provider_id=$2', [on ? 1 : 0, id])) !== 1) return false;
         if (!on) {
           const c = await t._one('SELECT email FROM provider_contacts WHERE provider_id=$1', [id]);
-          for (const m of await t._all("SELECT id FROM outbox WHERE to_addr=$1 AND kind='pnotice' AND status='queued' ORDER BY seq", [c.email])) await t.dropMail(m.id, '已关闭新咨询通知');
+          for (const m of await t._all("SELECT id FROM outbox WHERE to_addr=$1 AND kind='pnotice' AND status NOT IN ('sent','failed','dropped') ORDER BY seq", [c.email])) await t.dropMail(m.id, '已关闭新咨询通知');
           await t._q('UPDATE provider_notices SET pending_since=NULL WHERE provider_id=$1', [id]);
         }
         await t._log(null, 'provider.notify', { id, on: !!on });
@@ -163,7 +163,7 @@ module.exports = function providersArea(c) {
     // ---- 新咨询通知 ----
     async dueNotices(delayMs, intervalMs) {
       const ts = clock();
-      return all("SELECT n.provider_id AS \"providerId\", n.pending_since AS \"pendingSince\" FROM provider_notices n WHERE n.pending_since IS NOT NULL AND n.pending_since<=$1 AND (n.last_sent_at IS NULL OR n.last_sent_at<=$2) AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.id=n.outbox_id AND o.status='queued') ORDER BY n.seq",
+      return all("SELECT n.provider_id AS \"providerId\", n.pending_since AS \"pendingSince\" FROM provider_notices n WHERE n.pending_since IS NOT NULL AND n.pending_since<=$1 AND (n.last_sent_at IS NULL OR n.last_sent_at<=$2) AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.id=n.outbox_id AND o.status NOT IN ('sent','failed','dropped')) ORDER BY n.seq",
         [isoOf(ts - delayMs), isoOf(ts - intervalMs)]);
     },
     async countInquiries(providerId, from, to) { return (await one('SELECT COUNT(*) AS n FROM inquiries WHERE provider_id=$1 AND created_at>=$2 AND created_at<=$3', [providerId, from, to])).n; },
@@ -177,7 +177,7 @@ module.exports = function providersArea(c) {
         if (await t.openApplicationByEmail(a.email)) return { conflict: 'open' };
         if (await t.providerByContact(a.email)) return { conflict: 'provider' };
         const x = await t.createApplication(a), m = mailFor(x.ref);
-        await t.enqueueMail({ kind: 'notice', to: a.email, subject: m.subject, body: m.body });
+        await t.enqueueMail({ kind: 'notice', prio: PRIO.provider, to: a.email, subject: m.subject, body: m.body });
         return x;
       });
     },

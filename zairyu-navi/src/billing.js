@@ -258,15 +258,16 @@ function prepareFor(parts) {
 
 module.exports = { createBilling, billingConfig, legacyIssues, prepareFor, periodOf, nextPeriod, boundsOf, prorate, billStartOf, DEFAULT_PLANS, CHECK_METHODS, FREE, FREE_DAYS, NO_REG_NO };
 
-// npm run billing：跑一轮“老服务商迁移、开账单、发提醒、发新咨询通知、发件箱”，然后退出。给 cron 用；和正在运行的服务器用同一个库也不会重复发。
+// npm run billing：跑一轮“老服务商迁移、开账单、发提醒、发新咨询通知、发件箱”，然后退出（真实发信时发件箱只发到服务商和账单那一档，积压的期限提醒留给 npm run jobs）。给 cron 用；和正在运行的服务器用同一个库也不会重复发。
 if (require.main === module) {
   const { createStore } = require('./store');
-  const { createSender } = require('./mailer');
+  const { PRIO } = require('./store-common');
+  const { createSender, mailConfig } = require('./mailer');
   const { reminderConfig } = require('./server');
   const { createScheduler } = require('./scheduler');
   const { createNotifier, notifyConfig } = require('./notifier');
-  let sender, rem, bc, nc;
-  try { sender = createSender(process.env); rem = reminderConfig(process.env, sender); bc = billingConfig(process.env, sender); nc = notifyConfig(process.env); } catch (e) { console.error('展示费没有配置好：' + e.message); process.exit(1); }
+  let sender, mc, rem, bc, nc;
+  try { sender = createSender(process.env); mc = mailConfig(process.env, sender); rem = reminderConfig(process.env, sender); bc = billingConfig(process.env, sender); nc = notifyConfig(process.env); } catch (e) { console.error('展示费没有配置好：' + e.message); process.exit(1); }
   let store;
   try { store = createStore(process.env.DB_FILE || path.join(__dirname, '..', 'zairyu.db')); } catch (e) { console.error('展示费：数据库打不开：' + String(e && e.message ? e.message : e).slice(0, 200)); process.exit(1); }
   const billing = createBilling({ store, config: bc, appUrl: rem.appUrl });
@@ -277,7 +278,7 @@ if (require.main === module) {
     try { await store.ready(); } catch (e) { console.error('展示费：数据库打不开：' + String(e && e.message ? e.message : e).slice(0, 200)); process.exit(1); }
     let r, n, d;
     try { r = await billing.runOnce(); n = await notifier.runOnce(); } catch (e) { console.error('展示费：这一轮出错：' + String(e && e.message ? e.message : e).slice(0, 200)); process.exit(1); }
-    try { d = await deliverOutbox(store, sender, { prepare: prepareFor({ billing, notifier, scheduler }) }); } catch (e) { console.error('展示费：发送时出错：' + String(e && e.message ? e.message : e).slice(0, 200)); process.exit(1); }
+    try { d = await deliverOutbox(store, sender, Object.assign({ prepare: prepareFor({ billing, notifier, scheduler }) }, mc, sender.dev ? {} : { maxPrio: PRIO.provider })); } catch (e) { console.error('展示费：发送时出错：' + String(e && e.message ? e.message : e).slice(0, 200)); process.exit(1); }
     console.log('展示费：看了 ' + r.providers + ' 家，开出 ' + r.issued + ' 张账单，排了 ' + r.reminders + ' 封付款提醒、' + r.hidden + ' 封不再展示的告知；新咨询通知 ' + n.mails + ' 封；发件箱这一轮发出 ' + d.sent + ' 封，失败 ' + d.failed + ' 封，不用发的 ' + d.dropped + ' 封');
     await store.close(); process.exit(0);
   })();

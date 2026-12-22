@@ -47,6 +47,7 @@ async function fixture() {
     await s.recordAiUsage(u2.id, '2026-11-27', 'model-a', { requests: 2, input_tokens: 1000, output_tokens: 200, cache_creation_input_tokens: 10, cache_read_input_tokens: 5 }, 1234, false);
     await s.claimChat(u2.id, 'holder-1', 60000);
     await s.audit('mig.test', { n: 2 });
+    await s.takeMailSlot({ ratePerSec: 5, urgent: true }); // 发信的闸（mail_gate）那一行
   } finally { await s.close(); }
   return { file, dir, clk, u2 };
 }

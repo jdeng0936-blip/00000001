@@ -43,7 +43,7 @@ module.exports = function emailArea(c) {
       db.prepare('DELETE FROM email_challenges WHERE email=?').run(addr);
       this.dropReminderMails(userId, '邮箱已更换或解除');
       db.prepare("DELETE FROM outbox WHERE to_addr=? AND (status<>'queued' OR kind='code')").run(addr);
-      db.prepare("UPDATE outbox SET kind='last' WHERE to_addr=? AND status='queued'").run(addr);
+      db.prepare("UPDATE outbox SET kind='last' WHERE to_addr=? AND status NOT IN ('sent','failed','dropped')").run(addr);
       if (notice) {
         db.prepare('INSERT INTO outbox (id,user_id,kind,to_addr,subject,body,headers,status,tries,next_try_at,last_error,created_at,sent_at) VALUES (?,?,?,?,?,?,NULL,?,0,?,NULL,?,NULL)')
           .run(crypto.randomUUID(), userId, 'last', addr, notice.subject, notice.body, 'queued', now(), now());

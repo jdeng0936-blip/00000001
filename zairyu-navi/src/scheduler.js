@@ -10,6 +10,7 @@ const { engineFor, engineStates } = require('./state');
 const { TEXTS, deliverOutbox } = require('./mailer');
 
 const STAGES = [7, 1, 0]; // 到期前几天各发一封
+const LAST_LEFT = { 7: 2, 1: 1, 0: 0 }; // 每一档最晚还剩几天时还发（stageOf）
 const DAY = 24 * 60 * 60 * 1000;
 // 只提醒有确定日期的事：法定期限、在留、事件、银行、每年的税务日期。其中真正的期限由引擎标出（dl），
 // 其余（在留更新的几个准备节点、入境满 6 个月去银行、住民税缴款单、年末调整）是该留意的日子，邮件里不写“到期”。
@@ -118,15 +119,25 @@ function createScheduler(opts) {
 
   // 发之前再看一眼（deliverOutbox 的 prepare）。排队期间（包括失败后等重试的那段时间）用户可能已经办完、改了日期、删了事件、退订、换了邮箱：
   // 还没过期、还在提醒里的那几条按当下的天数重写正文；一条都不剩，或者不该再发，就返回 null（不发）。
+  // 一条都不剩、只是因为排得太久过了日子（按现在的资料，在它还该发的最后那一天算是要发的）：返回 { late: true, last }，和“办完了、不需要了”分开记，
+  // 不然高峰日发得太慢、有人收不到时没有人知道。last：里面有当天到期的那一档，以后也不会再有邮件说这件事了。
   async function prepare(row, at) {
     if (row.kind !== 'reminder') return undefined;
     const target = row.userId ? await store.remindTarget(row.userId) : null;
     const u = target && target.email === row.to ? await store.getUser(row.userId) : null;
     if (!u) return null;
     // 只留“还是当初那一档”的：拖到下一档的日子才轮到重试的，由下一档自己的那封邮件来说
-    const want = new Map((await store.remindersOfMail(row.id)).map((r) => [r.rkey + r.due, r.stage]));
-    const items = (await dueItems(u, nowMs(at))).filter((it) => want.get(it.rkey + it.due) === it.stage);
-    return items.length ? render(items, target) : null;
+    const mine = await store.remindersOfMail(row.id), ms = nowMs(at), today = jstDayMs(ms);
+    const want = new Map(mine.map((r) => [r.rkey + r.due, r.stage]));
+    const items = (await dueItems(u, ms)).filter((it) => want.get(it.rkey + it.due) === it.stage);
+    if (items.length) return render(items, target);
+    let late = false, last = false;
+    for (const r of mine) {
+      const lastDay = Date.parse(r.due + 'T00:00:00Z') - LAST_LEFT[r.stage] * DAY; // 这一档最后一个还该发的日历日
+      if (!(today > lastDay)) continue;
+      if ((await dueItems(u, lastDay + 3 * 60 * 60 * 1000)).some((it) => it.rkey === r.rkey && it.due === r.due)) { late = true; if (r.stage === 0) last = true; } // 那天日本时间中午
+    }
+    return late ? { late, last } : null;
   }
 
   return { runOnce, prepare, dueItems };
@@ -161,10 +172,10 @@ module.exports = { createScheduler, startReminderTimer, STAGES, jstHour, itemsOf
 // npm run remind：跑一轮，把到时间的邮件发掉，然后退出。给 cron 用；和正在运行的服务器用同一个数据库文件也不会重复发。
 if (require.main === module) {
   const { createStore } = require('./store');
-  const { createSender } = require('./mailer');
+  const { createSender, mailConfig } = require('./mailer');
   const { reminderConfig } = require('./server');
-  let sender, cfg;
-  try { sender = createSender(process.env); cfg = reminderConfig(process.env, sender); } catch (e) { console.error('提醒邮件没有配置好：' + e.message); process.exit(1); }
+  let sender, mc, cfg;
+  try { sender = createSender(process.env); mc = mailConfig(process.env, sender); cfg = reminderConfig(process.env, sender); } catch (e) { console.error('提醒邮件没有配置好：' + e.message); process.exit(1); }
   // 库打不开（路径不对、另一个进程占着太久）：说清楚原因后退出，不打印一大段调用栈；cron 下一轮再跑
   let store;
   try { store = createStore(process.env.DB_FILE || path.join(__dirname, '..', 'zairyu.db')); } catch (e) { console.error('提醒邮件：数据库打不开：' + String(e && e.message ? e.message : e).slice(0, 200)); process.exit(1); }
@@ -173,8 +184,9 @@ if (require.main === module) {
     // PostgreSQL 在第一次用的时候才连：连不上（地址、密码、网络）时在这里说清楚原因后退出，不打印调用栈
     try { await store.ready(); } catch (e) { console.error('提醒邮件：数据库打不开：' + String(e && e.message ? e.message : e).slice(0, 200)); process.exit(1); }
     const r = await sch.runOnce();
+    // cron 每小时起一个：真实发信时最多发 50 分钟，没发完的留给每分钟的 npm run jobs 和下一小时
     let d;
-    try { d = await deliverOutbox(store, sender, { prepare: (row) => sch.prepare(row) }); } catch (e) { console.error('提醒邮件：发送时出错：' + String(e && e.message ? e.message : e).slice(0, 200)); process.exit(1); }
+    try { d = await deliverOutbox(store, sender, Object.assign({ prepare: (row) => sch.prepare(row) }, mc, sender.dev ? {} : { budgetMs: 50 * 60 * 1000 })); } catch (e) { console.error('提醒邮件：发送时出错：' + String(e && e.message ? e.message : e).slice(0, 200)); process.exit(1); }
     console.log('提醒邮件：看了 ' + r.users + ' 个账号，新排了 ' + r.mails + ' 封（' + r.items + ' 条提醒）；发件箱这一轮发出 ' + d.sent + ' 封，失败 ' + d.failed + ' 封，不用发的 ' + d.dropped + ' 封' + (r.errors ? '；有 ' + r.errors + ' 个账号处理出错' : '') + (r.fallbackPages ? '；有 ' + r.fallbackPages + ' 页没能一次读出来、改成了逐个读（慢）' : ''));
     await store.close(); process.exit(r.errors ? 1 : 0);
   })();

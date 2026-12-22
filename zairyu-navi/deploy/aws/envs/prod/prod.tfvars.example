@@ -22,6 +22,9 @@ app_env = {
   APP_URL = "https://navi.example.jp"
   # MAIL_FROM          = "在留导航 <no-reply@navi.example.jp>"
   # MAIL_HTTP_URL      = "https://mail-provider.example/v1/send"
+  # 每秒最多几封（web 和 worker 合在一起，默认 5）和一轮里同时发几封（默认 4）：发信商给了限额以后按它的八成填，见 docs/ops.md 第 2 节“发信的快慢”
+  # MAIL_RATE_PER_SEC  = "5"
+  # MAIL_CONCURRENCY   = "4"
   # BILLING_PLANS      = "{\"regulated\":11000,\"other\":5500}"
   # BILLING_BANK_TEXT  = "…"
   REMINDERS_ENABLED = "1"

@@ -1,4 +1,4 @@
-// 发邮件：发件方式（sender）、邮件的文字、把发件箱里排队的邮件发出去。本文件只用 Node 自带的模块。
+// 发邮件：发件方式（sender）、邮件的文字、把发件箱里排队的邮件发出去。本文件只用 Node 自带的模块（和 src/store-common.js 的几个常量）。
 // 所有邮件都先写进 outbox 表，再由 deliverOutbox 交给 sender。除了 console 这种本地方式，任何地方都不把邮件正文和收件地址写进日志。
 // MAIL_SENDER 选发件方式：
 //   outbox（默认）不联网，邮件留在 outbox 表里，测试和本地开发从那里读；
@@ -8,6 +8,7 @@
 const tls = require('node:tls');
 const os = require('node:os');
 const crypto = require('node:crypto');
+const { PRIO } = require('./store-common');
 
 const oneLine = (s, what) => { s = String(s); if (/[\r\n\0]/.test(s)) throw new Error(what + '里不能有换行'); return s; };
 const addrOf = (from) => (/<([^<>]+)>\s*$/.exec(from) || [null, from])[1].trim(); // “名称 <a@b>” 取出 a@b
@@ -52,6 +53,34 @@ function smtpData(message) {
   return lines.map((l) => (l.startsWith('.') ? '.' + l : l)).join('\r\n') + '\r\n.\r\n';
 }
 
+// 对方说“太快了”（限流）：抛出的错误带 throttled，说了等多久的带 retryAfterMs。deliverOutbox 收到后让所有进程一起停一会儿，这一封不算试过。
+const throttled = (msg, retryAfterMs) => Object.assign(new Error(msg), { throttled: true, retryAfterMs: retryAfterMs == null || !Number.isFinite(retryAfterMs) ? null : Math.max(0, retryAfterMs) });
+// Retry-After：秒数，或一个时刻（HTTP 日期）。看不懂的当没说
+const retryAfterOf = (v, nowMs) => {
+  v = String(v || '').trim();
+  if (/^\d{1,9}$/.test(v)) return +v * 1000;
+  const t = /[a-z]{3}/i.test(v) ? Date.parse(v) : NaN;
+  return Number.isNaN(t) ? null : Math.max(0, t - (nowMs == null ? Date.now() : nowMs));
+};
+// SMTP 的应答是不是限流。421 是“现在不行，断开了”；别的 4xx 要文字里说到速率、限额才算（各家写法不一样，例如 “454 Throttling failure: Maximum sending rate exceeded”）；
+// 灰名单、收件人自己的信箱满了（4.2.x、mailbox）、地址的问题（4.1.x、5.1.x）不算，那只是这一封的事，照旧按退避重试。5xx 只有明说发信的每日、每小时限额用完的才算（不然积压的邮件会一封封试完次数、作废）。
+// 应答里常常带着收件地址，而地址是要验证码的人随便填的（quota@…、…@rate.example）：先把地址、它的 @ 前后两半去掉再看文字，不然一个人填一个这样的地址就能让全部的信停下。
+// w：{ to（收件地址）, rcpt（这是对 RCPT TO 的应答） }。RCPT TO 的应答本来是说这一个收件人的：除了 421，还要扩展状态码说的是策略、流量（x.7.x、x.4.5、x.5.x）才算。
+function smtpThrottled(line, w) {
+  line = String(line); w = w || {};
+  if (/^421/.test(line)) return true;
+  if (!/^[45]\d\d/.test(line)) return false;
+  const st = (/^\d{3}[ -](\d)\.(\d{1,3})\.(\d{1,3})\b/.exec(line) || []).slice(1).map(Number);
+  if (st[1] === 1 || st[1] === 2) return false;
+  if (w.rcpt && !(st[1] === 7 || st[1] === 5 || (st[1] === 4 && st[2] === 5))) return false;
+  let text = line.replace(/<[^>]*>/g, ' ').replace(/\S+@\S+/g, ' ');
+  const at = String(w.to || '').lastIndexOf('@');
+  if (at > 0) for (const x of [w.to.slice(at + 1), w.to.slice(0, at)]) text = text.replace(new RegExp('(?<![a-z0-9])' + x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![a-z0-9])', 'gi'), ' ');
+  if (/mailbox|gr[ae]y-?list/i.test(text)) return false;
+  if (/^4/.test(line)) return /throttl|too (many|fast|quick)|\brate\b|rate.?limit|limit exceeded|exceeded .{0,30}limit|quota|slow down/i.test(text);
+  return /\b(daily|hourly|sending)\b.{0,30}\b(quota|limit|rate)\b/i.test(text);
+}
+
 function httpSender(cfg) {
   return {
     name: 'http', dev: false, timeoutMs: cfg.timeoutMs,
@@ -63,6 +92,9 @@ function httpSender(cfg) {
         body: JSON.stringify({ from: cfg.from, to: m.to, subject: m.subject, text: m.text, headers: m.headers || {} })
       });
       const text = await r.text().catch(() => '');
+      // 429，或 503 而且说了等多久：对方嫌太快
+      const after = r.headers.get('retry-after');
+      if (r.status === 429 || (r.status === 503 && after)) throw throttled('邮件接口返回 ' + r.status + '（太快了）', retryAfterOf(after));
       if (!r.ok) throw new Error('邮件接口返回 ' + r.status);
       let id; try { id = JSON.parse(text).id; } catch (e) { /* 对方没有返回 JSON，不要紧 */ }
       return typeof id === 'string' ? { id } : {};
@@ -78,13 +110,13 @@ function smtpSender(cfg) {
       const rcpt = mailbox(m.to);
       return new Promise((ok, fail) => {
         const sock = tls.connect(Object.assign({ host: cfg.host, port: cfg.port, servername: cfg.host }, cfg.tls || {}));
-        let buf = '', step = 0, done = false, accepted = false, reply = [];
+        let buf = '', step = 0, rcptStep = -1, done = false, accepted = false, reply = [];
         // 邮件被对方接受（DATA 之后的 250）以后，连接怎么结束都算发成了
         const finish = (err) => { if (done) return; done = true; sock.destroy(); if (err && !accepted) fail(err); else ok({}); };
         const b64 = (x) => Buffer.from(x, 'utf8').toString('base64');
         const rest = [
           [235, () => 'MAIL FROM:<' + addrOf(cfg.from) + '>\r\n'],
-          [250, () => 'RCPT TO:<' + rcpt + '>\r\n'],
+          [250, () => { rcptStep = step + 1; return 'RCPT TO:<' + rcpt + '>\r\n'; }],
           [250, () => 'DATA\r\n'],
           [354, () => smtpData(message)],
           [250, () => 'QUIT\r\n']
@@ -117,7 +149,10 @@ function smtpSender(cfg) {
             const lines = reply; reply = [];
             if (accepted) return finish(); // 对方对 QUIT 的应答（221）
             const code = +line.slice(0, 3);
-            if (code !== steps[step][0]) return finish(new Error('SMTP 第 ' + (step + 1) + ' 步被拒绝：' + line.slice(0, 120)));
+            if (code !== steps[step][0]) {
+              const msg = 'SMTP 第 ' + (step + 1) + ' 步被拒绝：' + line.slice(0, 120);
+              return finish(smtpThrottled(lines.join(' '), { to: rcpt, rcpt: step === rcptStep }) ? throttled(msg) : new Error(msg));
+            }
             sock.write(steps[step][1](lines)); step++;
             if (step === steps.length) { accepted = true; sock.setTimeout(2000); } // QUIT 已发出：等对方说再见，等不到也不算失败
           }
@@ -150,6 +185,21 @@ function createSender(env, deps) {
     return smtpSender({ host: env.SMTP_HOST, port: +env.SMTP_PORT || 465, user: env.SMTP_USER, pass: env.SMTP_PASS, from: oneLine(env.MAIL_FROM, 'MAIL_FROM'), timeoutMs, tls: deps.tls, helo: deps.helo });
   }
   throw new Error('MAIL_SENDER 须为 outbox、console、http、smtp 之一');
+}
+
+// 发信的快慢（环境变量，写错了不启动）：
+//   MAIL_CONCURRENCY   一个进程的一轮里同时发几封，1 到 50，默认 4；
+//   MAIL_RATE_PER_SEC  每秒最多几封，0.1 到 500，默认 5。PostgreSQL 上所有进程（网页进程的验证码、worker 的积压）合在一起算（库里的 mail_gate）。
+// 默认值故意取得低：发信商的限额还没确认之前，宁可慢也不要被限流（怎么按限额调见 docs/ops.md 第 2 节）。本地方式（outbox、console）不联网，不限速、一封一封地做。
+function mailConfig(env, sender) {
+  env = env || {};
+  const num = (k, def, min, max, int) => {
+    const v = env[k] == null ? '' : String(env[k]).trim(); if (!v) return def;
+    if (!(int ? /^\d+$/ : /^\d+(\.\d+)?$/).test(v) || +v < min || +v > max) throw new Error(k + ' 须是 ' + min + ' 到 ' + max + ' 的' + (int ? '整' : '') + '数');
+    return +v;
+  };
+  const c = { concurrency: num('MAIL_CONCURRENCY', 4, 1, 50, true), ratePerSec: num('MAIL_RATE_PER_SEC', 5, 0.1, 500, false) };
+  return sender && sender.dev ? { concurrency: 1, ratePerSec: 0 } : c;
 }
 
 // ---- 邮件的文字。验证码只出现在正文里，不放进标题；验证码和通知邮件里不放链接（防仿冒邮件骗人点链接）。 ----
@@ -237,44 +287,165 @@ const TEXTS = {
 const scrub = (e) => String(e && e.message ? e.message : e).replace(/[^\s<>"(),;:]+@[^\s<>"'(),;:]+/g, '［邮箱］'); // @ 前面可以有单引号（o'brien@…）
 
 // 把发件箱里到时间的邮件交给 sender。发不出去的按退避重试（次数和间隔在 store.markFailed）。
+// 先急后缓：验证码和账号安全的通知最先，再是服务商和账单，最后是提醒（store.claimNext，先后见 src/store-common.js 的 PRIO）。
 // 一封一封地占下再发（store.claimNext）：占的时间只要比发一封最慢的情况长就够，一轮发多久都不会让另一个进程把同一封再发一遍。
 // 几台应用机和单独的 npm run jobs 同时发（1a 第 ④ 项）：claimNext 在 PostgreSQL 上是 FOR UPDATE SKIP LOCKED 的一条语句，同一封只有一个进程占到。
 // 这是“至少发一次”：发出去了、还没来得及 markSent 进程就崩了的，占的时间过了会再发一遍。重发的同一封带同样的编号
 // （Message-ID 和 http 发件方式的 Idempotency-Key 都用发件箱的编号），发信商和收件方可以按它去重；晚到的 markFailed 不会把别人已经发出的改回排队。
 // 用 outbox、console 这两种本地方式时邮件原样留着；真实发信时验证码邮件发完就清掉正文和收件地址。
-// opts.prepare(row)：发之前再看一眼（提醒邮件用；可以返回 Promise）。返回 null 表示不该发了，这封记为 dropped；返回 { subject, text, headers } 则按它发。
+// 一轮里 opts.concurrency 个循环同时跑，各自“占一封、prepare、在闸上排一个时刻（store.takeMailSlot）、等到时刻、再看一眼（store.mailCheck）、发、记结果”。
+// 每秒封数的上限对所有进程一起算；提醒只在下一个时刻快到了才排得上，验证码可以直接排在它们前面，所以积压再多也占不满。
+// prepare 在排时刻之前做（不该发的不白占一个时刻：过了半夜要一口气丢掉的可能有几万封），等的时间长了（RECHECK_MS）、或者等过了半夜，发之前再做一次；
+// 不管等了多久，发之前都用 mailCheck 看一眼这一封还在不在（退订、关提醒、删号都会把它作废或删掉）、是不是又停了。
+// 对方说太快了（错误带 throttled）：所有进程一起停（store.mailThrottled），这一封放回去、不算试过；停完先放一封去试，放开以后速度也先降一截、再慢慢回来
+//（src/store-common.js 的 GATE）。每停一次写一行 mail.throttled。只是某一封自己的问题（别的发得出去、它总是这样）时不停，那一封按普通的失败算。
+// 只有发信本身（sender.send）和 prepare 出错才算这一封试过一次。读写库出错：这一封放回去、这一轮结束、错误抛出去，和占不到一样；已经发出去、只是记不下来的，
+// 多记两次，还不行就留着（占的时间过了会重发，“至少发一次”）。
+// 还要停很久的话这一轮就结束（结果里有 paused，没有 more，不会马上再来一轮），下一分钟再看；排了 24 小时还在被限流的邮件按普通的失败算，不会永远转下去。
+// opts.prepare(row)：发之前再看一眼（提醒邮件用；可以返回 Promise）。返回 null 表示不该发了，这封记为 dropped；返回 { subject, text, headers } 则按它发；
+// 返回 { late: true, last } 表示本来该发、排得太久过了日子（last：以后也没有别的一档了）：也记为 dropped，另外算在结果的 late 里，一轮写一行 mail.late（docs/ops.md 12.10）。
+// opts.concurrency、opts.ratePerSec：见 mailConfig；不给就是一封一封地发、不限速（测试和本地开发）。
+// opts.maxPrio：只发到这一档为止（网页进程请求之后马上发的那一次只发最急的，不去碰积压的提醒）。
 // opts.budgetMs：一轮最多发多久（毫秒，只在两封之间看，所以最多再多一封的时间）。到了就停下、结果里加 more: 1，剩下的留给下一轮。
-// 只有 pg-boss 的 zn-outbox 用它（src/jobs.js 的 taskSet）：积压很多时一轮也能在几分钟里做完，job.done 照常出现，
-// 不会被当成卡住（docs/ops.md 12.10）。不给时和原来一样一直发到发件箱空（SQLite 的定时器、npm run jobs --once、npm run remind）。
-// opts.now：取时间的函数（默认 Date.now；测试用）。
+// pg-boss 的 zn-outbox 用它（src/jobs.js 的 taskSet）：积压很多时一轮也能在几分钟里做完，job.done 照常出现，
+// 不会被当成卡住（docs/ops.md 12.10）。不给时和原来一样一直发到发件箱空（SQLite 的定时器）。
+// opts.signal：停机时 abort：不再占新的，占下了还没发的放回去，正在发的发完（结果里有 stopped: 1）。
+// opts.now：取时间的函数（默认 Date.now；测试用）。opts.sleep(ms)：等一会儿（测试用）。opts.log(对象)：默认写到标准输出，一行 JSON。
+const PAUSE_WAIT_MS = 30 * 1000; // 停得比这个短就在这一轮里等
+const RECHECK_MS = 1000; // prepare 之后等得比这个久，发之前再做一次
+const jstDay = (ms) => Math.floor((ms + 9 * 60 * 60 * 1000) / (24 * 60 * 60 * 1000));
+const THROTTLE_GIVE_UP_MS = 24 * 60 * 60 * 1000;
+// 每种发件方式最近发一封最急的邮件平均要多久：占位行也占这么久的位置，后面排着的验证码不会因为前面是占位行就快一些
+const urgentMs = new WeakMap();
 async function deliverOutbox(store, sender, opts) {
-  const prepare = opts && opts.prepare;
-  const budget = (opts && opts.budgetMs) || 0, now = (opts && opts.now) || Date.now, t0 = now();
+  const o = opts || {}, prepare = o.prepare, signal = o.signal || null;
+  const budget = o.budgetMs || 0, now = o.now || Date.now, t0 = now();
+  const rate = o.ratePerSec > 0 ? o.ratePerSec : 0;
+  // 上限很低时同时占着几十封只是干等：最多占一分钟发得完的
+  const loops = Math.max(1, Math.min(o.concurrency || 1, rate ? Math.ceil(rate * 60) : Infinity));
   const lease = Math.max(10 * 60 * 1000, 4 * (sender.timeoutMs || 0));
-  const seen = new Set();
-  let sent = 0, failed = 0, dropped = 0;
-  for (;;) {
-    if (budget && seen.size && now() - t0 >= budget) return { sent, failed, dropped, more: 1 };
-    const row = await store.claimNext(lease);
-    if (!row || seen.has(row.id)) break; // 同一封在一轮里不发第二次
-    seen.add(row.id);
-    try {
-      // 占位行不是邮件（见 store.enqueuePad）：不发，做完同样的读写就删掉
-      if (row.kind === 'pad') { await null; await store.finishPad(row.id); continue; }
-      let m = { id: row.id, to: row.to, subject: row.subject, text: row.body, headers: row.headers || undefined };
-      if (prepare) {
-        const p = await prepare(row); // 可以是异步的（billing、notifier、scheduler 的 prepare 都要读库）
-        if (p === null) { await store.dropMail(row.id, '发之前已不需要'); dropped++; continue; }
-        if (p) {
-          m = { id: row.id, to: row.to, subject: p.subject, text: p.text, headers: p.headers || undefined };
-          if (p.subject !== row.subject || p.text !== row.body) await store.updateMail(row.id, { subject: p.subject, body: p.text, headers: p.headers });
-        }
+  const log = (x) => (o.log || ((l) => console.log(JSON.stringify(l))))(Object.assign({ t: new Date().toISOString() }, x));
+  const wait = (ms) => (!(ms > 0) || (signal && signal.aborted) ? Promise.resolve() : o.sleep ? o.sleep(ms) : new Promise((ok) => {
+    const done = () => { clearTimeout(t); if (signal) signal.removeEventListener('abort', done); ok(); };
+    const t = setTimeout(done, ms); if (signal) signal.addEventListener('abort', done);
+  }));
+  const over = () => budget > 0 && now() - t0 >= budget;
+  const r = { sent: 0, failed: 0, dropped: 0 }, extra = { throttled: 0, late: 0, last: 0 }, probeMs = (sender.timeoutMs || 0) + 5000;
+  const flying = new Set(), done = new Set();
+  let started = 0, end = null, err = null; // end：'empty' 之外的结束原因（more、paused、stopped）
+  // 在闸上排一个时刻。返回 { probe } 表示可以发了，null 表示这一轮不发它了（end 里有原因）
+  const slot = async (urgent) => {
+    for (;;) {
+      if (signal && signal.aborted) { end = 'stopped'; return null; }
+      if (end) return null;
+      const g = await store.takeMailSlot({ ratePerSec: rate, urgent, probeMs });
+      if (g.ok) {
+        await wait(g.waitMs);
+        if (signal && signal.aborted) { end = 'stopped'; if (g.probe) await store.mailProbeDone(false, g.token); return null; }
+        return g;
       }
-      await sender.send(m);
-      await store.markSent(row.id, !sender.dev); sent++;
-    } catch (e) { await store.markFailed(row.id, scrub(e)); failed++; }
-  }
-  return { sent, failed, dropped };
+      if (g.paused && (g.waitMs > PAUSE_WAIT_MS || (budget > 0 && now() - t0 + g.waitMs >= budget))) { end = 'paused'; return null; }
+      if (over()) { end = 'more'; return null; }
+      await wait(Math.max(1, Math.min(1000, g.waitMs)));
+    }
+  };
+  // 不急的一个一个地去问闸：几个循环同时问也只有一个排得上，白白多几次读写
+  let turn = Promise.resolve();
+  const bulkSlot = () => { const p = turn.then(() => slot(false)); turn = p.catch(() => {}); return p; };
+  const quiet = async (fn) => { try { await fn(); } catch (e) { /* 库还是不行：占的时间过了自然会有人接手 */ } };
+  const one = async (row) => {
+    const urgent = row.prio === PRIO.urgent, pad = row.kind === 'pad', c0 = now();
+    let g = null, m = null, at = 0, accepted = false, saved = row;
+    // 手上这一封是停完以后去试的、又没有真的去试：让下一封去试
+    const giveBack = async () => { const t = g && g.probe ? g.token : 0; g = null; if (t) await store.mailProbeDone(false, t); };
+    const fail = async (e) => { done.delete(row.id); await store.markFailed(row.id, scrub(e)); r.failed++; }; // done：到了重试的时间，在同一轮里就可以再试
+    const drop = async (why) => { await store.dropMail(row.id, why); r.dropped++; return false; };
+    // 按眼下的情况准备好要发的 m。返回 false 表示不发了（已经记好）
+    const ready = async () => {
+      at = now(); m = { id: row.id, to: row.to, subject: row.subject, text: row.body, headers: row.headers || undefined };
+      if (!prepare) return true;
+      let p;
+      try { p = await prepare(row); } catch (e) { await fail(e); return false; } // 可以是异步的（billing、notifier、scheduler 的 prepare 都要读库）
+      if (p === null) return drop('发之前已不需要');
+      if (p && p.late) { extra.late++; if (p.last) extra.last++; return drop('排得太久，过了日子'); }
+      if (p) {
+        m = { id: row.id, to: row.to, subject: p.subject, text: p.text, headers: p.headers || undefined };
+        if (p.subject !== saved.subject || p.text !== saved.body) { await store.updateMail(row.id, { subject: p.subject, body: p.text, headers: p.headers }); saved = { subject: p.subject, body: p.text }; }
+      }
+      return true;
+    };
+    // 排时刻，等到了再看一眼。返回 true 就马上发
+    const take = async () => {
+      if (sender.dev) return true;
+      for (;;) {
+        g = await (urgent ? slot(true) : bulkSlot());
+        // 等得太久、占的时间过了一半：不冒险发（可能快有别人接手了），放回去重新占
+        if (g && now() - c0 > lease / 2) await giveBack();
+        if (!g) { await store.releaseMail(row.id, row.lease); done.delete(row.id); return false; }
+        if (m && (now() - at > RECHECK_MS || jstDay(now()) !== jstDay(at)) && !await ready()) { await giveBack(); return false; }
+        const c = await store.mailCheck(row.id, row.lease, g.token);
+        if (!c.mine) { await giveBack(); r.dropped++; return false; } // 等的时候退订了、删号了：store 那边已经作废
+        if (!c.paused) return true; // 等的时候又停了（或者去试的不再是它）：重新排
+      }
+    };
+    try {
+      // 占位行不是邮件（见 store.enqueuePad）：不发，做完同样的读写就删掉。排时刻、等暂停、占位置的时间都和验证码一样
+      if (pad) {
+        if (!await take()) return;
+        await wait(sender.dev ? 0 : urgentMs.get(sender) || 0);
+        await store.finishPad(row.id); await giveBack(); return;
+      }
+      if (!await ready() || !await take()) return;
+      const s0 = Date.now(); let bad = null;
+      try { await sender.send(m); accepted = true; } catch (e) { bad = e || new Error('发送失败'); }
+      if (accepted) {
+        if (urgent && !sender.dev) { const ms = Date.now() - s0, was = urgentMs.get(sender); urgentMs.set(sender, was == null ? ms : Math.round(was * 0.8 + ms * 0.2)); }
+        for (let i = 0; ; i++) { try { await store.markSent(row.id, !sender.dev); break; } catch (e) { if (i >= 2) throw e; await wait(200 * (i + 1)); } }
+        r.sent++;
+      } else if (bad.throttled && !sender.dev) {
+        const p = await store.mailThrottled({ id: row.id, retryAfterMs: bad.retryAfterMs, token: g ? g.token : 0, ratePerSec: rate });
+        extra.throttled++;
+        if (p.own) await giveBack(); else {
+          g = null;
+          if (p.counted) log({ msg: 'mail.throttled', pauseMs: p.pauseMs, streak: p.streak, ratePerSec: p.ratePerSec, retryAfterMs: bad.retryAfterMs == null ? null : Math.round(bad.retryAfterMs) });
+          if (now() - Date.parse(row.createdAt) < THROTTLE_GIVE_UP_MS) { done.delete(row.id); await store.releaseMail(row.id, row.lease, { afterMs: p.retryMs, why: scrub(bad) }); return; }
+        }
+        await fail(bad);
+      } else await fail(bad);
+      // 对方没有再说太快（发成了，或者是别的错）：放开
+      if (g && g.probe) { const t = g.token; g = null; await store.mailProbeDone(true, t); log({ msg: 'mail.resumed' }); }
+    } catch (e) { // 读写库出错
+      done.delete(row.id);
+      await quiet(giveBack);
+      if (!accepted) await quiet(() => store.releaseMail(row.id, row.lease));
+      throw e;
+    }
+  };
+  // 队列空了、别的循环手上还有：先歇着，不退出（这时可能正在一批批地排进来）。有谁又占到一封就叫醒一个，都做完了还是空的才一起结束
+  const parked = [];
+  const loop = async () => {
+    try {
+      while (!end && !err) {
+        if (signal && signal.aborted) { end = 'stopped'; return; }
+        if (started && over()) { end = 'more'; return; }
+        const row = await store.claimNext(lease, o.maxPrio);
+        if (!row) { if (!flying.size) return; await new Promise((ok) => parked.push(ok)); continue; }
+        if (flying.has(row.id)) continue; // 另一个循环还在发，占的时间过了：不发第二次
+        if (done.has(row.id)) return; // 同一封在一轮里不发第二次
+        if (end || err) { await store.releaseMail(row.id, row.lease); return; }
+        started++; flying.add(row.id); done.add(row.id);
+        if (parked.length) parked.shift()();
+        try { await one(row); } finally { flying.delete(row.id); }
+      }
+    } catch (e) { if (!err) err = e; } finally { for (const ok of parked.splice(0)) ok(); }
+  };
+  // 一个循环出错：别的把手上的一封做完就停，再把错误抛出去
+  await Promise.all(Array.from({ length: loops }, loop));
+  if (extra.late) { r.late = extra.late; log({ msg: 'mail.late', n: extra.late, last: extra.last }); }
+  if (err) throw err;
+  if (extra.throttled) r.throttled = extra.throttled;
+  if (end) r[end] = 1;
+  return r;
 }
 
-module.exports = { createSender, deliverOutbox, TEXTS, buildMessage, smtpData, encodeHeader, scrub };
+module.exports = { createSender, mailConfig, deliverOutbox, TEXTS, buildMessage, smtpData, smtpThrottled, retryAfterOf, encodeHeader, scrub };

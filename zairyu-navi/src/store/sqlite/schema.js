@@ -5,7 +5,7 @@
 // 由 src/store.js 的 createSqliteStore 拼进 impl：c 是各块共用的东西（db、now、log、mustUser…，见那里），方法里的 this 是拼好的整个 impl。
 // 规则（事务回调必须同步、有名字的方法、按账号写之前 mustUser）见 src/store.js 开头。
 
-const { rateHashExprs } = require('../../store-common');
+const { rateHashExprs, PRIO_SQL } = require('../../store-common');
 // 限流的 key 里第一个、第二个哈希的式子（SQLite 用 instr 找冒号；PostgreSQL 那边是 strpos）。lateSql 对它们建索引，src/store.js 的 dropRate 和
 // email 块的 emailFootprint 按同样的式子查（规划器要认得出是同一个式子，见 src/store-common.js 的 rateKeyOf）
 const RATE_HASH_SQL = rateHashExprs('instr');
@@ -121,25 +121,37 @@ function openSchema(db) {
   db.exec(schemaSql);
   // 多台设备同时修改：users.version 每保存一次加一，网页端带着它保存，过时了服务器返回 409 和最新的内容。
   // 旧的库文件没有这一列，打开时补上（旧账号从 0 起）。
-  if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'version')) db.exec('ALTER TABLE users ADD COLUMN version INTEGER NOT NULL DEFAULT 0');
-  // 文书准备：咨询带上草稿编号和发出那一刻的快照。旧库没有这两列，打开时补上（旧咨询为空）。
   const cols = (t) => db.prepare('PRAGMA table_info(' + t + ')').all().map((c) => c.name);
-  const icols = cols('inquiries');
-  if (!icols.includes('form_draft_id')) db.exec('ALTER TABLE inquiries ADD COLUMN form_draft_id TEXT');
-  if (!icols.includes('form_snapshot')) db.exec('ALTER TABLE inquiries ADD COLUMN form_snapshot TEXT');
-  if (!cols('form_reviews').includes('attested_at')) db.exec('ALTER TABLE form_reviews ADD COLUMN attested_at TEXT');
+  // 给旧库补一列。几个进程可能同时打开同一个旧库（升级后 npm start 和每分钟的 npm run jobs 一起起来）：先不加锁看一眼，
+  // 没有再开写事务、在里面重看一遍，不会两个进程都去加、后一个报“duplicate column name”。平时列都在，不开写事务
+  const addCol = (t, name, type) => {
+    if (cols(t).includes(name)) return;
+    db.exec('BEGIN IMMEDIATE');
+    try { if (!cols(t).includes(name)) db.exec('ALTER TABLE ' + t + ' ADD COLUMN ' + name + ' ' + type); db.exec('COMMIT'); } catch (e) {
+      try { db.exec('ROLLBACK'); } catch (e2) { /* 事务已经不在了 */ }
+      throw e;
+    }
+  };
+  addCol('users', 'version', 'INTEGER NOT NULL DEFAULT 0');
+  // 文书准备：咨询带上草稿编号和发出那一刻的快照。旧库没有这两列，打开时补上（旧咨询为空）。
+  addCol('inquiries', 'form_draft_id', 'TEXT');
+  addCol('inquiries', 'form_snapshot', 'TEXT');
+  addCol('form_reviews', 'attested_at', 'TEXT');
   // 事件“我已经办了”的日期（用户自己标的）。旧库没有这一列，打开时补上（旧事件为空）。
-  if (!cols('events').includes('done_on')) db.exec('ALTER TABLE events ADD COLUMN done_on TEXT');
+  addCol('events', 'done_on', 'TEXT');
   // 助手对话每一轮开始的时间（JSON 数组，和存着的几轮一一对应）和其中最早的一个：对话保存 12 个月，按轮删（applyRetention）。
   // 旧库没有这两列，打开时补上；旧行按最后保存的时间算（没有真实用户，见 docs/TODO.md 第 19 条）。
-  const ccols = cols('chat_history');
-  if (!ccols.includes('round_times')) db.exec('ALTER TABLE chat_history ADD COLUMN round_times TEXT');
-  if (!ccols.includes('oldest_at')) db.exec('ALTER TABLE chat_history ADD COLUMN oldest_at TEXT');
+  addCol('chat_history', 'round_times', 'TEXT');
+  addCol('chat_history', 'oldest_at', 'TEXT');
   db.exec('UPDATE chat_history SET oldest_at=updated_at WHERE oldest_at IS NULL');
   // 咨询最后一次动静的时间（发出、回复、改状态、核对文书）：咨询保存到这之后 24 个月（applyRetention）。旧库没有这一列，打开时补上，
   // 按发出时间、最后一条回复、核对记录的更新时间里最晚的一个算。
-  if (!cols('inquiries').includes('last_at')) db.exec('ALTER TABLE inquiries ADD COLUMN last_at TEXT');
+  addCol('inquiries', 'last_at', 'TEXT');
   db.exec("UPDATE inquiries SET last_at=MAX(created_at, COALESCE((SELECT MAX(r.created_at) FROM replies r WHERE r.inquiry_id=inquiries.id), ''), COALESCE((SELECT f.updated_at FROM form_reviews f WHERE f.inquiry_id=inquiries.id), '')) WHERE last_at IS NULL");
+  // 发件箱的先后（src/store-common.js 的 PRIO）。旧库没有这一列，打开时补上；旧行留空，按 kind 算（PRIO_SQL），不用补数据。
+  // limited_us：这一封最近一次被发信商限流的时刻（微秒，和 mail_gate 同一个时钟；没有就空着）。
+  addCol('outbox', 'prio', 'INTEGER');
+  addCol('outbox', 'limited_us', 'INTEGER');
   // 建在补出来的列上的索引：要在补列之后建。以后新加的表和索引也放在这里的最后（和 PostgreSQL 迁移文件的先后一样）：
   // 旧版本的备份里可以没有这里的名字（tools/backup.js 的 checkFile），schemaSql 里的名字备份里必须都有。
   const lateSql = `
@@ -167,6 +179,14 @@ function openSchema(db) {
     -- 展示费（src/billing.js 的每小时一轮）按服务商取账单（listInvoices({ providerId })、providerListing）：原来整表扫（100 万用户的合成库上 1.7 万行，
     -- 每家 1 到 3 毫秒、一轮 4 到 5 秒）。invoice_period 是只收没作废的部分索引，不带状态条件的查法用不上。和 PostgreSQL 的 src/pg/008_invoices_provider_idx.sql 同名。
     CREATE INDEX IF NOT EXISTS invoices_provider ON invoices (provider_id);
+    -- 发件箱分先后（docs/loadtest-2026-12.md 第 9 节）：outbox_lane 给“占一封”（claimNext）按先后和到时间的先后取第一行，outbox_stale 给每次占之前清掉过期的验证码和占位行。
+    -- 都只收还要发的行。和 PostgreSQL 的 src/pg/009_outbox_lanes.sql 同名、同样的式子和条件（那边末尾多一个 seq，这里是 rowid，索引里本来就有）。
+    CREATE INDEX IF NOT EXISTS outbox_lane ON outbox (${PRIO_SQL}, next_try_at, created_at) WHERE next_try_at IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS outbox_stale ON outbox (created_at) WHERE kind IN ('code','pad') AND next_try_at IS NOT NULL;
+    -- mail_gate：发信的闸，只有一行（id=1，第一次用时写进去）：每秒封数的上限和“对方说太快了”的暂停，几个进程（npm start、npm run jobs、npm run remind）一起算。
+    -- 时刻都是微秒。next_us 下一封最早什么时候发；paused_until_us 在这之前谁都不发；streak 连着几次被限流；
+    -- slow_step_us、slow_at_us 被限流以后自己降的速（那时定的间隔、从什么时候起慢慢放快）；resumed_us 最近一次停完又发得出去的时刻。没有个人信息。和 009 号同一张表。
+    CREATE TABLE IF NOT EXISTS mail_gate (id INTEGER PRIMARY KEY, next_us INTEGER NOT NULL, paused_until_us INTEGER NOT NULL, streak INTEGER NOT NULL, slow_step_us INTEGER NOT NULL, slow_at_us INTEGER NOT NULL, resumed_us INTEGER NOT NULL);
   `;
   // 升级时不忘掉已经记下的 chat-all（不然改版后的头 24 小时最多会放过 2 倍的 CHAT_DAILY_MAX）：旧库第一次补上 rate_minutes 时，
   // 旧版本记在 rate_events 里的 chat-all 行按分钟合计抄进去，和建表在同一个事务里（几个进程同时打开旧库也只抄一次）。
@@ -190,7 +210,7 @@ function openSchema(db) {
   const SCHEMA_NAMES = [...(schemaSql + lateSql).matchAll(/CREATE (?:UNIQUE )?(?:TABLE|INDEX) IF NOT EXISTS (\w+)/g)].map((m) => m[1]);
   // lateSql 里的名字：旧版本代码写出的库（和它的备份）可能还没有，现在的代码打开时才补上。备份核对（tools/backup.js 的 checkFile）对这些只要求恢复演练之后有
   const LATE_NAMES = [...lateSql.matchAll(/CREATE (?:UNIQUE )?(?:TABLE|INDEX) IF NOT EXISTS (\w+)/g)].map((m) => m[1]);
-  const migrated = () => cols('users').includes('version') && ['form_draft_id', 'form_snapshot', 'last_at'].every((c) => cols('inquiries').includes(c)) && cols('form_reviews').includes('attested_at') && cols('events').includes('done_on') && ['round_times', 'oldest_at'].every((c) => cols('chat_history').includes(c));
+  const migrated = () => cols('users').includes('version') && ['form_draft_id', 'form_snapshot', 'last_at'].every((c) => cols('inquiries').includes(c)) && cols('form_reviews').includes('attested_at') && cols('events').includes('done_on') && ['round_times', 'oldest_at'].every((c) => cols('chat_history').includes(c)) && ['prio', 'limited_us'].every((c) => cols('outbox').includes(c));
   return { cols, SCHEMA_NAMES, LATE_NAMES, migrated };
 }
 

@@ -463,7 +463,9 @@ test('接了真实发信时：管理接口不返回提醒邮件的正文，地�
     const code = /验证码：(\d{6})/.exec(sent.pop().text)[1];
     await s.call('POST', `/api/users/${u.id}/email/verify`, { challengeId: r.body.challengeId, code, remindOptIn: true }, u.token);
     boom = true;
-    await s.call('POST', '/api/admin/reminders/run', null, 'adm');
+    const run = await s.call('POST', '/api/admin/reminders/run', null, 'adm');
+    assert.equal(run.body.mails, 1); assert.equal(run.body.sent + run.body.failed, 0, '真实发信时提醒不在网页请求里发，由定时任务发');
+    await s.app.deliver();
     const box = (await s.call('GET', '/api/admin/outbox', null, 'adm')).body.filter((m) => m.kind === 'reminder');
     assert.equal(box.length, 1); assert.equal(box[0].to, 'l***@example.com'); assert.equal('body' in box[0], false);
     assert.ok(!box[0].lastError.includes('li@example.com'), box[0].lastError);

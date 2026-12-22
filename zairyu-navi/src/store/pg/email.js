@@ -42,7 +42,7 @@ module.exports = function emailArea(c) {
         await t._q('DELETE FROM email_challenges WHERE email=$1', [addr]);
         await t.dropReminderMails(userId, '邮箱已更换或解除');
         await t._q("DELETE FROM outbox WHERE to_addr=$1 AND (status<>'queued' OR kind='code')", [addr]);
-        await t._q("UPDATE outbox SET kind='last' WHERE to_addr=$1 AND status='queued'", [addr]);
+        await t._q("UPDATE outbox SET kind='last' WHERE to_addr=$1 AND status NOT IN ('sent','failed','dropped')", [addr]);
         if (notice) await t._insertOutbox(crypto.randomUUID(), userId, 'last', addr, notice.subject, notice.body, null, now());
         await t._dropRate(addr);
       });

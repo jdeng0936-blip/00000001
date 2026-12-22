@@ -1,6 +1,6 @@
 # 告警分两级（docs/tech-stack-options.md 第六部分、docs/ops.md 11.1、11.3）：
 #   P1（要叫醒人）：网站打不开（ALB 后面没有健康的任务、web 一个都没在跑）、数据库出事（RDS 的 failure、failover 等事件）、存储快满
-#   P2（第二天早上看）：5xx 多、慢、CPU 和连接数高、死锁、worker 没在跑、job.failed、助手全站限额或花费上限到了
+#   P2（第二天早上看）：5xx 多、慢、CPU 和连接数高、死锁、worker 没在跑、job.failed、发信商限流、提醒发不完、助手全站限额或花费上限到了
 # 两个 SNS 主题（KMS 加密），邮箱订阅要收件人点确认。以后接电话或 PagerDuty 一类时只改 P1 的订阅。
 # 另外三样只在正式环境开（main.tf 的 guards；每条告警是什么意思、先看哪里见 docs/ops.md 12.7）：
 #   外部拨测（probe.tf，大阪，另有一个大阪的 P1 主题）、PITR 落后（backup_lag.tf）、worker 卡住（这个文件后面的 job_queues，按 worker 日志里的 job.done 数）。
@@ -90,7 +90,21 @@ locals {
     "ai-cost-cap"      = ["p2", "web", "\"助手全站花费上限已到\"", "助手全站花费上限已到（AI_DAILY_USD 或 AI_MONTHLY_USD）"]
     "job-failed-web"   = ["p2", "web", "{ $.msg = \"job.failed\" }", "定时任务失败（job.failed，网页进程里）"]
     "job-failed"       = ["p2", "worker", "{ $.msg = \"job.failed\" }", "定时任务失败（job.failed；按退避重试 3 次，docs/ops.md 11.3）"]
+    # 发信商嫌太快（429 等；src/mailer.js）：偶尔一次会自己停几秒再发，不告警；连着 3 次以上、或对方要求停 5 分钟以上才 P2（docs/ops.md 12.10）
+    "mail-throttled-web" = ["p2", "web", "{ ($.msg = \"mail.throttled\") && (($.streak >= 3) || ($.pauseMs >= 300000)) }", "发信商一直限流（mail.throttled，网页进程里）：验证码等所有邮件都停着，docs/ops.md 12.10"]
+    "mail-throttled"     = ["p2", "worker", "{ ($.msg = \"mail.throttled\") && (($.streak >= 3) || ($.pauseMs >= 300000)) }", "发信商一直限流（mail.throttled）：验证码、提醒等所有邮件都停着，docs/ops.md 12.10"]
+    # 发得出去、但隔几分钟就被限一次：MAIL_RATE_PER_SEC 设得比对方的限额高（程序会自己降速，streak 一直是 1，上面两条不会响）。30 分钟里超过 3 次才算（下面的 log_alarm_windows）
+    "mail-throttled-often-web" = ["p2", "web", "{ $.msg = \"mail.throttled\" }", "30 分钟里被发信商限流超过 3 次（网页进程里）：MAIL_RATE_PER_SEC 设高了，docs/ops.md 12.10"]
+    "mail-throttled-often"     = ["p2", "worker", "{ $.msg = \"mail.throttled\" }", "30 分钟里被发信商限流超过 3 次：MAIL_RATE_PER_SEC 设高了，docs/ops.md 12.10"]
+    # 今天、明天到期的提醒过了日本时间半夜就不发：按这会儿的快慢发不完时当天就响（src/jobs.js），真的有人没收到时也响（src/mailer.js；零星几封多半是对方的服务器一直拒收，不算）
+    "mail-behind" = ["p2", "worker", "{ $.msg = \"mail.behind\" }", "今天、明天到期的提醒半夜之前发不完（mail.behind）：在发信商的限额以内调高 MAIL_RATE_PER_SEC，docs/ops.md 12.10"]
+    "mail-late"   = ["p2", "worker", "{ ($.msg = \"mail.late\") && ($.n >= 10) }", "有提醒排得太久、过了日子没有发（mail.late），docs/ops.md 12.10"]
     "app-start-failed" = ["p1", "web", "\"没有启动\"", "web 启动时报“没有启动”（设置不对，任务在反复重启）"]
+  }
+  # 默认 5 分钟里出现一次就告警；这里的几条另定：[多长时间（秒）, 超过几次]
+  log_alarm_windows = {
+    "mail-throttled-often-web" = [1800, 3]
+    "mail-throttled-often"     = [1800, 3]
   }
 }
 
@@ -153,10 +167,10 @@ resource "aws_cloudwatch_metric_alarm" "log" {
   namespace           = "ZairyuNavi"
   metric_name         = aws_cloudwatch_log_metric_filter.app[each.key].metric_transformation[0].name
   statistic           = "Sum"
-  period              = 300
+  period              = lookup(local.log_alarm_windows, each.key, [300, 0])[0]
   evaluation_periods  = 1
   comparison_operator = "GreaterThanThreshold"
-  threshold           = 0
+  threshold           = lookup(local.log_alarm_windows, each.key, [300, 0])[1]
   treat_missing_data  = "notBreaching"
   alarm_actions       = each.value[0] == "p1" ? local.p1 : local.p2
   tags                = local.common_tags

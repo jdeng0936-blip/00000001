@@ -8,7 +8,7 @@
 //     zn-maintain 每分钟    清理过期的验证码、限流记录、发件箱的正文和地址等，按保存期限分批删除（jobs.maintain）
 //     zn-outbox   每分钟    发件箱：发到时间的邮件、失败的重试（mailer.deliverOutbox）；上面几样排了邮件时另外马上排一次。
 //                         一轮最多发 BUDGET.outbox 秒，没发完（结果里有 more）就马上再排一轮：积压几万封时也是一轮一轮地做完，
-//                         每轮都有 job.done，不会被当成卡住，也不会跑过 EXPIRE 被 pg-boss 算成超时
+//                         每轮都有 job.done，不会被当成卡住，也不会跑过 EXPIRE 被 pg-boss 算成超时。对方限流、还要停很久时（paused）这一轮就结束，等下一分钟
 //     zn-remind   按 REMINDER_INTERVAL_MIN 换算的 cron，日本时间 REMINDER_HOUR 点到 23 点（scheduler.runOnce；REMINDERS_ENABLED=1 才有）
 // - N 台网页机（JOBS_IN_WEB=1 时也当工作者）加 M 个单独的工作进程（npm run jobs）同时在跑时，每一次只跑一次：
 //   ① 定时由 pg-boss 在库里抢一个“这一分钟由谁排”的租约，只排一个任务（同一分钟、同一个定时只有一个）；
@@ -47,7 +47,7 @@ const KEEP = { done: 3 * 24 * 3600, queued: 24 * 3600 };
 // 一轮最多跑多久（秒）：超过算这个工作者丢了，交给别人重做
 const EXPIRE = { notify: 300, billing: 1800, maintain: 900, outbox: 600, remind: 1800 };
 // 一轮跑了多久还没完就写一行 job.slow（秒）。平时每分钟的几样几秒就做完，这里取“已经误了一两轮”的长度，都比 EXPIRE 短。
-// outbox 的一轮最长是 BUDGET.outbox 加最后一封的时间（MAIL_TIMEOUT_MS，默认 15 秒），所以 180 秒还没完就是有一封卡住了
+// outbox 的一轮最长是 BUDGET.outbox 加手上几封（同时发的，MAIL_CONCURRENCY）里最慢的一封（MAIL_TIMEOUT_MS，默认 15 秒），所以 180 秒还没完就是有一封卡住了
 const SLOW = { notify: 120, billing: 600, maintain: 300, outbox: 180, remind: 600 };
 // 发件箱一轮最多发多久（秒）：到了就停下，剩下的马上再排一轮（mailer.deliverOutbox 的 budgetMs）。
 // 轮与轮之间只隔一次领任务（pollingIntervalSeconds，2 秒），发信速度几乎不受影响

@@ -29,7 +29,8 @@ function jobsConfig(env) {
 // 保存期限删了的行数，写日志用（只有数量）
 const retentionText = (r) => Object.keys(r).filter((k) => r[k]).map((k) => k + ' ' + r[k]).join('，');
 
-// pg-boss 的五个任务（src/queue.js 的 tasks）。o：{ store, sender, scheduler, billing, notifier, rem, clock, outboxBudgetMs }。
+// pg-boss 的五个任务（src/queue.js 的 tasks）。o：{ store, sender, scheduler, billing, notifier, rem, clock, outboxBudgetMs, mail, signal }。
+// mail：mailConfig 的结果（同时发几封、每秒最多几封；不给就一封一封、不限速）；signal：停机时 abort，正在发的那一轮不再占新的、占下还没发的放回去。
 // 每个返回一轮的结果（只用到里面的数字）。出错就抛出去，由 pg-boss 按退避重试。
 // 发件箱一轮最多发 BUDGET.outbox 秒（outboxBudgetMs 测试用）：没发完时结果里有 more，src/queue.js 马上再排一轮。
 function taskSet(o) {
@@ -39,11 +40,23 @@ function taskSet(o) {
   const { prepareFor } = require('./billing');
   const { jstHour } = require('./scheduler');
   const clock = o.clock || (() => Date.now());
+  // 今天、明天到期的提醒过了日本时间半夜就不发了（scheduler.prepare）。一轮没发完时按这一轮实际的快慢算一下：半夜之前发不完就写一行 mail.behind，
+  // 当天还来得及调（docs/ops.md 12.10）。等到半夜才知道的是 mail.late（src/mailer.js）
+  const behind = async (r, ms) => {
+    const n = await o.store.mailDueBacklog(), leftSec = (24 * 3600 * 1000 - (clock() + 9 * 3600 * 1000) % (24 * 3600 * 1000)) / 1000;
+    const perSec = r.sent * 1000 / Math.max(1, ms);
+    if (n > perSec * leftSec) (o.log || ((l) => console.log(JSON.stringify(l))))({ t: new Date().toISOString(), msg: 'mail.behind', n, perSec: Math.round(perSec * 10) / 10, canSend: Math.floor(perSec * leftSec) });
+  };
   return {
     notify: () => o.notifier.runOnce(),
     billing: () => o.billing.runOnce(),
     maintain: () => maintain(o.store),
-    outbox: () => deliverOutbox(o.store, o.sender, { budgetMs: outboxBudgetMs, prepare: prepareFor({ scheduler: o.scheduler, billing: o.billing, notifier: o.notifier }) }),
+    outbox: async () => {
+      const t0 = clock();
+      const r = await deliverOutbox(o.store, o.sender, { budgetMs: outboxBudgetMs, concurrency: (o.mail || {}).concurrency, ratePerSec: (o.mail || {}).ratePerSec, signal: o.signal, log: o.log, prepare: prepareFor({ scheduler: o.scheduler, billing: o.billing, notifier: o.notifier }) });
+      if (r.more && !o.sender.dev) await behind(r, clock() - t0);
+      return r;
+    },
     // 提醒：cron 已经是日本时间 REMINDER_HOUR 点以后；任务排着等到过了半夜（重试、积压）时，和 SQLite 的定时器一样，没到点不跑
     remind: async () => (jstHour(clock()) < o.rem.hour ? { users: 0, mails: 0, items: 0, errors: 0, early: 1 } : o.scheduler.runOnce())
   };
@@ -53,16 +66,16 @@ module.exports = { maintain, jobsConfig, retentionText, taskSet };
 
 if (require.main === module) {
   const { createStore } = require('./store');
-  const { createSender, deliverOutbox, scrub } = require('./mailer');
+  const { createSender, mailConfig, deliverOutbox, scrub } = require('./mailer');
   const { reminderConfig } = require('./server');
   const { createScheduler } = require('./scheduler');
   const { createBilling, billingConfig, prepareFor } = require('./billing');
   const { createNotifier, notifyConfig } = require('./notifier');
   const once = process.argv.slice(2).includes('--once');
   const fail = (msg, e) => { console.error(msg + scrub(e).slice(0, 200)); process.exit(1); };
-  let sender, rem, bc, nc, store, qcfg;
+  let sender, mc, rem, bc, nc, store, qcfg;
   try {
-    sender = createSender(process.env); rem = reminderConfig(process.env, sender); bc = billingConfig(process.env, sender); nc = notifyConfig(process.env); jobsConfig(process.env);
+    sender = createSender(process.env); mc = mailConfig(process.env, sender); rem = reminderConfig(process.env, sender); bc = billingConfig(process.env, sender); nc = notifyConfig(process.env); jobsConfig(process.env);
     if (process.env.DATABASE_URL && !once) qcfg = require('./queue').queueConfig(process.env);
   } catch (e) { fail('定时任务没有配置好：', e); }
   try { store = createStore(process.env.DB_FILE || path.join(__dirname, '..', 'zairyu.db')); } catch (e) { fail('定时任务：数据库打不开：', e); }
@@ -75,9 +88,10 @@ if (require.main === module) {
     if (qcfg) {
       // PostgreSQL：常驻的 pg-boss 工作者
       let runner;
+      const mailStop = new AbortController();
       try {
         await billing.migrate();
-        runner = await require('./queue').startJobRunner({ cfg: qcfg, rem, tasks: taskSet({ store, sender, scheduler, billing, notifier, rem }), instanceName: 'zairyu-navi-jobs', attempts: 5 });
+        runner = await require('./queue').startJobRunner({ cfg: qcfg, rem, tasks: taskSet({ store, sender, scheduler, billing, notifier, rem, mail: mc, signal: mailStop.signal }), instanceName: 'zairyu-navi-jobs', attempts: 5 });
       } catch (e) { fail('定时任务：任务队列起不来：', e); }
       console.log(JSON.stringify({ t: new Date().toISOString(), msg: 'jobs.worker', queues: runner.queues }));
       // 不管 pg-boss 的定时器是不是 unref 的，进程都一直在，直到收到信号
@@ -87,7 +101,7 @@ if (require.main === module) {
         if (stopping) { console.error('又收到 ' + sig + '，不等了'); process.exit(1); }
         stopping = true;
         console.log(JSON.stringify({ t: new Date().toISOString(), msg: 'jobs.shutdown', signal: sig }));
-        clearInterval(keep);
+        clearInterval(keep); mailStop.abort();
         runner.stop({ timeoutMs: +process.env.SHUTDOWN_TIMEOUT_MS || 25000 }).then(() => store.close()).then(() => process.exit(0), (e) => fail('定时任务：停的时候出错：', e));
       };
       process.on('SIGTERM', () => stop('SIGTERM'));
@@ -96,8 +110,9 @@ if (require.main === module) {
     }
     let b, n, mt;
     try { await billing.migrate(); b = await billing.runOnce(); n = await notifier.runOnce(); mt = await maintain(store); } catch (e) { fail('定时任务：这一轮出错：', e); }
+    // cron 每分钟起一个：真实发信时一轮最多发 55 秒，没发完的留给下一分钟的那个，高峰日不会攒下几十个进程一起发
     let d;
-    try { d = await deliverOutbox(store, sender, { prepare: prepareFor({ billing, notifier, scheduler }) }); } catch (e) { console.error('定时任务：发送时出错：' + scrub(e).slice(0, 200)); process.exit(1); }
+    try { d = await deliverOutbox(store, sender, Object.assign({ prepare: prepareFor({ billing, notifier, scheduler }) }, mc, !sender.dev && store.backend !== 'pg' ? { budgetMs: 55000 } : {})); } catch (e) { console.error('定时任务：发送时出错：' + scrub(e).slice(0, 200)); process.exit(1); }
     // 日志只有数量
     console.log(JSON.stringify({ t: new Date().toISOString(), msg: 'jobs', billing: { issued: b.issued, reminders: b.reminders, hidden: b.hidden }, notify: n.mails, outbox: { sent: d.sent, failed: d.failed, dropped: d.dropped }, retention: mt.retention }));
     await store.close(); process.exit(0);

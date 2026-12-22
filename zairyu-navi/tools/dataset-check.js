@@ -118,11 +118,14 @@ async function check(c, o) {
   // 找回登录的设备：之前几分钟里要有一封发出去了的验证码
   const recoverBad = await num(`SELECT COUNT(*) FROM sessions s WHERE s.via = 'recover' AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.user_id = s.user_id AND o.kind = 'code' AND o.status = 'sent'
       AND o.created_at <= s.created_at AND o.created_at >= to_char((s.created_at::timestamptz - interval '5 minutes') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))`);
+  // 提醒邮件的先后（outbox.prio）和账本里那几条最急的一档对得上（009 号迁移以前造的库是空的，不看）
+  const prioBad = await num(`SELECT COUNT(*) FROM (SELECT o.prio, MIN(s.stage) AS stage FROM outbox o JOIN reminder_sends s ON s.outbox_id = o.id WHERE o.kind = 'reminder' AND o.prio IS NOT NULL GROUP BY o.id, o.prio) x
+    WHERE (x.prio - 2) / 2 <> CASE x.stage WHEN 0 THEN 0 WHEN 1 THEN 1 ELSE 2 END OR x.prio NOT BETWEEN 2 AND 7`);
   const inqBad = await num("SELECT COUNT(*) FROM inquiries i WHERE i.status IN ('sent','viewed') AND EXISTS (SELECT 1 FROM replies r WHERE r.inquiry_id = i.id)");
   const nz = (r) => Object.entries(r).filter(([k]) => k !== 'n').reduce((a, [, v]) => a + Number(v), 0);
   add('提醒邮件只给开着提醒的账号（开之后、退信之前），验证码和通知只给绑了邮箱的；用过的验证码是发出去了的，发出后清掉；有回复的咨询不是 sent、viewed',
-    nz(remindBad) === 0 && Number(sendsBad.bad) === 0 && nz(codeBad) === 0 && recoverBad === 0 && inqBad === 0,
-    { reminderMails: remindBad, reminderSends: sendsBad, codeAndNotice: codeBad, recoverWithoutSentCode: recoverBad, repliedButSentOrViewed: inqBad });
+    nz(remindBad) === 0 && Number(sendsBad.bad) === 0 && nz(codeBad) === 0 && recoverBad === 0 && inqBad === 0 && prioBad === 0,
+    { reminderMails: remindBad, reminderSends: sendsBad, codeAndNotice: codeBad, recoverWithoutSentCode: recoverBad, repliedButSentOrViewed: inqBad, reminderPrioMismatch: prioBad });
 
   // 4. rkey 和定时任务算的一样；占了档的提醒那一轮以前算得出来
   const createEngine = require('../src/engine');

@@ -138,7 +138,7 @@ const COLS = {
   replies: [['id', 'text'], ['inquiry_id', 'text'], ['text', 'text'], ['created_at', 'text']],
   form_reviews: [['inquiry_id', 'text'], ['provider_id', 'text'], ['fields', 'text'], ['judgment', 'text'], ['note', 'text'], ['confirmed_at', 'text'], ['confirmed_by', 'text'], ['attested_at', 'text'], ['updated_at', 'text']],
   audit: [['at', 'text'], ['user_id', 'text'], ['action', 'text'], ['detail', 'text']],
-  outbox: [['id', 'text'], ['user_id', 'text'], ['kind', 'text'], ['to_addr', 'text'], ['subject', 'text'], ['body', 'text'], ['headers', 'text'], ['status', 'text'], ['tries', 'int'], ['next_try_at', 'text'], ['last_error', 'text'], ['created_at', 'text'], ['sent_at', 'text']],
+  outbox: [['id', 'text'], ['user_id', 'text'], ['kind', 'text'], ['to_addr', 'text'], ['subject', 'text'], ['body', 'text'], ['headers', 'text'], ['status', 'text'], ['tries', 'int'], ['next_try_at', 'text'], ['last_error', 'text'], ['created_at', 'text'], ['sent_at', 'text'], ['prio', 'int']],
   reminder_sends: [['user_id', 'text'], ['rkey', 'text'], ['due', 'text'], ['stage', 'int'], ['status', 'text'], ['outbox_id', 'text'], ['created_at', 'text']],
   email_challenges: [['id', 'text'], ['purpose', 'text'], ['user_id', 'text'], ['email', 'text'], ['code_hash', 'text'], ['attempts', 'int'], ['expires_at', 'text'], ['used_at', 'text'], ['created_at', 'text']],
   rate_events: [['bucket', 'text'], ['at', 'bigint']]
@@ -176,9 +176,9 @@ function reminderRuns(list, optInAt, nowMs, spreadMs) {
     const x0 = Math.max(d - 7 * DAY, firstDay);
     if (x0 > d) continue;
     const s0 = stageOf(Math.round((d - x0) / DAY));
-    claim(x0 === firstDay ? firstAt : x0, { rkey: it.rkey, due: it.due, stage: s0, skipped: [7, 1, 0].filter((s) => s > s0) });
-    if (s0 === 7) claim(d - DAY, { rkey: it.rkey, due: it.due, stage: 1, skipped: [] });
-    if (s0 !== 0) claim(d, { rkey: it.rkey, due: it.due, stage: 0, skipped: [] });
+    claim(x0 === firstDay ? firstAt : x0, { rkey: it.rkey, due: it.due, dl: it.dl, stage: s0, skipped: [7, 1, 0].filter((s) => s > s0) });
+    if (s0 === 7) claim(d - DAY, { rkey: it.rkey, due: it.due, dl: it.dl, stage: 1, skipped: [] });
+    if (s0 !== 0) claim(d, { rkey: it.rkey, due: it.due, dl: it.dl, stage: 0, skipped: [] });
   }
   return [...runs.entries()].sort((a, b) => a[0] - b[0]).map(([at, claims]) => ({ at: at + spreadMs, claims }));
 }
@@ -435,7 +435,8 @@ function genBatch(ctx, from, to) {
       const blank = st === 'dropped' || (m.kind === 'code' && st !== 'queued');
       push('outbox', [mid, id, m.kind, fresh && !blank ? email : '', m.kind === 'reminder' ? '（合成数据）期限提醒' : m.kind === 'code' ? '（合成数据）验证码' : '（合成数据）通知',
         fresh && !blank ? repeat20 : '', fresh && !blank && m.kind === 'reminder' ? '{"List-Unsubscribe":"<https://example.invalid/u>"}' : null,
-        st, st === 'queued' ? 0 : st === 'failed' ? BACKOFF_TRIES : 1, st === 'queued' ? iso(m.t + 60e3) : null, st === 'failed' ? (m.bounced ? '（合成数据）退信' : '（合成数据）发送失败') : st === 'dropped' ? '（合成数据）已关闭提醒' : null, iso(m.t), st === 'sent' ? iso(Math.min(nowMs, m.t + 5000)) : null]);
+        st, st === 'queued' ? 0 : st === 'failed' ? BACKOFF_TRIES : 1, st === 'queued' ? iso(m.t + 60e3) : null, st === 'failed' ? (m.bounced ? '（合成数据）退信' : '（合成数据）发送失败') : st === 'dropped' ? '（合成数据）已关闭提醒' : null, iso(m.t), st === 'sent' ? iso(Math.min(nowMs, m.t + 5000)) : null,
+        m.kind === 'reminder' ? Math.min(...m.claims.map((c) => S.reminderPrio(c.stage, c.dl))) : null]); // 先后和 store.queueReminderMail 算的一样；别的种类空着，按 kind 算
       if (m.kind === 'reminder') {
         for (const c of m.claims) {
           push('reminder_sends', [id, c.rkey, c.due, c.stage, st, mid, iso(m.t)]);

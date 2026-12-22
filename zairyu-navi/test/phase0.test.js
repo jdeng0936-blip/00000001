@@ -123,7 +123,7 @@ test('索引：定期清理清发件箱正文和地址的两句用部分索引�
 });
 
 // docs/loadtest-2026-12.md：全站一个桶的限流（chat-all）每次数一个 24 小时的窗口，没 VACUUM 过的行要回表，100 万用户的合成库上 13.5 毫秒，VACUUM 之后 3.3 毫秒
-test('PostgreSQL：限流记录（rate_events）的 autovacuum 设得勤（005 号迁移），index-only scan 不用回表', async (t) => {
+test('PostgreSQL：限流记录（rate_events）的 autovacuum 设得勤（005 号迁移），index-only scan 不用回表；发件箱（009 号）也是', async (t) => {
   if (!require('./db-helper').onPg()) { t.skip('只适用于 PostgreSQL：SQLite 没有 VACUUM 的存储参数，也不用回表'); return; }
   const { openRaw } = require('./db-helper');
   const file = tmpDb();
@@ -133,6 +133,9 @@ test('PostgreSQL：限流记录（rate_events）的 autovacuum 设得勤（005 �
     const r = await db.get("SELECT c.reloptions FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=? AND c.relname='rate_events'", db.schema);
     const o = Object.fromEntries((r.reloptions || []).map((x) => x.split('=')));
     assert.deepEqual(o, { autovacuum_vacuum_insert_scale_factor: '0', autovacuum_vacuum_insert_threshold: '20000', autovacuum_vacuum_scale_factor: '0.02', autovacuum_analyze_scale_factor: '0.02' });
+    // 发件箱（009 号）：每 5 万行作废清一次，不然占一封时要从越攒越多的作废索引项上面走过去（docs/loadtest-2026-12.md 第 9 节）
+    const m = await db.get("SELECT c.reloptions FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=? AND c.relname='outbox'", db.schema);
+    assert.deepEqual([...m.reloptions].sort(), ['autovacuum_vacuum_scale_factor=0', 'autovacuum_vacuum_threshold=50000']);
   } finally { await db.close(); }
 });
 
