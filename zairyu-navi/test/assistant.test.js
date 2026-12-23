@@ -497,6 +497,21 @@ test('长期目标：mark_done 记下标记完成的日期和当时的期限（�
   assert.deepEqual(Object.assign({}, await ctx.store.getDoneLog(ctx.user.id, '1-1')), { nodeId: '1-1', doneOn: '2026-11-26', dueOn: '2026-12-04' });
 });
 
+test('每年的税务（4-5）：助手看得到这一次的确定申告为什么不提醒，写明是用户自己选的；标完成时带上“3 月的提醒也会停”；以前的一次标过的可以再标', async () => {
+  const ctx = await ctxOf(); ctx.now = '2027-02-01';
+  await execTool('update_profile', { status: 'work', entry: '2025-01-10', addr: '2025-01-10', ins: true }, ctx);
+  assert.equal((await execTool('get_plan', {}, ctx)).taxNote, null);
+  await ctx.store.setReminderMute(ctx.user.id, { topic: 'kakutei', due: '2027-03-15', rkey: 'x' }, true);
+  let p = await execTool('get_plan', {}, ctx); assert.match(p.taxNote, /用户自己选了.*不是任何人判断过他不用申告.*C 类规则/); assert.ok(!p.reminders.some((r) => /确定申告/.test(r.text)));
+  const r = await execTool('mark_done', { id: '4-5' }, ctx); assert.match(r.note, /2026年分的年末调整和确定申告（2027年3月15日截止）两件都不再提醒.*请先不要标完成/);
+  p = await execTool('get_plan', {}, ctx); assert.match(p.taxNote, /这不代表已经判断过用户要不要申告/);
+  // 一年以后：照样提醒；说这一次也办完了，日期换成今天
+  ctx.now = '2027-12-10'; ctx.user = await ctx.store.getUser(ctx.user.id);
+  p = await execTool('get_plan', {}, ctx); assert.ok(p.reminders.some((x) => /确定申告/.test(x.text))); assert.match(p.taxNote, /以前标过完成（2027年2月1日）/);
+  await execTool('mark_done', { id: '4-5' }, ctx); assert.equal((await ctx.store.getDoneLog(ctx.user.id, '4-5')).doneOn, '2027-12-10');
+  assert.match(TOOL_DEFS.find((t) => t.name === 'mark_done').description, /不替他判断/);
+});
+
 test('提示词：第 21 条（长期目标只并列资料写的和你记录的，日期只照原话，不推荐入籍或永住）；文书准备打开时第 19 条的名单换得上', () => {
   const s = systemPrompt(createEngine({ now: '2026-11-26' }));
   assert.match(s, /21\. 用户问离长期目标还差什么/); assert.match(s, /日期只照 earliestText 原话/); assert.match(s, /入籍和永住只列差异，不推荐任何一方/);

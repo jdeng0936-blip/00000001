@@ -34,6 +34,7 @@ async function fixture() {
     await s.hit([{ key: s.rateKey('mig', u2.id), max: 10, windowMs: 3600000 }]);
     await s.hit([{ key: s.rateKey('chat-all', 'all'), max: 10, windowMs: 86400000, perMinute: true }]);
     await s.claimReminder(u2.id, 'k1', '2026-12-20', 7, 'sent');
+    await s.setReminderMute(u2.id, { topic: 'kakutei', due: '2027-03-15', rkey: 'k2' }, true);
     const d = await s.createFormDraft(u2.id, 'zairyu-koshin', '2026-11-01', { name: { v: '李四', src: 'user', status: 'ok', at: 'x' } }, 5);
     await s.addFormPending(u2.id, d.id, 'reason', { entry: '待确认' });
     const pv = await s.createProvider({ name: '行政书士事务所', category: 'gyosei', area: '东京', langs: '中文', feeNote: '定额', feeModel: 'fixed_listing', address: '东京都' });

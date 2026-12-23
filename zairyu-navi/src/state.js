@@ -1,5 +1,5 @@
 // 按一个账号在库里的数据建规则引擎。服务器、助手、定时提醒、eval 都从这里建，保证引擎看到的是同一套数据：
-// 概况、已完成的任务、选方案的条件、授权、事件（含“我已经办了”的日期）、任务标记完成的日期（done_log）。
+// 概况、已完成的任务、选方案的条件、授权、事件（含“我已经办了”的日期）、任务标记完成的日期（done_log）、“今年不用提醒”的几件（reminder_mutes）。
 // 以后加的表（例如缴费记录、日语考试）也只加在这里一处。
 // 不经过这里的 createEngine 调用只有：取静态数据的（server.js 的 ref、billing.js、notifier.js、assistant.js 取 OPTION_PARAMS、validate.js 取积分条件）、
 // forms.js 按表格里的日期单算一个期限（没有账号），以及 eval/run.js 的提示词指纹（固定的测试用户，没有库）。test/engine.test.js 查这份名单。
@@ -11,11 +11,11 @@ async function engineState(store, u, now) {
   const id = u && u.id;
   const read = (k) => (store && id && store[k] ? store[k](id) : []);
   // 日语考试的计划和成绩：“日语考试”页、助手的 save_exam_plan、record_exam_result
-  const [events, doneLog, ledger, examPlans, examResults] = await Promise.all(['listEvents', 'listDoneLog', 'listLedger', 'listExamPlans', 'listExamResults'].map(read));
-  return stateOf(u, { events, doneLog, ledger, examPlans, examResults }, now);
+  const [events, doneLog, ledger, examPlans, examResults, mutes] = await Promise.all(['listEvents', 'listDoneLog', 'listLedger', 'listExamPlans', 'listExamResults', 'listReminderMutes'].map(read));
+  return stateOf(u, { events, doneLog, ledger, examPlans, examResults, mutes }, now);
 }
 // 账号和几张表的行 → 引擎的输入（上面的 engineState 和下面一批一批的 engineStates 共用）
-const stateOf = (u, t, now) => ({ profile: u.profile, done: u.done, plan: u.plan, auth: u.auth, events: t.events, doneLog: t.doneLog, ledger: t.ledger, examPlans: t.examPlans, examResults: t.examResults, now });
+const stateOf = (u, t, now) => ({ profile: u.profile, done: u.done, plan: u.plan, auth: u.auth, events: t.events, doneLog: t.doneLog, ledger: t.ledger, examPlans: t.examPlans, examResults: t.examResults, mutes: t.mutes, now });
 
 async function engineFor(store, u, now) { return createEngine(await engineState(store, u, now)); }
 

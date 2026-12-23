@@ -4,7 +4,8 @@
 // 不属于哪个账号的（服务商、账单、全站每天的用量）在库里用 INSERT … SELECT generate_series 生成。
 //
 // 用法（只给压测用的库，绝不能对正式库跑）：
-//   DATABASE_URL=postgres://…/zn1m node tools/gen-dataset.js [--users=1000000] [--seed=1] [--now=2026-12-09 或 2026-12-09T03:00] [--jobs=3] [--batch=2000]
+//   DATABASE_URL=postgres://…/zn1m node tools/gen-dataset.js [--users=1000000] [--seed=1] [--now=2026-12-09 或 2026-12-09T03:00] [--jobs=3] [--batch=2000] [--mute=30]
+//   - --mute 是收到确定申告的邮件以后点“我今年不用申告”的人占百分之几（0 到 100，默认 30）：上线前没有真实的数字，纯粹是假设的。
 //   - 库里 users 表不是空的就拒绝（不会往有数据的库里掺假数据）；先按 src/pg/ 迁移到最新（和 npm run db:migrate 一样）。
 //   - 灌数据时先去掉二级索引和外键（记下定义），灌完按原样建回来、核对和灌之前一模一样，再 ANALYZE。中途失败时打印要手动执行的建回语句。
 //   - 同一个 --seed、--users、--now 生成的数据一样（伪随机全由 seed 和账号的序号算出来，不用 Math.random、不用库的 random()；
@@ -37,7 +38,10 @@
 // 找回登录（sessions 里 via=recover 的设备）：只有绑了邮箱的账号才会有，绑了的一半找回过 1 到 2 次（绑之后至少一小时）：每次一封验证码（发出去了、用过）、
 //   一封“有新设备登录”的通知；另有 20% 要过一次验证码没有用（只有这种和通知会随机记成失败）。最近 24 小时（加 10 分钟）里的验证码另有 email_challenges 的一行（用过的记着用的时刻；purgeExpired 删过期一天以后的）。
 // 提醒邮件和提醒发送记录（reminder_sends）：只给开着提醒、没退信的账号，用 src/scheduler.js 的 mailableOf 按这个账号现在的数据算出提醒（rkey 和定时任务算的一样）；
-//   “每年”的几件（年末调整、确定申告、住民税）往前一年、两年也算一次（文字不带年份，rkey 一样）。按“每小时一轮、日本时间 9 点以后才跑”的稳态补出
+//   “每年”的几件（年末调整、确定申告、住民税）往前一年、两年也算一次（文字不带年份，rkey 一样）；年末调整和住民税只占 7 天前那一档（引擎的 once）。
+//   4-5 标了完成的，从标的那一刻起，那一次的年末调整和确定申告不再占档（3月16日到9月标的算刚过去的那一次，完成日期记 3月15日，和引擎的 doneDate 一样）；收到确定申告邮件的人里有 --mute 说的那么多，收到以后 3 天内点了
+//   “我今年不用申告”（reminder_mutes 一行、留痕一行），之后那一次不再占档。以前几年的也这样造（那时还没有这个按钮，只是让表里有各个年份的行）。
+// 按“每小时一轮、日本时间 9 点以后才跑”的稳态补出
 //   以前每一轮会占的档：一条提醒从“开了提醒”和“算得出这一条”（引擎只用那一刻以前记下的事件、缴费、考试计划算时有这一条）两者中晚的那一刻起，
 //   下一轮占当时那一档（更早的档记成 skipped），之后到期前 1 天、当天各一档，同一轮的几条合成一封，时间是那一轮的时刻。
 //   “现在”之前最后一轮已经占过的都在库里，所以在同一天里再跑一轮提醒只会排上一轮之后才开提醒、才记下的那几条（和稳态的每小时一轮一样）；
@@ -105,12 +109,12 @@ function nowArg(s) {
   return s;
 }
 function parseArgs(argv) {
-  const o = { users: 1000000, seed: 1, now: null, jobs: 3, batch: 2000 };
+  const o = { users: 1000000, seed: 1, now: null, jobs: 3, batch: 2000, mute: 30 };
   for (const a of argv) {
-    const m = /^--(users|seed|now|jobs|batch)=(.+)$/.exec(a);
+    const m = /^--(users|seed|now|jobs|batch|mute)=(.+)$/.exec(a);
     if (!m) throw new Error('不认识的参数：' + a + '（见 tools/gen-dataset.js 开头）');
     if (m[1] === 'now') o.now = nowArg(m[2]); else {
-      const n = Number(m[2]); if (!Number.isInteger(n) || n < 1) throw new Error('--' + m[1] + ' 须是正整数'); o[m[1]] = n;
+      const n = Number(m[2]); if (m[1] === 'mute' ? !/^\d+$/.test(m[2]) || n > 100 : !Number.isInteger(n) || n < 1) throw new Error('--' + m[1] + (m[1] === 'mute' ? ' 须是 0 到 100 的整数' : ' 须是正整数')); o[m[1]] = n;
     }
   }
   if (o.users > 5000000) throw new Error('--users 最多 5000000');
@@ -140,6 +144,7 @@ const COLS = {
   audit: [['at', 'text'], ['user_id', 'text'], ['action', 'text'], ['detail', 'text']],
   outbox: [['id', 'text'], ['user_id', 'text'], ['kind', 'text'], ['to_addr', 'text'], ['subject', 'text'], ['body', 'text'], ['headers', 'text'], ['status', 'text'], ['tries', 'int'], ['next_try_at', 'text'], ['last_error', 'text'], ['created_at', 'text'], ['sent_at', 'text'], ['prio', 'int']],
   reminder_sends: [['user_id', 'text'], ['rkey', 'text'], ['due', 'text'], ['stage', 'int'], ['status', 'text'], ['outbox_id', 'text'], ['created_at', 'text']],
+  reminder_mutes: [['user_id', 'text'], ['topic', 'text'], ['due', 'text'], ['created_at', 'text']],
   email_challenges: [['id', 'text'], ['purpose', 'text'], ['user_id', 'text'], ['email', 'text'], ['code_hash', 'text'], ['attempts', 'int'], ['expires_at', 'text'], ['used_at', 'text'], ['created_at', 'text']],
   rate_events: [['bucket', 'text'], ['at', 'bigint']]
 };
@@ -165,18 +170,21 @@ function firstRunAt(t) {
   return h < 9 ? jstDay(t) : h < 23 ? Math.ceil(t / HOUR) * HOUR : jstDay(t) + DAY;
 }
 // 一个开着提醒的账号以前每一轮占过的档（见开头“提醒邮件和提醒发送记录”）。list 的每一条可以带 from（这一条最早什么时候算得出来，毫秒）；
-// 这一条从 optInAt 和 from 两者中晚的那一刻以后的第一轮起才占档。返回 [{ at（那一轮的时刻）, claims: [{ rkey, due, stage, skipped: [档…] }] }]，按时刻排好
+// 这一条从 optInAt 和 from 两者中晚的那一刻以后的第一轮起才占档；带 until 的（标了完成、点了“今年不用”的毫秒）从那一刻起不再占；once 的只占 7 天前那一档。返回 [{ at（那一轮的时刻）, claims: [{ rkey, due, stage, skipped: [档…] }] }]，按时刻排好
 function reminderRuns(list, optInAt, nowMs, spreadMs) {
   const { stageOf } = sched();
   const runs = new Map();
-  const claim = (at, c) => { if (at + spreadMs >= nowMs) return; if (!runs.has(at)) runs.set(at, []); runs.get(at).push(c); };
+  const put = (at, c) => { if (at + spreadMs >= nowMs) return; if (!runs.has(at)) runs.set(at, []); runs.get(at).push(c); };
   for (const it of list) {
     const firstAt = firstRunAt(it.from > optInAt ? it.from : optInAt), firstDay = jstDay(firstAt);
     const d = Date.parse(it.due + 'T00:00:00Z');
     const x0 = Math.max(d - 7 * DAY, firstDay);
     if (x0 > d) continue;
     const s0 = stageOf(Math.round((d - x0) / DAY));
+    if (it.once && s0 !== 7) continue;
+    const claim = (at, c) => { if (it.until == null || at + spreadMs < it.until) put(at, c); };
     claim(x0 === firstDay ? firstAt : x0, { rkey: it.rkey, due: it.due, dl: it.dl, stage: s0, skipped: [7, 1, 0].filter((s) => s > s0) });
+    if (it.once) continue;
     if (s0 === 7) claim(d - DAY, { rkey: it.rkey, due: it.due, dl: it.dl, stage: 1, skipped: [] });
     if (s0 !== 0) claim(d, { rkey: it.rkey, due: it.due, dl: it.dl, stage: 0, skipped: [] });
   }
@@ -191,6 +199,10 @@ function withPastYears(list) {
   }
   return out;
 }
+// 一个到期日属于哪一次税务（3月16日到第二年3月15日，和引擎的 taxCycle 一样）
+const taxCycleOf = (day) => +day.slice(0, 4) + (day.slice(5) <= '03-15' ? 0 : 1);
+// 标完成时记哪一天（和引擎的 doneDate 一样）：4-5 在 3月16日到9月30日标的记刚过去的 3月15日，别的都是当天
+const doneDateOf = (node, day) => (node === '4-5' && day.slice(5) > '03-15' && day.slice(5) < '10-01' ? day.slice(0, 4) + '-03-15' : day);
 // 每条提醒最早什么时候算得出来：engineAt(s) 是只用 s 这一刻以前记下的数据建的引擎。只看会占档的几条（claimed：不看 from 时 reminderRuns 占了档的），
 // 对 times（记下数据的各个时刻，开提醒以后的）里离这几条的到期日不远（到期前 8 天到到期后 1 天，只有这些会影响占档）的每个时刻 s，
 // s 以前还算不出来的，from 记成 s（时刻从早到晚，留下的是最晚的那个）。往前补的“每年”那几条按 rkey 看（引擎按“现在”算，算出的是今年那一条）。返回建了几个引擎
@@ -219,6 +231,7 @@ function genBatch(ctx, from, to) {
   const provAll = ctx.providers || [], provActive = provAll.filter((p) => p[2]);
   const out = {}; for (const t of JS_TABLES) { out[t] = {}; for (const [c] of COLS[t]) out[t][c] = []; }
   const push = (t, vals) => { const cols = COLS[t]; for (let k = 0; k < cols.length; k++) out[t][cols[k][0]].push(vals[k] === undefined ? null : vals[k]); };
+  const muteShare = (ctx.mute == null ? 30 : ctx.mute) / 100;
   const daily = {}; // 日本日 → [第一种模型的句数, 花费, 第二种的句数, 花费]（全站用量 ai_usage 由主线程加起来写）
   const stats = { engines: 0 };
   const today = jstYmd(nowMs), dayAgo = nowMs - DAY;
@@ -278,11 +291,14 @@ function genBatch(ctx, from, to) {
     const profile = { status, entry, addr, exp, ins: r() < 0.7, age: true, lic: r() < 0.3, pr: r() < 0.4, arrive: entry, work: status === 'work' || status === 'hsp' ? entry : '', married: '', hsp: '0', jp: pick(r, ['', 'n1', 'n2', 'n3']), pay: true, trips,
       setup: pick(r, ['', 'done', 'done', 'skipped']), lifeGoal: pick(r, ['', 'work', 'pr', 'undecided', 'return']), goalYears: '', spouseKind: '', kids: '', parents: '', job: '', cond: {}, condOn: '',
       city: usesLedger ? pick(r, ['osaka-shi', 'osaka-other', 'other']) : '', jumin: usesLedger ? pick(r, ['normal', 'special', 'unknown']) : '', ledgerOn, priorities: [] };
+    let taxDoneAt = null; // 4-5 标完成的那一刻
     const nDone = Math.floor(r() * 11), done = {}, eng = { events: [], doneLog: [], ledger: [], examPlans: [], examResults: [] };
     for (let k = 0; k < nDone; k++) {
       const n = nodeIds[Math.floor(r() * nodeIds.length)]; if (done[n]) continue; done[n] = true;
       const at = vat(r, created);
-      push('done_log', [id, n, jstYmd(at), null]); eng.doneLog.push({ nodeId: n, doneOn: jstYmd(at), dueOn: null });
+      if (n === '4-5') taxDoneAt = at;
+      const on = doneDateOf(n, jstYmd(at));
+      push('done_log', [id, n, on, null]); eng.doneLog.push({ nodeId: n, doneOn: on, dueOn: null });
       audit(at, 'task.done', { id: n, on: true });
     }
     eng.doneLog.sort((a, b) => (a.nodeId < b.nodeId ? -1 : a.nodeId > b.nodeId ? 1 : 0));
@@ -386,6 +402,7 @@ function genBatch(ctx, from, to) {
       }
     }
     // ---- 邮箱、验证码、找回登录、提醒邮件 ----
+    const mutes = []; // 点过“我今年不用申告”的：{ due, at }
     const mails = []; // { t, kind, purpose?, used?, session?, claims? }
     let bindAt = null, optInAt = null;
     if (rm() < (H ? 0.8 : 0.5)) {
@@ -402,16 +419,28 @@ function genBatch(ctx, from, to) {
         const u = S.row({ id, created_at: iso(created), consent_version: terms, profile: userRow[5], done: userRow[6], plan: '{}', auth: userRow[8], version: 0 });
         const noLedger = Object.assign({}, u.profile, { city: '', jumin: '', ledgerOn: '' });
         const evRow = ({ at, ...e }) => e;
-        // 只用 s 这一刻以前记下的数据建引擎（s 是 Infinity 时用全部的；缴费记录的设置在第一次用的时候才有）
+        // 只用 s 这一刻以前记下的数据建引擎（s 是 Infinity 时用全部的；缴费记录的设置在第一次用的时候才有）。
+        // 4-5 的完成日期不给引擎（给了，标之前已经发过的那几封就算不出来），另外用 until 记
+        const doneLog = eng.doneLog.filter((x) => x.nodeId !== '4-5'), cyc = taxDoneAt == null ? null : taxCycleOf(doneDateOf('4-5', jstYmd(taxDoneAt)));
         const engineAt = (s) => S.createEngine({ profile: usesLedger && s <= ledgerAt ? noLedger : u.profile, done: u.done, plan: u.plan, auth: u.auth,
-          events: eng.events.filter((e) => e.at < s).map(evRow), doneLog: eng.doneLog, ledger: eng.ledger.filter((x) => x.t < s).map(S.lrow),
+          events: eng.events.filter((e) => e.at < s).map(evRow), doneLog, ledger: eng.ledger.filter((x) => x.t < s).map(S.lrow),
           examPlans: eng.examPlans.filter((x) => x.t < s).map(S.eprow), examResults: eng.examResults.filter((x) => x.t < s).map(S.errow), now: nowMs });
         const full = withPastYears(S.mailableOf(engineAt(Infinity)));
+        for (const x of full) if (cyc != null && (x.topic === 'kakutei' || x.txt.startsWith('年末调整')) && taxCycleOf(x.due) === cyc) x.until = taxDoneAt;
         const times = [...new Set(eng.events.map((e) => e.at).concat(eng.ledger.map((x) => x.t), eng.examPlans.map((x) => x.t), eng.examResults.map((x) => x.t), usesLedger ? [ledgerAt] : []))]
           .filter((s) => s > optInAt && s < nowMs).sort((a, b) => a - b);
         const spread = Math.floor(rm() * 240e3), claimed = new Set();
         for (const run of reminderRuns(full, optInAt, nowMs, spread)) for (const c of run.claims) claimed.add(c.rkey + '|' + c.due);
         stats.engines += 1 + markFrom(full, claimed, times, engineAt, S.mailableOf);
+        // 收到确定申告的第一封以后 3 天内（不晚于到期那天）点“我今年不用申告”
+        const ru = rngOf(seed, i, 'mute'), first = new Map();
+        for (const run of reminderRuns(full, optInAt, nowMs, spread)) for (const c of run.claims) if (!first.has(c.rkey + '|' + c.due)) first.set(c.rkey + '|' + c.due, run.at);
+        for (const x of full) {
+          const t = x.topic === 'kakutei' ? first.get(x.rkey + '|' + x.due) : null;
+          if (t == null || ru() >= muteShare) continue;
+          const end = Date.parse(x.due + 'T00:00:00Z') + 15 * HOUR, at = t + 60e3 + Math.floor(ru() * (Math.min(end, t + 3 * DAY) - t - 60e3));
+          if (at < nowMs - 1000) { x.until = Math.min(x.until == null ? Infinity : x.until, at); mutes.push({ due: x.due, at }); }
+        }
         for (const run of reminderRuns(full, optInAt, nowMs, spread)) mails.push({ t: run.at, kind: 'reminder', claims: run.claims });
       }
       mails.sort((a, b) => a.t - b.t);
@@ -424,6 +453,8 @@ function genBatch(ctx, from, to) {
       push('user_emails', [id, email, iso(bindAt), terms, optInAt != null ? iso(optInAt) : null, 'unsub-' + md5(seed + ':s:' + i), bouncedAt != null ? iso(bouncedAt) : null]);
       audit(bindAt, 'email.bind');
       if (optInAt != null) audit(optInAt, 'email.remind', { on: true });
+      // 退信以后收不到邮件，也就没有点
+      for (const x of mutes) if (bouncedAt == null || x.at < bouncedAt) { push('reminder_mutes', [id, 'kakutei', x.due, iso(x.at)]); audit(x.at, 'remind.mute', { on: true }); }
     }
     let nSess = 0;
     mails.forEach((m, k) => {
@@ -580,7 +611,7 @@ async function main() {
   const createEngine = require('../src/engine');
   const ref = createEngine({});
   const forms = require('../src/forms').loadForms().list;
-  const ctx = { seed: o.seed, N: o.users, nowMs, nodeIds: ref.NODES.map((n) => n.id), evTypes: Object.keys(ref.EVRULES), terms: require('../src/server').TERMS_VERSION, providers: [], formId: forms[0].id, formCheckedOn: forms[0].checkedOn || '2026-12-01' };
+  const ctx = { seed: o.seed, N: o.users, nowMs, mute: o.mute, nodeIds: ref.NODES.map((n) => n.id), evTypes: Object.keys(ref.EVRULES), terms: require('../src/server').TERMS_VERSION, providers: [], formId: forms[0].id, formCheckedOn: forms[0].checkedOn || '2026-12-01' };
   const timings = {}; const t0 = Date.now();
   const step = async (name, fn) => { const s = Date.now(); const r = await fn(); timings[name] = +((Date.now() - s) / 1000).toFixed(1); console.error('  ' + name + '：' + timings[name] + ' 秒'); return r; };
   const conn = async () => { const c = new pg.Client({ connectionString: url, application_name: 'zairyu-navi-gen' }); await c.connect(); await c.query('SET search_path TO ' + quoteIdent(schema)); await c.query('SET statement_timeout = 0'); return c; };
@@ -650,7 +681,7 @@ async function main() {
     const rows = {};
     for (const t of tables) rows[t.t] = { rows: Number((await main.query('SELECT COUNT(*) AS n FROM ' + quoteIdent(t.t))).rows[0].n), mb: +(Number(t.bytes) / 1048576).toFixed(1) };
     const dbBytes = Number((await main.query('SELECT pg_database_size(current_database()) AS b')).rows[0].b);
-    console.log(JSON.stringify({ msg: 'gen-dataset', users: o.users, seed: o.seed, now: iso(nowMs), jobs: o.jobs, providers: bulk.nProv, enginesBuilt: stats.engines, dbMB: +(dbBytes / 1048576).toFixed(0), seconds: +((Date.now() - t0) / 1000).toFixed(1), timings, tables: rows }));
+    console.log(JSON.stringify({ msg: 'gen-dataset', users: o.users, seed: o.seed, mute: o.mute, now: iso(nowMs), jobs: o.jobs, providers: bulk.nProv, enginesBuilt: stats.engines, dbMB: +(dbBytes / 1048576).toFixed(0), seconds: +((Date.now() - t0) / 1000).toFixed(1), timings, tables: rows }));
   } catch (e) {
     if (dropped) console.error('出错时二级索引和外键还没建回来；修好后手动执行：\n' + restoreSql());
     throw e;

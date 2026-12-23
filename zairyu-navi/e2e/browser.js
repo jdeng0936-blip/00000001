@@ -1158,6 +1158,58 @@ async function step(name, fn) {
     if (made) assert.equal((await fetch(`${base}/api/users/${acct.id}/events/${made.id}`, { method: 'DELETE', headers: h })).status, 204);
   });
 
+  await step('确定申告（钟拨到 3 月 8 日的另一个服务器）：邮件里写一般条件和“我今年不用申告”的链接；打开只问一次，点了才改，可以改回来；“提醒”页里也能选、能改回来；标 4-5 完成之前写明 3 月的提醒也会停', async () => {
+    const { createApp } = require('../src/server'), { createStore } = require('../src/store');
+    let t = Date.parse('2027-03-08T03:00:00Z');
+    const app = createApp({ store: createStore(':memory:', { backend: 'sqlite', clock: () => t }), clock: () => t, adminToken: 'x', appUrl: () => at });
+    await new Promise((ok) => app.server.listen(0, '127.0.0.1', ok));
+    const at = 'http://127.0.0.1:' + app.server.address().port, req = async (m, x, body, tok) => (await fetch(at + x, { method: m, headers: Object.assign({ 'content-type': 'application/json' }, tok ? { authorization: 'Bearer ' + tok } : {}), body: body ? JSON.stringify(body) : undefined })).json();
+    const tc = await b.newContext({ viewport: { width: 390, height: 844 } });
+    try {
+      const u = await req('POST', '/api/users', { accept: app.termsVersion });
+      await req('PATCH', '/api/users/' + u.id + '/profile', { status: 'work', entry: '2025-01-10', addr: '2025-01-10', exp: '2032-01-10', ins: true, lifeGoal: 'work', setup: 'done' }, u.token);
+      await app.store.bindEmail(u.id, 'tax@example.com', 'v', null, null); await app.store.setRemindOptIn(u.id, true);
+      await app.remind(); await app.deliver();
+      const mail = (await app.store.listOutbox({ to: 'tax@example.com' })).filter((m) => m.kind === 'reminder').pop();
+      assert.match(mail.body, /可以申告退税的情形（不是必须）/); const link = /https?:\/\/\S+\/api\/tax-skip\?t=[\w-]+&y=2027/.exec(mail.body); assert.ok(link, '带“我今年不用申告”的链接');
+      const muted = async () => (await app.store.listReminderMutes(u.id)).length;
+      const m1 = await tc.newPage(); m1.on('pageerror', (e) => errs.push(e.message));
+      await m1.goto(link[0]); await m1.waitForSelector('#tax-skip-go', { timeout: 5000 });
+      assert.equal(await muted(), 0, '只是打开链接不改'); await m1.screenshot({ path: '/tmp/e2e-tax-ask.png', fullPage: true });
+      await m1.click('#tax-skip-go'); await m1.waitForSelector('#tax-skip-done', { timeout: 5000 }); assert.equal(await muted(), 1); await m1.screenshot({ path: '/tmp/e2e-tax-done.png', fullPage: true });
+      await m1.click('#tax-undo-go'); await m1.waitForSelector('#tax-undo-done', { timeout: 5000 }); assert.equal(await muted(), 0);
+      // 点过、关了页面，再从邮件里打开：问的那一页上就有怎么改回来
+      await m1.goto(link[0]); await m1.click('#tax-skip-go'); await m1.waitForSelector('#tax-skip-done', { timeout: 5000 });
+      await m1.goto(link[0]); await m1.click('#tax-undo-link'); await m1.waitForSelector('#tax-undo-go', { timeout: 5000 }); assert.equal(await muted(), 1); await m1.click('#tax-undo-go'); await m1.waitForSelector('#tax-undo-done', { timeout: 5000 }); assert.equal(await muted(), 0);
+      // 应用里的“提醒”页
+      const tx = await tc.newPage(); tx.on('pageerror', (e) => errs.push(e.message));
+      await tx.addInitScript((a) => localStorage.setItem('zairyu-account', JSON.stringify(a)), { id: u.id, token: u.token });
+      await tx.goto(at + '/#reminders'); await apiReady(tx); await tx.waitForSelector('#tax-skip', { timeout: 8000 });
+      assert.match(await tx.innerText('#rm-tax'), /不是对你个人的判断/); assert.match(await tx.innerText('#rem'), /确定申告截止/); assert.equal(await tx.locator('#rm-tax a[href*="nta.go.jp"]').count(), 3); assert.match(await tx.innerText('#rm-tax'), /只列了常见的几种/);
+      await tx.locator('#rm-tax').scrollIntoViewIfNeeded(); await tx.screenshot({ path: '/tmp/e2e-tax-page.png', fullPage: true });
+      const { audit } = require('./a11y'); assert.deepEqual(await audit(tx, { mobile: true }), []);
+      await tx.click('#tax-skip'); await tx.waitForSelector('#tax-undo', { timeout: 5000 }); assert.equal(await muted(), 1); assert.doesNotMatch(await tx.innerText('#rem'), /确定申告截止/);
+      await tx.click('#tax-undo'); await tx.waitForSelector('#tax-skip', { timeout: 5000 }); assert.equal(await muted(), 0);
+      // 4-5：标完成之前写明两件都会停；标了以后提醒页说停到什么时候；下一次可以点“这一次也办完了”
+      const open45 = async () => { await tx.evaluate(() => { location.hash = '#route'; }); await tx.waitForSelector('[data-k="node-4-5"]', { timeout: 5000 }); await tx.click('[data-k="node-4-5"]'); };
+      await open45(); await tx.waitForFunction(() => /2026年分的年末调整和确定申告（2027年3月15日截止）两件都不再提醒/.test(document.getElementById('tax-warn').textContent) && !document.querySelector('[data-k="done-toggle"]').disabled, null, { timeout: 5000 });
+      await tx.click('[data-k="done-toggle"]'); await tx.waitForFunction(() => /完成“/.test(document.getElementById('toast').textContent), null, { timeout: 5000 });
+      await tx.evaluate(() => { location.hash = '#reminders'; }); await tx.waitForSelector('[data-tax="now"]', { timeout: 5000 }); assert.doesNotMatch(await tx.innerText('#rem'), /确定申告截止/);
+      // 4 月：下一次还没开始办，不给“这一次也办完了”；取消以后再标，算的是刚过去的那一次，秋天照常提醒。4-4 写明标完成停不了住民税的提醒
+      t = Date.parse('2027-04-10T03:00:00Z'); await req('PATCH', '/api/users/' + u.id + '/profile', { ins: false }, u.token); await tx.reload(); await apiReady(tx);
+      await open45(); await tx.waitForSelector('#tax-warn [data-tax="wait"]', { timeout: 5000 }); assert.match(await tx.innerText('#tax-warn'), /2026年分的，已经算办完，不用再点/); assert.equal(await tx.locator('[data-k="tax-again"]').count(), 0); await tx.locator('#tax-warn').scrollIntoViewIfNeeded(); await tx.screenshot({ path: '/tmp/e2e-tax-april.png', fullPage: true });
+      // 标完成、取消以后页面会跳到下一个任务，每次重新点开 4-5
+      const again45 = async () => { await tx.waitForTimeout(300); await tx.click('[data-k="node-4-5"]'); };
+      await tx.click('[data-k="done-toggle"]'); await again45(); await tx.waitForFunction(() => /现在标完成，算的是2026年分的（完成日期记2027年3月15日）/.test((document.getElementById('tax-warn') || {}).textContent) && !document.querySelector('[data-k="done-toggle"]').disabled, null, { timeout: 5000 });
+      await tx.click('[data-k="done-toggle"]'); await again45(); await tx.waitForSelector('#tax-warn [data-tax="wait"]', { timeout: 5000 }); assert.equal(await tx.inputValue('#done-on'), '2027-03-15'); assert.match(await tx.textContent('#rem'), /年末调整[\s\S]*确定申告截止/);
+      await tx.click('[data-k="node-4-4"]'); await tx.waitForFunction(() => /标完成不会停它/.test((document.getElementById('tax-warn') || {}).textContent), null, { timeout: 5000 });
+      await tx.evaluate(() => { location.hash = '#reminders'; });
+      t = Date.parse('2027-12-10T03:00:00Z'); await tx.reload(); await apiReady(tx); await tx.waitForSelector('[data-tax="again"]', { timeout: 5000 });
+      assert.match(await tx.innerText('#rem'), /确定申告截止/); assert.match(await tx.innerText('#rm-tax'), /还没到2028年2月16日/); await tx.screenshot({ path: '/tmp/e2e-tax-again.png', fullPage: true });
+      await tx.click('[data-k="tax-again"]'); await tx.waitForSelector('[data-tax="now"]', { timeout: 5000 }); assert.doesNotMatch(await tx.innerText('#rem'), /确定申告截止/);
+    } finally { await tc.close(); app.server.close(); app.server.closeAllConnections(); await app.store.close(); }
+  });
+
   await step('条款改版：同意的是旧版本的账号再打开时先弹出重新同意，同意后才进入；服务器记下新版本', async () => {
     // 服务器上的版本改不了，这里把读取账号的返回改成“同意的是旧版本”，对话框和之后的请求都是真的
     const me = '**/api/users/' + acct.id; let faked = 0;
@@ -1604,8 +1656,8 @@ async function step(name, fn) {
       if (path === '/') assert.ok(m.ready < 6000, '首页在慢 4G 下 ' + m.ready + 'ms 才可用');
       await c.close();
     }
-    // 打开时才加载的脚本（不算进首页）：日语考试页压缩后不超过 8KB
-    for (const [f, kb] of [['/exams.js', 8]]) { const r = await fetch(base + f, { headers: { 'accept-encoding': 'gzip' } }); const n = require('node:zlib').gzipSync(Buffer.from(await r.arrayBuffer())).length; rows.push(f + '（点开才加载）：压缩后约 ' + (n / 1024).toFixed(1) + 'KB'); assert.ok(n <= kb * 1024, f + ' 压缩后 ' + n + ' 字节，超过 ' + kb + 'KB'); }
+    // 打开时才加载的脚本（不算进首页）：日语考试页压缩后不超过 8KB，每年的税务不超过 3KB
+    for (const [f, kb] of [['/exams.js', 8], ['/tax.js', 3]]) { const r = await fetch(base + f, { headers: { 'accept-encoding': 'gzip' } }); const n = require('node:zlib').gzipSync(Buffer.from(await r.arrayBuffer())).length; rows.push(f + '（点开才加载）：压缩后约 ' + (n / 1024).toFixed(1) + 'KB'); assert.ok(n <= kb * 1024, f + ' 压缩后 ' + n + ' 字节，超过 ' + kb + 'KB'); }
     console.log('  ' + rows.join('\n  '));
   });
 

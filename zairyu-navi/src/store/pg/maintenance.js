@@ -13,7 +13,7 @@
 const { DAY, KB_GAP_KEEP_FROM, isoOf, trimChat, minuteOf, rateFromMinute, rateWaitOf, rateKeyOf, assertRateKey, RETENTION_TABLES, RETENTION_PICKS, retentionCuts, lastKeyOf } = require('../../store-common');
 
 // 保存期限一批的语句（tools/hot-queries.js 也用这两个函数拼）。more：接着上一批往后，参数依次是 $1 截止、$2… 上一批最后一行的（时间列, 主键…）（时间列 >= $2），最后是 batch。
-// 排序的列只有时间列一列的（日期的两张表，见 src/store-common.js 的 RETENTION_TABLES）只有“时间列 >= $2”：同一天剩下的行接着删。
+// 排序的列只有时间列一列的（日期的几张表，见 src/store-common.js 的 RETENTION_TABLES）只有“时间列 >= $2”：同一天剩下的行接着删。
 // 几列的主键用 (列, 列) IN (SELECT …)；取咨询和对话的那一句加 FOR UPDATE SKIP LOCKED
 const afterSql = (cols) => ' AND ' + cols[0] + '>=$2' + (cols.length > 1 ? ' AND (' + cols.join(', ') + ') > (' + cols.map((c, j) => '$' + (j + 2)).join(', ') + ')' : '');
 const limitOf = (cols, more) => ' ORDER BY ' + cols.join(', ') + ' LIMIT $' + (more ? cols.length + 2 : 2);
@@ -69,13 +69,13 @@ module.exports = function maintenanceArea(c) {
     },
     // 保存期限（RETENTION）：规则和返回值见 src/store/sqlite/maintenance.js 的 applyRetention（哪几张表、条件、先后是 src/store-common.js 的同一份）。
     // 每批一条自动提交的语句，按主键删“过期的、按（时间列, 主键）排在上一批最后一行之后的”前 batch 行：走时间列的索引，从上一批停下的地方往后找
-    // （时间列是日期的两张表只按日期排、从上一批最后的那一天接着删，见 src/store-common.js 的 RETENTION_TABLES）。
+    // （时间列是日期的几张表只按日期排、从上一批最后的那一天接着删，见 src/store-common.js 的 RETENTION_TABLES）。
     // 原来每批都是 DELETE … WHERE 主键 IN (SELECT 主键 … WHERE 时间<截止 LIMIT batch)：第 N 批的子查询从头找，要跨过前 N−1 批刚删、
     // 别的连接的快照还看得见的行（一行回表看一次），批数越多读的页越多（docs/loadtest-2026-12.md 第 4 节，EXPLAIN 的数字在那里）。
     async applyRetention(o2) {
       o2 = o2 || {};
       const batch = o2.batch || 500, maxBatches = o2.maxBatches || 20, cuts = retentionCuts(clock());
-      const out = { audit: 0, outbox: 0, reminderSends: 0, chat: 0, chatRounds: 0, aiUserSpend: 0, aiUsage: 0, inquiries: 0 };
+      const out = { audit: 0, outbox: 0, reminderSends: 0, reminderMutes: 0, chat: 0, chatRounds: 0, aiUserSpend: 0, aiUsage: 0, inquiries: 0 };
       for (const [k, table, cols, pk, where] of RETENTION_TABLES) {
         let last = null;
         for (let i = 0; i < maxBatches; i++) {

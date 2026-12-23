@@ -187,6 +187,10 @@ function openSchema(db) {
     -- 时刻都是微秒。next_us 下一封最早什么时候发；paused_until_us 在这之前谁都不发；streak 连着几次被限流；
     -- slow_step_us、slow_at_us 被限流以后自己降的速（那时定的间隔、从什么时候起慢慢放快）；resumed_us 最近一次停完又发得出去的时刻。没有个人信息。和 009 号同一张表。
     CREATE TABLE IF NOT EXISTS mail_gate (id INTEGER PRIMARY KEY, next_us INTEGER NOT NULL, paused_until_us INTEGER NOT NULL, streak INTEGER NOT NULL, slow_step_us INTEGER NOT NULL, slow_at_us INTEGER NOT NULL, resumed_us INTEGER NOT NULL);
+    -- reminder_mutes：用户自己说“今年不用，别再提醒这件事”（现在只有确定申告，topic 是 kakutei）。一行只管一件事的一次：due 是那一次的到期日。
+    -- 改回来就删掉；到期日 13 个月以后删（applyRetention）；删除账号时一并删除。和 PostgreSQL 的 src/pg/010_reminder_mutes.sql 同名（名字和先后一样，放在最后）。
+    CREATE TABLE IF NOT EXISTS reminder_mutes (user_id TEXT NOT NULL, topic TEXT NOT NULL, due TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (user_id, topic, due));
+    CREATE INDEX IF NOT EXISTS reminder_mutes_due ON reminder_mutes (due);
   `;
   // 升级时不忘掉已经记下的 chat-all（不然改版后的头 24 小时最多会放过 2 倍的 CHAT_DAILY_MAX）：旧库第一次补上 rate_minutes 时，
   // 旧版本记在 rate_events 里的 chat-all 行按分钟合计抄进去，和建表在同一个事务里（几个进程同时打开旧库也只抄一次）。
@@ -207,6 +211,10 @@ function openSchema(db) {
       throw e;
     }
   }
+  // “今年不用”（reminder_mutes）没有主人的行：退回到不认识这张表的旧版本时删了号，旧代码不会删它；再升级、打开库时在这里清掉（PostgreSQL 有外键，一起删）。
+  // 不清的话，搬到 PostgreSQL 时会被当成没有主人的行拒绝。平时只看一眼，没有就不写
+  const lost = ' FROM reminder_mutes WHERE user_id NOT IN (SELECT id FROM users)';
+  if (db.prepare('SELECT 1' + lost + ' LIMIT 1').get()) db.exec('DELETE' + lost);
   const SCHEMA_NAMES = [...(schemaSql + lateSql).matchAll(/CREATE (?:UNIQUE )?(?:TABLE|INDEX) IF NOT EXISTS (\w+)/g)].map((m) => m[1]);
   // lateSql 里的名字：旧版本代码写出的库（和它的备份）可能还没有，现在的代码打开时才补上。备份核对（tools/backup.js 的 checkFile）对这些只要求恢复演练之后有
   const LATE_NAMES = [...lateSql.matchAll(/CREATE (?:UNIQUE )?(?:TABLE|INDEX) IF NOT EXISTS (\w+)/g)].map((m) => m[1]);

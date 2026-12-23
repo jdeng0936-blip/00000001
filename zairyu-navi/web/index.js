@@ -156,6 +156,8 @@ function renderDetail(){
   a.appendChild(el("h3",null,"怎么办"));var ol=el("ol","steps");n.steps.forEach(function(s){ol.appendChild(el("li",null,s))});a.appendChild(ol);
   b.appendChild(el("h3",null,"费用和时间"));var tb0=el("table");[["费用",n.cost],["用时",n.time],["期限",dueCell(r)]].forEach(function(x){var tr=el("tr");tr.appendChild(el("th",null,x[0]));tr.appendChild(el("td",null,x[1]));tb0.appendChild(tr)});b.appendChild(tb0);
   two.appendChild(a);two.appendChild(b);d.appendChild(two);
+  // 每年的税务：标完成会停哪几条提醒（web/tax.js）。画好以前“办完了”先不能点
+  var taxBox=null;if((n.id==="4-5"||n.id==="4-4"&&!P.ins)&&VIEW.tax&&VIEW.tax.applies&&(r.state==="todo"||r.state==="done")){taxBox=el("div","notice");taxBox.id="tax-warn";d.appendChild(taxBox)}
   var row=el("div","row");
   if(r.state==="todo"){var c=el("button","act gold","办完了，领 "+r.xp+" 经验");c.type="button";c.setAttribute("data-k","done-toggle");c.onclick=function(){complete(n.id,true)};row.appendChild(c)}
   else if(r.state==="done"){var u=el("button","ghost","取消完成");u.type="button";u.setAttribute("data-k","done-toggle");u.onclick=function(){complete(n.id,false)};row.appendChild(u);
@@ -169,6 +171,7 @@ function renderDetail(){
   var ask=el("button","ghost","问助手");ask.type="button";ask.onclick=function(){openDrawer()};row.appendChild(ask);
   LINKS.filter(function(x){return x.nodeId===n.id}).forEach(function(x){var g=el("button","ghost","找"+x.categoryName+"帮忙");g.type="button";g.title=x.what;g.onclick=function(){quickInquiry(x.nodeId,x.category)};row.appendChild(g)});
   d.appendChild(row);
+  if(taxBox){var tdb=r.state==="todo"?row.firstChild:null;if(tdb)tdb.disabled=true;withTax(n.id==="4-4"?"jumin":"node",taxBox,function(){if(tdb)tdb.disabled=false})}
   var dt=el("details");dt.style.marginTop="14px";dt.appendChild(el("summary",null,"要点和官方依据"));
   if(n.pending){dt.open=true;dt.appendChild(el("p","notice pending","资料整理中：这一项的大部分数据还没对照官方页面核实，先只给官方链接。"))}
   var tw=el("div","tw"),tb=el("table");
@@ -193,7 +196,18 @@ function renderRem(){
     if(x.src)[{title:"依据："+x.src.law+"（"+x.src.title+"）",url:x.src.url}].concat(x.src.more||[]).forEach(function(u){if(!/^https:\/\//.test(u.url))return;var a=el("a","rem-src",u.title);a.href=u.url;a.target="_blank";a.rel="noopener";sp.appendChild(a)});
     li.appendChild(sp);
     var n=x.days;li.appendChild(el("time",null,x.dateText+(n===0?"（今天）":n>0?"（"+n+"天后）":"（已过"+(-n)+"天）")));ul.appendChild(li)});
+  drawTaxBox();
 }
+// 用到时才加载的脚本
+function addJs(f,ok,bad){var s=document.createElement("script");s.src=f;s.onload=ok;s.onerror=bad;document.body.appendChild(s)}
+// 每年的税务（web/tax.js，kind 的说明在那里）；done：画好了（或读不出来）以后调
+var taxLd=null;
+function withTax(kind,box,done){
+  if(window.ZTax){ZTax.draw(kind,box,done);return}
+  if(!taxLd)taxLd=new Promise(function(ok){addJs("/tax.js",function(){ok(true)},function(){taxLd=null;ok(false)})});
+  taxLd.then(function(ok){if(ok)ZTax.draw(kind,box,done);else{box.textContent="税务提醒的说明没有加载出来，请刷新。";if(done)done()}});
+}
+function drawTaxBox(){var b=$("rm-tax"),t=VIEW&&VIEW.tax;b.hidden=!t||!t.show;if(b.hidden)b.textContent="";else if($("v-reminders").classList.contains("on"))withTax("rem",b)}
 function tripDays(a,b){return Math.round((Date.parse(b+"T00:00:00Z")-Date.parse(a+"T00:00:00Z"))/864e5)}
 function renderPR(){
   var tb=$("trips");tb.textContent="";var h=el("tr");["出国","回国","天数",""].forEach(function(x){h.appendChild(el("th",null,x))});tb.appendChild(h);
@@ -232,7 +246,7 @@ function chips(){var n=nodeOf(SEL),box=$("chips");box.textContent="";
   [(n?"“"+n.t+"”怎么办？要多少钱？":"住民登记怎么办？"),"这个我办完了","我现在最该办什么？","帮我准备去窗口用的日语"].forEach(function(q){var b=el("button",null,q);b.type="button";b.onclick=function(){ask(q)};box.appendChild(b)})}
 var ASK_PH=$("ask-t").placeholder;
 function openDrawer(){$("drawer").classList.add("on");$("fab").hidden=true;$("fab").setAttribute("aria-expanded","true");$("ask-t").placeholder=ASK_PH;chips();$("ask-t").focus()}
-// “用一句话告诉助手”：例句只放进提示文字，不填进输入框（不替用户说没发生的事；照着例句说自己的）
+// “用一句话告诉助手”：例句只放进提示文字，不填进输入框（不替用户说）
 function askExample(ex){openDrawer();var t=$("ask-t");if(!t.value)t.placeholder="照这样说你自己的："+ex}
 // 收起后焦点回到“问助手”按钮
 function closeDrawer(){$("drawer").classList.remove("on");$("fab").hidden=false;$("fab").setAttribute("aria-expanded","false");$("fab").focus()}
@@ -347,10 +361,10 @@ function bind(){
 function renderAll(){renderLinks();renderCity();renderRoute();renderAdvice();renderInq();renderRem();renderPR();renderPV();renderDocs();renderPlans();renderGoal();if($("drawer").classList.contains("on"))chips()}
 // 目标页（我的路线图）：数据由接后端的部分读（GET /roadmap）
 var loadRoad=function(){};
-// 从路线图、离目标还差什么点某个任务：选中它，切到闯关页后把焦点和画面移到任务详情（手机上详情在关卡列表下面很远）
+// 从路线图、离目标还差什么点某个任务：选中它，切到闯关页，焦点和画面移到任务详情
 var WANT_DETAIL=false;
 function openNode(id){SEL=id;renderRoute();if((location.hash||"#route")==="#route")setTimeout(focusDetail,0);else WANT_DETAIL=true}
-// 永驻体检、时间线、出国记录和对照结果只针对永住：打算是入籍、长期工作、回国的不显示；还没选或还没想好的显示，并写明只针对永住
+// 永驻体检、时间线、出国记录和对照结果只针对永住：别的打算不显示；还没选、没想好的显示并写明
 function prPanels(){var g=P.lifeGoal||(P.pr?"pr":""),on=g===""||g==="pr"||g==="undecided";["pr-check","pr-tl","pr-more"].forEach(function(id){var x=$(id);if(x)x.hidden=!on});var n=$("pr-only");if(n)n.hidden=!on||g==="pr"}
 function renderGoal(){prPanels();if(window.ZStart)ZStart.drawGoal(ROAD,{ask:function(){quickInquiry("5-1","gyosei")}})}
 function show(){
@@ -367,6 +381,7 @@ function show(){
   prPanels();
   if(v==="ledger")withLedger(function(){ZLedger.load()});
   if(v==="exams")withExams();
+  if(v==="reminders")drawTaxBox();
   if(anchor){var t=$(anchor);if(t)t.scrollIntoView({block:"start"})}
 }
 // 缴费记录（web/ledger.js）只在打开“缴费记录”或“目标”页时才加载（首页的大小有预算）。LGH：接后端的部分设好的接口等
@@ -374,18 +389,18 @@ var LGH=null,lgWait=[];
 function withLedger(fn){
   if(window.ZLedger){if(LGH)fn();return}
   lgWait.push(fn);if(lgWait.length>1)return;
-  var s=document.createElement("script");s.src="/ledger.js";s.onload=function(){var w=lgWait;lgWait=[];if(LGH)ZLedger.init(LGH);if(LGH)w.forEach(function(f){f()})};s.onerror=function(){lgWait=[];toast("缴费记录的页面没有加载出来，请刷新")};document.body.appendChild(s);
+  addJs("/ledger.js",function(){var w=lgWait;lgWait=[];if(LGH)ZLedger.init(LGH);if(LGH)w.forEach(function(f){f()})},function(){lgWait=[];toast("缴费记录的页面没有加载出来，请刷新")});
 }
 // 日语考试（web/exams.js）：打开这一页时才加载，和缴费记录共用 LGH
 var exLd=0;
-function withExams(){if(window.ZExams){ZExams.load();return}if(exLd)return;exLd=1;var s=document.createElement("script");s.src="/exams.js";s.onload=function(){ZExams.load()};s.onerror=function(){exLd=0;toast("日语考试的页面没有加载出来，请刷新")};document.body.appendChild(s)}
+function withExams(){if(window.ZExams){ZExams.load();return}if(exLd)return;exLd=1;addJs("/exams.js",function(){ZExams.load()},function(){exLd=0;toast("日语考试的页面没有加载出来，请刷新")})}
 // 多方案比较（web/compare.js）：点了才加载和读取（首页的大小有预算）。by：这次临时按哪几项重点排（不保存）；focus：重画后焦点放回的按钮
 var cmpWait=[],cmpCss=false;
 function withCompare(fn){if(window.ZNCompare&&cmpCss){fn();return}cmpWait.push(fn);if(cmpWait.length>1)return;
   // 样式和脚本一起加载，两样都到了才画（不闪一下没样式的卡片）
   var n=0,bad=function(){cmpWait=[];toast("比较的页面没有加载出来，请刷新")},ok=function(){if(++n<2)return;cmpCss=true;var w=cmpWait;cmpWait=[];w.forEach(function(f){f()})};
   var l=document.createElement("link");l.rel="stylesheet";l.href="/compare.css";l.onload=ok;l.onerror=bad;document.head.appendChild(l);
-  var s=document.createElement("script");s.src="/compare.js";s.onload=ok;s.onerror=bad;document.body.appendChild(s)}
+  addJs("/compare.js",ok,bad)}
 function openCompare(box,kind,qs,by,focus){
   if(!SRV){toast("连上服务器后才能比较");return}
   if(!focus){box.textContent="";box.appendChild(el("p","lead","正在读取比较…"))}
@@ -427,7 +442,7 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
       if(!r.ok){return r.json().catch(function(){return {}}).then(function(j){var e=new Error(j&&typeof j.error==="string"?j.error:String(r.status));e.body=j;e.status=r.status;e.said=!!(j&&typeof j.error==="string");throw e})}
       return r.status===204?null:r.json()},function(){var e=new Error("连不上服务器");e.status=0;throw e});
   }
-  // 给用户看的失败原因。422（内容没通过检查，例如疑似含有护照号、银行账号）、429（太频繁）、403（刚找回的设备暂时不能换绑邮箱）等直接用服务器的说明
+  // 给用户看的失败原因：422、429、403 等直接用服务器的说明
   function why(e){
     if(e.status===0)return "连不上服务器，请检查网络后再试。";
     if(e.said&&(e.status===422||e.status===429||e.status===409||e.status===403||e.status===413||e.status===400))return e.message;
@@ -623,7 +638,7 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
       function(e){EM.err="邮箱和登录设备的情况没有读出来："+why(e);renderAcct()});
   }
   // 邮件提醒的开关（真的会发信）：默认关，绑定了邮箱才能开。“账号和邮箱”和“提醒”页各放一个，是同一个设置。
-  var REMIND_TEXT="邮件提醒：期限前 7 天、前 1 天和当天各发一封到绑定的邮箱，邮件里写明是哪件事、哪一天，有官方页面的会带上链接，每封都带退订的链接。默认关闭；随时可以在这里关掉，也可以点邮件里的退订链接（不用登录）";
+  var REMIND_TEXT="邮件提醒：期限前 7 天、前 1 天和当天各发一封到绑定的邮箱（年末调整和住民税这两件每年的事只在 7 天前发一封），邮件里写明是哪件事、哪一天，有官方页面的会带上链接，每封都带退订的链接。默认关闭；随时可以在这里关掉，也可以点邮件里的退订链接（不用登录）";
   function remindToggle(id){
     var lb=el("label","check"),cb=el("input");cb.type="checkbox";cb.id=id;lb.setAttribute("for",id);cb.checked=!!(EM.state&&EM.state.remindOptIn);
     lb.appendChild(cb);lb.appendChild(document.createTextNode(REMIND_TEXT));
@@ -638,8 +653,7 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
   function renderRemMail(){
     var box=$("rm-mail");box.textContent="";box.hidden=!acct||!started||!EM.state;
     if(box.hidden)return;
-    box.style.cssText="margin-top:14px;border-top:1px solid var(--line);padding-top:12px";
-    var h=el("h3",null,"邮件提醒");h.style.cssText="margin:0 0 6px;font-size:15px";box.appendChild(h);
+    box.appendChild(el("h3",null,"邮件提醒"));
     if(!EM.state.email){var p0=el("p","lead","现在只能打开这一页看提醒。想让期限前 7 天、前 1 天和当天各收到一封邮件，先在“闯关”页“我的情况”里的“账号和邮箱”绑定邮箱，再回到这里打开。");p0.id="rm-mail-state";box.appendChild(p0);return}
     var p1=el("p","lead",EM.state.remindOptIn?"已打开，发到 "+EM.state.email+"。":"还没有打开。绑定的邮箱是 "+EM.state.email+"。");p1.id="rm-mail-state";box.appendChild(p1);
     box.appendChild(remindToggle("rm-mail-on"));
@@ -926,7 +940,7 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
     // 缴费记录（web/ledger.js）：接口、保存队列、打开某个任务的说明
     LGH={api:api,uid:function(){return acct?acct.id:null},why:why,flush:flush,refresh:function(){return refresh()},pull:function(){return api("GET","/users/"+acct.id).then(function(u){return dirty()?refresh():adopt(u)})},openNode:function(id){SEL=id;renderRoute();setTimeout(focusDetail,0)}};if(window.ZLedger)ZLedger.init(LGH);
     SRV={get:function(p){return api("GET","/users/"+acct.id+p)},why:why};
-    // 上次的修改没存上：以本机的内容为准发给服务器（服务器上的内容比 base 新时回 409，逐项合并后再存），不拿服务器的旧内容覆盖
+    // 上次的修改没存上：以本机的内容为准发给服务器（服务器的比 base 新时回 409，逐项合并后再存）
     var resend=dirty()&&owned();
     if(resend){bind();renderPR()}else{setDirty(false);note("")}
     // 先读节点资料和对照表，再读路线等（都由服务器算）；全部读完才算接好
@@ -943,7 +957,7 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
     .then(function(h){
       if(!h||h.ok!==true){var e=new Error("no api");e.status=404;throw e}
       if(!acct)return null;
-      // 只有服务器明确回答 401 或 404（没有这个账号或令牌不对）才丢掉本机保存的账号；连不上、5xx、429 都留着账号等重试
+      // 只有服务器明确回答 401 或 404才丢掉本机保存的账号；别的都留着等重试
       return api("GET","/users/"+acct.id).catch(function(e){if(e.status!==401&&e.status!==404)throw e;acct=null;gone=true;unsaved=false;[AK,DK,OK].forEach(lsDel);accountUi();return null})})
     // 没有账号：同意后新建，或用邮箱找回。有账号（含刚找回的）：同意的条款版本旧了就先重新同意。
     .then(function(u){return api("GET","/terms").then(function(t){if(u)return reconsent(u,t);note("");return consent(t.version).then(function(nu){fresh=true;return reconsent(nu,t)})})})

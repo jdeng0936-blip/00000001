@@ -203,7 +203,7 @@ function mailConfig(env, sender) {
 }
 
 // ---- 邮件的文字。验证码只出现在正文里，不放进标题；验证码和通知邮件里不放链接（防仿冒邮件骗人点链接）。 ----
-// 提醒邮件有三种链接：这条期限的依据（官方页面，规则里有的才带）、打开在留导航、退订。
+// 提醒邮件有四种链接：这条期限的依据（官方页面，规则里有的才带）、打开在留导航、退订，和确定申告那一条的“我今年不用申告”。
 const SIGN = '\n\n—— 在留导航\n这是系统自动发出的邮件，请不要直接回复。';
 const jst = (ms) => new Date(ms + 9 * 60 * 60 * 1000).toISOString().slice(0, 16).replace('T', ' ') + '（日本时间）';
 // YYYY-MM-DD 写成“2026年12月4日”。提醒的到期日是日本时间的日历日，直接按文字拆，不经过时区换算。
@@ -212,7 +212,24 @@ const cnDate = (ymd) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd); retur
 const leftText = (n, dl) => (n === 0 ? '今天' : n === 1 ? '明天' : '还有 ' + n + ' 天') + (dl && n <= 1 ? '到期' : '');
 // 依据里的链接只接受 https 开头、没有空白的地址（和网页上的规则一样）
 const okUrl = (u) => typeof u === 'string' && /^https:\/\/\S+$/.test(u);
+// 确定申告那一条下面的说明（2026-12-23 负责人决定：7 天前那封发给所有人，写清哪些情况要申告）。只照抄 4-5 里已核实的一般条件（引擎的 filingInfo），
+// 不说收件人要不要申告；没有核实的行不带，一行都没有时只留国税厅的页面。skipUrl：不用登录的“我今年不用申告”（src/server.js 的 /api/tax-skip）
+function filingLines(x) {
+  const y = +x.due.slice(0, 4) - 1, f = x.filing, l = ['   说的是 ' + y + ' 年 1 月到 12 月的收入（' + y + ' 年分）。你要不要申告，我们不判断。'];
+  if (f.rows.length) l.push('   下面是资料里的一般条件，说的是领工资的人；只列了常见的几种，全部情形看国税厅的页面：', ...f.rows.map((r) => '   ・' + r.key + '：' + r.text));
+  l.push('   自己做生意、领年金等情况，条件不一样。拿不准的，请问税务署或税理士。');
+  const src = f.src.filter((s) => okUrl(s.url));
+  if (src.length) l.push('   依据：', ...src.flatMap((s) => ['   ' + s.title, '   ' + s.url]));
+  if (x.skipUrl) l.push('', '   我今年不用申告，别再提醒这件事（不用登录，打开后还要点一次确认；只管 ' + y + ' 年分这一次，可以改回来，别的提醒不受影响）：', '   ' + x.skipUrl);
+  return l;
+}
+// 应用链接前面的那句。“标了以后不再提醒”要对这封里的每一条都成立：年末调整、确定申告（again）标了只停这一次；住民税（带 note，说明写在那一条下面）标完成停不了
+function doneText(items) {
+  if (items.every((x) => x.note)) return '查看全部提醒';
+  return '查看全部提醒、把办完的事标成已完成（标了以后不再提醒' + (items.some((x) => x.again && !x.note) ? '；年末调整和确定申告标了只停这一次，下一次到时候还会提醒' : '') + (items.some((x) => x.note) ? '；住民税除外' : '') + '）';
+}
 // 提醒邮件。items：[{ due: 'YYYY-MM-DD', daysLeft, txt, src, dl }]（按日期排好；dl 为真的是期限，其余是该留意的日子）；appUrl：应用的地址；unsubUrl：这位用户的退订链接。
+// 带 filing 的（确定申告）下面多一段一般条件和“我今年不用申告”的链接（filingLines）。
 // 邮件里只有：日期、还有几天、这件事的说明、依据的链接（规则里有的才带）、应用的链接、退订链接。不写姓名、在留资格的类型、账号编号，也不写别的提醒。
 // 事件期限的说明用的是不分在留资格的写法（引擎规则里的 mail），所以从邮件的文字看不出收件人是哪种在留资格。
 function reminderMail(items, appUrl, unsubUrl) {
@@ -224,10 +241,12 @@ function reminderMail(items, appUrl, unsubUrl) {
     const s = x.src;
     if (s && okUrl(s.url)) { lines.push('   依据：' + s.law + '（' + s.title + '）', '   ' + s.url); }
     for (const m of (s && Array.isArray(s.more) ? s.more : [])) if (okUrl(m.url)) lines.push('   ' + m.title, '   ' + m.url);
+    if (x.note) lines.push('   ' + x.note);
+    if (x.filing) lines.push(...filingLines(x));
     return lines.join('\n');
   });
   const text = '你在在留导航里打开了邮件提醒。' + (allDl ? '下面的事快到期限了：' : '下面的事到了该留意的日子（写着“到期”的是期限，其余是该开始办或该留意的日子）：') + '\n\n' + blocks.join('\n\n') +
-    '\n\n查看全部提醒、把办完的事标成已完成（标了以后不再提醒）：\n' + appUrl + '/#reminders' +
+    '\n\n' + doneText(items) + '：\n' + appUrl + '/#reminders' +
     '\n\n日期是按你填的情况推算的，只供参考，不是针对你个人情况的意见；期限以官署的通知和说明为准。邮件可能晚到或收不到，请不要只靠邮件记期限。' +
     '\n\n不想再收到提醒邮件：打开下面的链接点“退订”，不用登录；也可以在应用的“账号和邮箱”里关掉。\n' + unsubUrl + SIGN;
   // 邮件客户端的“退订”按钮用这两个头（RFC 8058 的一键退订）
@@ -302,7 +321,7 @@ const scrub = (e) => String(e && e.message ? e.message : e).replace(/[^\s<>"(),;
 // 只有发信本身（sender.send）和 prepare 出错才算这一封试过一次。读写库出错：这一封放回去、这一轮结束、错误抛出去，和占不到一样；已经发出去、只是记不下来的，
 // 多记两次，还不行就留着（占的时间过了会重发，“至少发一次”）。
 // 还要停很久的话这一轮就结束（结果里有 paused，没有 more，不会马上再来一轮），下一分钟再看；排了 24 小时还在被限流的邮件按普通的失败算，不会永远转下去。
-// opts.prepare(row)：发之前再看一眼（提醒邮件用；可以返回 Promise）。返回 null 表示不该发了，这封记为 dropped；返回 { subject, text, headers } 则按它发；
+// opts.prepare(row)：发之前再看一眼（提醒邮件用；可以返回 Promise）。返回 null 表示不该发了，这封记为 dropped；返回 { subject, text, headers } 则按它发（另带 keepUntil 的：重试都用完了也不放弃，到那一刻为止每 12 小时再试）；
 // 返回 { late: true, last } 表示本来该发、排得太久过了日子（last：以后也没有别的一档了）：也记为 dropped，另外算在结果的 late 里，一轮写一行 mail.late（docs/ops.md 12.10）。
 // opts.concurrency、opts.ratePerSec：见 mailConfig；不给就是一封一封地发、不限速（测试和本地开发）。
 // opts.maxPrio：只发到这一档为止（网页进程请求之后马上发的那一次只发最急的，不去碰积压的提醒）。
@@ -355,10 +374,10 @@ async function deliverOutbox(store, sender, opts) {
   const quiet = async (fn) => { try { await fn(); } catch (e) { /* 库还是不行：占的时间过了自然会有人接手 */ } };
   const one = async (row) => {
     const urgent = row.prio === PRIO.urgent, pad = row.kind === 'pad', c0 = now();
-    let g = null, m = null, at = 0, accepted = false, saved = row;
+    let g = null, m = null, at = 0, accepted = false, saved = row, keepUntil = 0;
     // 手上这一封是停完以后去试的、又没有真的去试：让下一封去试
     const giveBack = async () => { const t = g && g.probe ? g.token : 0; g = null; if (t) await store.mailProbeDone(false, t); };
-    const fail = async (e) => { done.delete(row.id); await store.markFailed(row.id, scrub(e)); r.failed++; }; // done：到了重试的时间，在同一轮里就可以再试
+    const fail = async (e) => { done.delete(row.id); await store.markFailed(row.id, scrub(e), { keepUntil }); r.failed++; }; // done：到了重试的时间，在同一轮里就可以再试
     const drop = async (why) => { await store.dropMail(row.id, why); r.dropped++; return false; };
     // 按眼下的情况准备好要发的 m。返回 false 表示不发了（已经记好）
     const ready = async () => {
@@ -369,6 +388,7 @@ async function deliverOutbox(store, sender, opts) {
       if (p === null) return drop('发之前已不需要');
       if (p && p.late) { extra.late++; if (p.last) extra.last++; return drop('排得太久，过了日子'); }
       if (p) {
+        keepUntil = p.keepUntil || 0;
         m = { id: row.id, to: row.to, subject: p.subject, text: p.text, headers: p.headers || undefined };
         if (p.subject !== saved.subject || p.text !== saved.body) { await store.updateMail(row.id, { subject: p.subject, body: p.text, headers: p.headers }); saved = { subject: p.subject, body: p.text }; }
       }

@@ -1,7 +1,7 @@
 // 保存期限（applyRetention）按批删：每张表先按（时间列, 主键）的先后取出这一轮要删的行，再按主键分批删（2026-12-11，docs/loadtest-2026-12.md 第 4 节）。
 // - 积压比一轮能删的（batch × maxBatches）多时，删的是最早的那些，按（时间, 主键）的先后，同一时刻的按主键；两种存储删的是同样的行、返回同样的数
 //   （原来每批取“过期的前 batch 行”不排序：PostgreSQL 按堆里的先后，SQLite 按索引里的 rowid，同一时刻写进去的删哪几行两边不一样）；
-//   时间列是日期的两张表（提醒记录的到期日、每人每天的助手花费）只按日期：先删早的那几天，同一天里删哪几行两边可以不一样，返回的数一样
+//   时间列是日期的几张表（提醒记录和“今年不用提醒”的到期日、每人每天的助手花费）只按日期：先删早的那几天，同一天里删哪几行两边可以不一样，返回的数一样
 //   （同一天的行很多，按主键排要每批读一整天的行，见 test/phase0.test.js 和 src/store-common.js 的 RETENTION_TABLES）；
 // - 一轮最多 maxBatches 批、每批最多 batch 行，返回的形状不变；删不完的下一轮接着删，最后和原来一样全删光。
 // 两种存储都跑（npm test 是 SQLite，npm run test:pg 是 PostgreSQL），期望的行是按同一个规则算出来的，两边比的是同一份答案。
@@ -43,7 +43,7 @@ test('保存期限：积压比一轮能删的多时，按（时间, 主键）删
     const sends = await s.listReminderSends(u.id);
     const B = 2, M = 2;
     const r1 = await s.applyRetention({ batch: B, maxBatches: M });
-    assert.deepEqual(r1, { audit: 4, outbox: 4, reminderSends: 4, chat: 0, chatRounds: 0, aiUserSpend: 0, aiUsage: 0, inquiries: 0 }, '一轮最多 2 批、每批 2 行');
+    assert.deepEqual(r1, { audit: 4, outbox: 4, reminderSends: 4, reminderMutes: 0, chat: 0, chatRounds: 0, aiUserSpend: 0, aiUsage: 0, inquiries: 0 }, '一轮最多 2 批、每批 2 行');
     // 留痕：剩下的是按（at, id）排在第 5 个以后的
     const tags = async () => (await s.auditRows()).map((r) => r.action);
     const wantAudit = auditOld.slice().sort(byKeys('at', 'id')).slice(4).map((r) => r.tag.split(':')[1]).sort();

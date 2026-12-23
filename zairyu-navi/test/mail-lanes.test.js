@@ -463,6 +463,7 @@ test('等的时候过了半夜：发之前重新写，不会第二天还说“�
     w.clk.t = Date.parse('2026-11-01T00:05:00Z');
     const ids = await people(w, 6);
     for (const id of ids) await w.store.saveUser(Object.assign(await w.store.getUser(id), { profile: Object.assign((await w.store.getUser(id)).profile, { status: 'work', entry: '2025-01-10', addr: '2025-01-10', exp: '2026-11-01', ins: true }) }), 'profile.update', {});
+    for (const id of ids) await w.store.addEvent(id, { type: 'move', date: '2026-10-18' }); // 搬家：14 天的期限也在 11 月 1 日
     assert.equal((await sch.runOnce()).mails, 6);
     // 23:59:40 去发，第一封被限 29 秒：等完已经是第二天
     w.clk.t = Date.parse('2026-11-01T14:59:40Z');
@@ -474,11 +475,11 @@ test('等的时候过了半夜：发之前重新写，不会第二天还说“�
     const n = 6 - sent.length; assert.deepEqual(r, { sent: sent.length, failed: 0, dropped: n, throttled: 1, late: n });
     const late = w.logs.filter((l) => l.msg === 'mail.late'); assert.deepEqual(late.map((l) => [l.n, l.last]), [[n, n]]); assert.ok(!JSON.stringify(late).includes('@'));
     assert.ok((await w.store.listOutbox({ status: 'dropped' })).every((m) => m.lastError === '排得太久，过了日子' && m.body === ''));
-    // 同一封再问一次：在留期满日改过了（办完了），年末调整那一条还在，照样是晚了；两条都没有了才是“不需要”
+    // 同一封再问一次：在留期满日改过了（办完了），搬家那一条还在，照样是晚了；两条都没有了才是“不需要”
     const box = (await w.store.listOutbox({ status: 'dropped' }))[0], row = { id: box.id, kind: 'reminder', userId: box.userId, to: (await w.store.remindTarget(box.userId)).email };
     const u = await w.store.getUser(box.userId); u.profile.exp = '2028-11-01'; await w.store.saveUser(u, 'profile.update', {});
     assert.deepEqual(await sch.prepare(row), { late: true, last: true });
-    u.profile.status = 'short'; await w.store.saveUser(u, 'profile.update', {});
+    await w.store.deleteEvent(box.userId, (await w.store.listEvents(box.userId))[0].id);
     assert.equal(await sch.prepare(row), null);
   });
 });

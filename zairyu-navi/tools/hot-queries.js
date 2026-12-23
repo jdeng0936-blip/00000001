@@ -46,6 +46,7 @@ const HOT = [
   ['DELETE FROM outbox WHERE to_addr=$1', 'DELETE FROM outbox WHERE to_addr=?', ['email']],
   ['DELETE FROM user_emails WHERE user_id=$1', 'DELETE FROM user_emails WHERE user_id=?', ['user']],
   ['DELETE FROM reminder_sends WHERE user_id=$1', 'DELETE FROM reminder_sends WHERE user_id=?', ['user']],
+  ['DELETE FROM reminder_mutes WHERE user_id=$1', 'DELETE FROM reminder_mutes WHERE user_id=?', ['user']],
   ['DELETE FROM users WHERE id=$1', 'DELETE FROM users WHERE id=?', ['user']],
   // 日常读写
   ['SELECT id, type, date, note, done_on AS "doneOn" FROM events WHERE user_id=$1 ORDER BY date, seq', 'SELECT id, type, date, note, done_on AS doneOn FROM events WHERE user_id=? ORDER BY date', ['user']],
@@ -62,6 +63,10 @@ const HOT = [
   // 限流：全站一个桶（助手每 24 小时最多 CHAT_DAILY_MAX 句，src/server.js 的 chat-all），每问一句在全站一把 advisory lock 里数一次。
   // 2026-12-10 起按分钟累计（rate_minutes，主键 (bucket, minute)）：24 小时的窗口最多 1,441 行；原来是上面那句数 rate_events 的每一行（docs/loadtest-2026-12.md 第 4 节）
   ['SELECT COALESCE(SUM(n),0) AS n, MIN(minute) AS first FROM rate_minutes WHERE bucket=$1 AND minute>=$2', 'SELECT COALESCE(SUM(n),0) AS n, MIN(minute) AS first FROM rate_minutes WHERE bucket=? AND minute>=?', ['chatAllBucket', 'dayAgoMinute']],
+  // “我今年不用申告”（setReminderMute）：读这个人的；点的时候找还排着的、有这一条的邮件（账本的主键前三列，再按编号找发件箱）
+  ['SELECT topic, due FROM reminder_mutes WHERE user_id=$1 ORDER BY due, topic', 'SELECT topic, due FROM reminder_mutes WHERE user_id=? ORDER BY due, topic', ['user']],
+  ["SELECT id, next_try_at FROM outbox WHERE id IN (SELECT outbox_id FROM reminder_sends WHERE user_id=$1 AND rkey=$2 AND due=$3 AND status='queued') AND status NOT IN ('sent','failed','dropped') ORDER BY seq FOR UPDATE",
+    "SELECT o.id, o.next_try_at FROM outbox o WHERE o.status='queued' AND o.id IN (SELECT outbox_id FROM reminder_sends WHERE user_id=? AND rkey=? AND due=? AND status='queued')", ['user', 'rkey', 'due']],
   ['SELECT * FROM exam_plans WHERE user_id=$1 ORDER BY created_at, id', 'SELECT * FROM exam_plans WHERE user_id=? ORDER BY created_at, id', ['user']],
   ['SELECT * FROM exam_results WHERE user_id=$1', 'SELECT * FROM exam_results WHERE user_id=?', ['user']],
   ['SELECT SUM(cost_micro) AS n FROM ai_usage WHERE day>=$1 AND day<=$2', 'SELECT SUM(cost_micro) AS n FROM ai_usage WHERE day>=? AND day<=?', ['monthAgoDay', 'today']],
@@ -100,6 +105,7 @@ const JOBS = [
   ['提醒：一页的缴费记录', 'SELECT * FROM ledger_items WHERE user_id = ANY($1::text[]) ORDER BY user_id, kind, period', ['pageIds']],
   ['提醒：一页的考试计划', 'SELECT * FROM exam_plans WHERE user_id = ANY($1::text[]) ORDER BY user_id, created_at, id', ['pageIds']],
   ['提醒：一页的考试成绩', 'SELECT * FROM exam_results WHERE user_id = ANY($1::text[]) ORDER BY user_id, COALESCE(taken_on, substr(created_at,1,10)), created_at, seq', ['pageIds']],
+  ['提醒：一页的“今年不用”', 'SELECT user_id, topic, due FROM reminder_mutes WHERE user_id = ANY($1::text[]) ORDER BY user_id, due, topic', ['pageIds']],
   // 新咨询通知（notifier.runOnce → store.dueNotices）
   ['通知：到时间的新咨询通知', "SELECT n.provider_id AS \"providerId\", n.pending_since AS \"pendingSince\" FROM provider_notices n WHERE n.pending_since IS NOT NULL AND n.pending_since<=$1 AND (n.last_sent_at IS NULL OR n.last_sent_at<=$2) AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.id=n.outbox_id AND o.status NOT IN ('sent','failed','dropped')) ORDER BY n.seq", ['fiveMinAgoIso', 'hourAgoIso']],
   // 展示费（billing.runOnce）

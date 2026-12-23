@@ -128,7 +128,7 @@ test('升级（PostgreSQL）：迁移到 006 号的库里旧版本写的限流�
         [uid, sha('t'), new Date(T0).toISOString(), 'v', '{}', '{}', JSON.stringify({ mail: false, cal: false, push: false })]);
       for (const [b, at] of oldRows(uid, 'other')) await c.query('INSERT INTO "' + schema + '".rate_events (bucket, at) VALUES ($1, $2)', [b, at]);
       await c.query('INSERT INTO "' + schema + '".rate_minutes (bucket, minute, n) VALUES ($1, 1, 2)', ['pm-u:' + sha(uid)]);
-      assert.deepEqual(await migrate(c, schema), ['007', '008', '009']);
+      assert.deepEqual(await migrate(c, schema), ['007', '008', '009', '010']);
       // 索引能用（空表上规划器本来就选整表扫，关掉整表扫看有没有能用的索引）
       await c.query('BEGIN');
       try {

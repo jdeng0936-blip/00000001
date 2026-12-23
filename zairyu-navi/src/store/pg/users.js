@@ -77,7 +77,7 @@ module.exports = function usersArea(c) {
           await t._q('DELETE FROM form_reviews WHERE inquiry_id=$1', [x.id]);
           await t._q("UPDATE audit SET detail=NULL WHERE action IN ('inquiry.reply','form.review.save','form.review.confirm','form.review.unconfirm') AND detail=$1", [JSON.stringify({ id: x.id })]);
         }
-        for (const tb of ['form_drafts', 'form_pending', 'inquiries', 'events', 'done_log', 'ledger_items', 'exam_plans', 'exam_results', 'chat_history', 'ai_user_spend', 'chat_leases']) await t._q('DELETE FROM ' + tb + ' WHERE user_id=$1', [id]);
+        for (const tb of ['form_drafts', 'form_pending', 'inquiries', 'events', 'done_log', 'ledger_items', 'exam_plans', 'exam_results', 'chat_history', 'ai_user_spend', 'chat_leases', 'reminder_mutes']) await t._q('DELETE FROM ' + tb + ' WHERE user_id=$1', [id]);
         const em = await t._one('SELECT email FROM user_emails WHERE user_id=$1', [id]);
         const addr = em ? em.email : '';
         await t._q('DELETE FROM sessions WHERE user_id=$1', [id]);

@@ -224,12 +224,12 @@ test('索引：删号、换邮箱时清限流记录按 key 里的哈希走 rate_
 
 // 2026-12-11 审查：保存期限每批原来按（时间列, 主键）排，提醒记录（到期日 due）和每人每天的助手花费（日期 day）的时间列是日期，同一天的行很多，
 // 只有 reminder_due (due)、ai_user_spend_day (day) 两个单列索引：每批要把同一天的行全读出来排（PG 的 Incremental Sort、SQLite 的临时 B 树）再删 500 行，
-// 同一天 10 万行时一轮慢 5 到 10 倍。现在这两张表只按日期排、下一批从上一批最后的那一天接着删（src/store-common.js 的 RETENTION_TABLES），
+// 同一天 10 万行时一轮慢 5 到 10 倍。现在这两张表（2026-12-23 起还有 reminder_mutes）只按日期排、下一批从上一批最后的那一天接着删（src/store-common.js 的 RETENTION_TABLES），
 // 顺着单列索引读一批就停。这里按正式库的样子灌一组同一天过期的行（加上没过期的），不关整表扫描：第一批和接着的一批都不排序、索引里只读一批的行
-test('保存期限：提醒记录和每人每天的助手花费同一天的行很多时，每批顺着 reminder_due / ai_user_spend_day 读一批就停（不排序）', async () => {
+test('保存期限：提醒记录和每人每天的助手花费同一天的行很多时，每批顺着日期的单列索引（reminder_due 等）读一批就停（不排序）', async () => {
   const { HOT } = require('../tools/hot-queries');
-  const stmts = HOT.filter((x) => /^DELETE FROM (reminder_sends|ai_user_spend) WHERE .* ORDER BY /.test(x[0]));
-  assert.equal(stmts.length, 4, '两张表各两句（第一批、接着的一批）');
+  const stmts = HOT.filter((x) => /^DELETE FROM (reminder_sends|reminder_mutes|ai_user_spend) WHERE .* ORDER BY /.test(x[0]));
+  assert.equal(stmts.length, 6, '三张表各两句（第一批、接着的一批）');
   const G = 3000, BATCH = 500, DAYX = '2026-01-05', CUT = '2026-02-01';
   const file = tmpDb();
   if (require('./db-helper').onPg()) {
@@ -240,7 +240,8 @@ test('保存期限：提醒记录和每人每天的助手花费同一天的行�
       await db.exec("INSERT INTO users (id, token_hash, created_at, consent_version, consent_at, profile, done, plan, auth) SELECT 'u' || lpad(((g * 7919) % " + G + ")::text, 6, '0'), 't', 'x', 'v', 'x', '{}', '{}', '{}', '{}' FROM generate_series(0, " + (G - 1) + ') g');
       await db.exec("INSERT INTO ai_user_spend (user_id, day, cost_micro, chats, created_at) SELECT id, d, 1, 1, 'x' FROM users, unnest(ARRAY['" + DAYX + "', '2026-03-01', '2026-03-02', '2026-03-03', '2026-03-04', '2026-03-05', '2026-03-06']) d");
       await db.exec("INSERT INTO reminder_sends (user_id, rkey, due, stage, status, created_at) SELECT id, k, CASE k WHEN 'k0' THEN '" + DAYX + "' ELSE '2026-03-0' || substr(k, 2) END, 1, 'sent', 'x' FROM users, unnest(ARRAY['k0', 'k1', 'k2', 'k3', 'k4', 'k5', 'k6']) k");
-      await db.exec('ANALYZE ai_user_spend'); await db.exec('ANALYZE reminder_sends');
+      await db.exec("INSERT INTO reminder_mutes (user_id, topic, due, created_at) SELECT id, k, CASE k WHEN 'k0' THEN '" + DAYX + "' ELSE '2026-03-0' || substr(k, 2) END, 'x' FROM users, unnest(ARRAY['k0', 'k1', 'k2', 'k3', 'k4', 'k5', 'k6']) k");
+      await db.exec('ANALYZE ai_user_spend'); await db.exec('ANALYZE reminder_sends'); await db.exec('ANALYZE reminder_mutes');
       // 参数按 tools/hot-queries.js 的名字给：截止、上一批最后一行（那一天；主键的列给最小的值，那一天的行都还在）、batch
       const argOf = (k) => (k === 'batch' ? BATCH : /^cut\./.test(k) ? CUT : /\.(due|day)$/.test(k) ? DAYX : /\.stage$/.test(k) ? 0 : '');
       for (const [sql, , args] of stmts) {
@@ -252,7 +253,7 @@ test('保存期限：提醒记录和每人每天的助手花费同一天的行�
         const desc = nodes.map((n) => n['Node Type'] + ' ' + (n['Index Name'] || '') + ' rows=' + n['Actual Rows']).join(' | ');
         assert.ok(!nodes.some((n) => /Sort/.test(n['Node Type'])), '排序了：' + sql + ' → ' + desc);
         const scan = nodes.find((n) => /^Index (Only )?Scan$/.test(n['Node Type']));
-        assert.ok(scan && /^(reminder_due|ai_user_spend_day)$/.test(scan['Index Name']), '没顺着日期的索引读：' + sql + ' → ' + desc);
+        assert.ok(scan && /^(reminder_due|reminder_mutes_due|ai_user_spend_day)$/.test(scan['Index Name']), '没顺着日期的索引读：' + sql + ' → ' + desc);
         assert.ok(scan['Actual Rows'] <= BATCH, '索引里读了一整天的行：' + sql + ' → ' + desc);
       }
     } finally { await db.close(); }
@@ -265,16 +266,17 @@ test('保存期限：提醒记录和每人每天的助手花费同一天的行�
     const iu = db.prepare("INSERT INTO users (id, token_hash, created_at, consent_version, consent_at, profile, done, plan, auth) VALUES (?, 't', 'x', 'v', 'x', '{}', '{}', '{}', '{}')");
     const is = db.prepare("INSERT INTO ai_user_spend (user_id, day, cost_micro, chats, created_at) VALUES (?, ?, 1, 1, 'x')");
     const ir = db.prepare("INSERT INTO reminder_sends (user_id, rkey, due, stage, status, created_at) VALUES (?, ?, ?, 1, 'sent', 'x')");
+    const im = db.prepare("INSERT INTO reminder_mutes (user_id, topic, due, created_at) VALUES (?, ?, ?, 'x')");
     for (let i = 0; i < G; i++) {
       const id = 'u' + String((i * 7919) % G).padStart(6, '0'); iu.run(id);
-      is.run(id, DAYX); ir.run(id, 'k0', DAYX);
-      for (let d = 1; d <= 6; d++) { is.run(id, '2026-03-0' + d); ir.run(id, 'k' + d, '2026-03-0' + d); }
+      is.run(id, DAYX); ir.run(id, 'k0', DAYX); im.run(id, 'k0', DAYX);
+      for (let d = 1; d <= 6; d++) { is.run(id, '2026-03-0' + d); ir.run(id, 'k' + d, '2026-03-0' + d); im.run(id, 'k' + d, '2026-03-0' + d); }
     }
     db.exec('COMMIT'); db.exec('ANALYZE');
     for (const [, sql] of stmts) {
       const plan = db.prepare('EXPLAIN QUERY PLAN ' + sql).all().map((r) => r.detail);
       assert.ok(!plan.some((d) => /TEMP B-TREE/.test(d)), '排序了：' + sql + ' → ' + plan.join(' | '));
-      assert.ok(plan.some((d) => /^SEARCH (reminder_sends|ai_user_spend) USING (COVERING )?INDEX (reminder_due|ai_user_spend_day) /.test(d)), '没顺着日期的索引读：' + sql + ' → ' + plan.join(' | '));
+      assert.ok(plan.some((d) => /^SEARCH (reminder_sends|reminder_mutes|ai_user_spend) USING (COVERING )?INDEX (reminder_due|reminder_mutes_due|ai_user_spend_day) /.test(d)), '没顺着日期的索引读：' + sql + ' → ' + plan.join(' | '));
     }
   } finally { db.close(); }
 });
@@ -297,7 +299,7 @@ test('tools/pg-scale.js explain：过期的不到一批的表，接着上一批�
     try { out = await explain(db.client, true); } finally { console.log = log; }
     const { HOT } = require('../tools/hot-queries');
     const more = out.filter((r, i) => i < HOT.length && HOT[i][2].some((k) => /^last\./.test(k)));
-    assert.equal(more.length, 8, '六张表和咨询、对话各一句');
+    assert.equal(more.length, 9, '七张表和咨询、对话各一句');
     for (const r of more) {
       if (/^DELETE FROM audit /.test(r.sql)) { assert.ok(!r.noBacklog && typeof r.ms === 'number' && typeof r.coldMs === 'number', '留痕有积压，照常跑：' + JSON.stringify(r)); continue; }
       assert.equal(r.noBacklog, true, '没有积压的不跑：' + r.sql);

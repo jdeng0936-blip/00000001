@@ -30,6 +30,7 @@ async function fill(s, n) {
     await s.addEvent(u.id, { type: 'move', date: '2026-11-25', note: '第二条' });
     if (i % 4 === 0) await s.addEvent(u.id, { type: 'job_change', date: '2026-10-01' });
     await s.upsertLedger(u.id, { kind: 'pension', period: '2026-10', via: 'self', due: '2026-11-30', dueSrc: 'rule', paidOn: '2026-11-20', onTime: 'yes', method: 'conbini' });
+    if (i % 4 === 2) await s.setReminderMute(u.id, { topic: 'kakutei', due: '2027-03-15', rkey: 'x' }, true);
     if (i % 3 === 1) {
       await s.addExamPlan(u.id, { examId: 'jlpt', sessionId: '2026-12', target: 'N2' });
       await s.addExamResult(u.id, { examId: 'jlpt', takenOn: '2026-07-05', level: 'N3', passed: 'yes' });
@@ -58,14 +59,15 @@ test('提醒按页：remindablePage 不漏不重；reminderStates 和逐个读�
       if (k === 4) continue;
       const u = await s.getUser(ids[k]);
       assert.deepEqual(st[k].user, u);
-      assert.deepEqual({ events: st[k].events, doneLog: st[k].doneLog, ledger: st[k].ledger, examPlans: st[k].examPlans, examResults: st[k].examResults },
-        { events: await s.listEvents(ids[k]), doneLog: await s.listDoneLog(ids[k]), ledger: await s.listLedger(ids[k]), examPlans: await s.listExamPlans(ids[k]), examResults: await s.listExamResults(ids[k]) }, '第 ' + k + ' 个账号');
+      assert.deepEqual({ events: st[k].events, doneLog: st[k].doneLog, ledger: st[k].ledger, examPlans: st[k].examPlans, examResults: st[k].examResults, mutes: st[k].mutes },
+        { events: await s.listEvents(ids[k]), doneLog: await s.listDoneLog(ids[k]), ledger: await s.listLedger(ids[k]), examPlans: await s.listExamPlans(ids[k]), examResults: await s.listExamResults(ids[k]), mutes: await s.listReminderMutes(ids[k]) }, '第 ' + k + ' 个账号');
     }
     // 引擎的输入也一样（src/state.js 的两条路）
-    const es = await engineStates(s, [ids[0], ids[1]], T0);
-    for (const [k, id] of [[0, ids[0]], [1, ids[1]]]) {
+    const es = await engineStates(s, [ids[0], ids[1], ids[2]], T0);
+    for (const [k, id] of [[0, ids[0]], [1, ids[1]], [2, ids[2]]]) {
       const one = await engineState(s, await s.getUser(id), T0);
       assert.deepEqual(es[k].engine().reminders(), require('../src/engine')(one).reminders());
+      assert.equal(es[k].engine().reminders().some((r) => r.topic === 'kakutei'), k !== 2, '说过今年不用的没有确定申告');
     }
   } finally { await s.close(); }
 });

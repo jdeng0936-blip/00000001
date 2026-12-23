@@ -84,6 +84,22 @@ async function scenario(s, clk) {
   await rec('listReminderSends', () => s.listReminderSends(u1.id));
   await rec('claimReminder 新', () => s.claimReminder(u1.id, 'k3', '2026-12-01', 0, 'skipped'));
   await rec('claimReminder 重复', () => s.claimReminder(u1.id, 'k3', '2026-12-01', 0, 'skipped'));
+  // “今年不用，别再提醒这件事”：排着的邮件里有这一条的，只有这一条的作废，还有别的事的留着（账本里去掉这一条）；改回来以后这一档能重新排
+  const mu = { topic: 'kakutei', due: '2027-03-15', rkey: 'tax' }, tg = { rkey: 'tax', due: '2027-03-15', stage: 7 };
+  const mf = (fresh) => ({ subject: '提醒 ' + fresh.map((x) => x.rkey).join('+'), body: 'b', headers: null });
+  await rec('排两封有这一条的', async () => [await s.queueReminderMail(u1.id, [tg], [7, 1, 0], mf), await s.queueReminderMail(u1.id, [Object.assign({}, tg, { stage: 1 }), { rkey: 'other', due: '2027-03-15', stage: 1 }], [7, 1, 0], mf)]);
+  await rec('setReminderMute 开', () => s.setReminderMute(u1.id, mu, true));
+  await rec('setReminderMute 再开一次', () => s.setReminderMute(u1.id, mu, true));
+  await rec('listReminderMutes', () => s.listReminderMutes(u1.id));
+  await rec('reminderStates 带上', async () => (await s.reminderStates([u1.id]))[0].mutes);
+  await rec('点了以后的账本', () => s.listReminderSends(u1.id));
+  await rec('点了以后的发件箱', async () => (await s.listOutbox({})).filter((m) => /^提醒 /.test(m.subject)).map((m) => [m.subject, m.status, m.to, m.body, m.nextTryAt, m.lastError]));
+  await rec('setReminderMuteByToken 错', () => s.setReminderMuteByToken('nope', mu, false));
+  await rec('setReminderMuteByToken 没有令牌', () => s.setReminderMuteByToken(undefined, mu, false));
+  await rec('setReminderMuteByToken 改回来', () => s.setReminderMuteByToken(target.unsubToken, mu, false));
+  await rec('改回来以后能重新排', () => s.queueReminderMail(u1.id, [Object.assign({}, tg, { stage: 1 })], [7, 1, 0], mf));
+  await rec('setReminderMute 账号不在', () => s.setReminderMute('no-such-user', mu, true));
+  await rec('setReminderMute 改回来再点', async () => [await s.setReminderMute(u1.id, mu, false), await s.setReminderMute(u1.id, mu, true)]);
   await rec('unsubscribeByToken 错', () => s.unsubscribeByToken('nope'));
   await rec('unsubscribeByToken', () => s.unsubscribeByToken(target.unsubToken));
   await rec('listReminderSends 退订后', () => s.listReminderSends(u1.id));

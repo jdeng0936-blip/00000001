@@ -1,7 +1,7 @@
 // 限流、留痕、定期清理和保存期限。
 // SQLite 版；PostgreSQL 版是 src/store/pg/maintenance.js（同样的方法、参数、返回值和错误，并排看）。
 // purgeExpired（过期的验证码、限流记录、发完的邮件正文等）和 applyRetention（按 store-common 的 RETENTION 分批删）由定时任务调（src/jobs.js）。
-// applyRetention 每批按（时间列, 主键）接着上一批往后删（时间列是日期的两张表只按日期；2026-12-11，表和条件是 store-common 的 RETENTION_TABLES、RETENTION_PICKS，两种存储同一份；
+// applyRetention 每批按（时间列, 主键）接着上一批往后删（时间列是日期的几张表只按日期；2026-12-11，表和条件是 store-common 的 RETENTION_TABLES、RETENTION_PICKS，两种存储同一份；
 // 拼一批的语句的 retentionSql 另外导出给 tools/hot-queries.js）。rateKey 只收 1 到 2 个值（删号时按哈希的表达式索引找，见 store-common 的 rateKeyOf）。
 // 由 src/store.js 的 createSqliteStore 拼进 impl：c 是各块共用的东西（db、now、log、mustUser…，见那里），方法里的 this 是拼好的整个 impl。
 // 规则（事务回调必须同步、有名字的方法、按账号写之前 mustUser）见 src/store.js 开头。
@@ -9,7 +9,7 @@ const { DAY, KB_GAP_KEEP_FROM, isoOf, trimChat, minuteOf, rateFromMinute, rateWa
 
 // 保存期限一批的语句（tools/hot-queries.js 也用这两个函数拼，索引测试查的就是 applyRetention 发出去的语句）。where 是 RETENTION_TABLES 里的条件，$1 换成 ?；
 // more：接着上一批往后（时间列 >= 上一批最后一行的时间，(时间列, 主键…) 比它大），参数依次是截止、那一行的时间、那一行的（时间列, 主键…），最后是 batch。
-// 排序的列只有时间列一列的（日期的两张表，见 src/store-common.js 的 RETENTION_TABLES）只有“时间列 >= 那一天”，参数是截止、那一天、batch（afterArgs）
+// 排序的列只有时间列一列的（日期的几张表，见 src/store-common.js 的 RETENTION_TABLES）只有“时间列 >= 那一天”，参数是截止、那一天、batch（afterArgs）
 const sqliteWhere = (w) => w.replace(/\$1/g, '?');
 const afterSql = (cols) => ' AND ' + cols[0] + '>=?' + (cols.length > 1 ? ' AND (' + cols.join(', ') + ') > (' + cols.map(() => '?').join(', ') + ')' : '');
 const afterArgs = (cols, last) => (cols.length > 1 ? [last[0], ...last] : last);
@@ -79,7 +79,7 @@ module.exports = function maintenanceArea(c) {
     applyRetention(o) {
       o = o || {};
       const batch = o.batch || 500, maxBatches = o.maxBatches || 20, cuts = retentionCuts(clock());
-      const out = { audit: 0, outbox: 0, reminderSends: 0, chat: 0, chatRounds: 0, aiUserSpend: 0, aiUsage: 0, inquiries: 0 };
+      const out = { audit: 0, outbox: 0, reminderSends: 0, reminderMutes: 0, chat: 0, chatRounds: 0, aiUserSpend: 0, aiUsage: 0, inquiries: 0 };
       // 每批一条语句（自动提交），RETURNING 删掉的行的（时间列, 主键）
       for (const [k, table, cols, , where] of RETENTION_TABLES) {
         let last = null;

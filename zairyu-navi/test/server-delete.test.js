@@ -52,6 +52,7 @@ test('删除账号：每张带 user_id 的表都清空（以后加的表自动�
       await store.createChallenge({ purpose: 'bind', userId: x.id, email: 'c' + x.id.slice(0, 6) + '@example.com', code: '123456' }, 60000);
       await store.enqueueMail({ userId: x.id, kind: 'notice', to: 'n' + x.id.slice(0, 6) + '@example.com', subject: 's', body: 'b' });
       await store.claimReminder(x.id, 'k', '2026-12-01', 7, 'queued');
+      await store.setReminderMute(x.id, { topic: 'kakutei', due: '2027-03-15', rkey: 'k2' }, true);
       const d = await store.createFormDraft(x.id, 'koushin', '2026-12-01', {});
       await store.addFormPending(x.id, d.id, 'reason', { tool: 'save_form_drafts', input: {} });
       await store.logDone(x.id, '1-1', '2026-12-04', '2026-11-28');
@@ -69,7 +70,7 @@ test('删除账号：每张带 user_id 的表都清空（以后加的表自动�
     };
     const before = await count();
     const tables = Object.keys(before);
-    for (const t of ['chat_history', 'events', 'inquiries', 'sessions', 'user_emails', 'email_challenges', 'outbox', 'reminder_sends', 'form_drafts', 'form_pending', 'done_log', 'ledger_items', 'exam_plans', 'exam_results', 'ai_user_spend', 'chat_leases']) assert.ok(tables.includes(t), t);
+    for (const t of ['chat_history', 'events', 'inquiries', 'sessions', 'user_emails', 'email_challenges', 'outbox', 'reminder_sends', 'form_drafts', 'form_pending', 'done_log', 'ledger_items', 'exam_plans', 'exam_results', 'ai_user_spend', 'chat_leases', 'reminder_mutes']) assert.ok(tables.includes(t), t);
     assert.ok(!tables.includes('audit'));
     for (const t of tables) assert.ok(before[t] > 0, t + ' 要先有这个账号的行，才查得出删没删');
     await store.deleteUser(u.id);

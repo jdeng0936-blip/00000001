@@ -12,6 +12,7 @@
 //      有回复的咨询不是 sent、viewed。
 //   4. 提醒记录的 rkey 和定时任务算的一样：挑的账号按库里的数据建引擎（store.reminderStates，和定时提醒同一条路），算“现在”0 到 7 天内到期的每一条，
 //      看提醒记录里有没有这一档（报百分比；不低于 95%、没有的都是最近一小时才开提醒的，算过）；没有的就是在“现在”再跑一轮会排的（报几封、几条）。
+//      每年的几件：年末调整、住民税只占 7 天前那一档；4-5 标了完成、点了“我今年不用申告”以后，那一次不再占档。
 //      另核对每一条占了档的提醒记录：只用那一轮以前记下的事件、缴费、考试计划建引擎，算得出这一条（不该有“数据还没记下就先占了档”的）。
 //      另报今天日本时间 0 点以来的几轮（一般就是 9 点那一轮）排了几封。
 //   5. 重度用户：事件 10 条以上的账号约占 1%（普通账号最多 6 条），留痕、缴费、事件约是别人的 10 倍。
@@ -39,7 +40,7 @@ function parseArgs(argv) {
 
 // 属于账号的表：[表, 时间列（文字的 ISO 时刻）]
 const OWNED = [
-  ['audit', 'at'], ['outbox', 'created_at'], ['outbox', 'sent_at'], ['reminder_sends', 'created_at'], ['events', 'created_at'], ['ledger_items', 'created_at'], ['ledger_items', 'updated_at'],
+  ['audit', 'at'], ['outbox', 'created_at'], ['outbox', 'sent_at'], ['reminder_sends', 'created_at'], ['reminder_mutes', 'created_at'], ['events', 'created_at'], ['ledger_items', 'created_at'], ['ledger_items', 'updated_at'],
   ['sessions', 'created_at'], ['sessions', 'last_used_at'], ['user_emails', 'verified_at'], ['user_emails', 'remind_opt_in_at'], ['user_emails', 'bounced_at'],
   ['chat_history', 'oldest_at'], ['chat_history', 'updated_at'], ['ai_user_spend', 'created_at'], ['inquiries', 'created_at'], ['inquiries', 'last_at'], ['form_drafts', 'created_at'],
   ['exam_plans', 'created_at'], ['exam_results', 'created_at'], ['email_challenges', 'created_at'], ['email_challenges', 'used_at']
@@ -65,7 +66,7 @@ async function check(c, o) {
   const bad = {};
   for (const [t, col] of OWNED) bad[t + '.' + col] = await num(`SELECT COUNT(*) FROM ${t} x JOIN users u ON u.id = x.user_id WHERE x.${col} IS NOT NULL AND (x.${col} < u.created_at OR x.${col} > $1)`, [nowIso]);
   const jst = (col) => `to_char(${col}::timestamptz AT TIME ZONE 'Asia/Tokyo', 'YYYY-MM-DD')`;
-  bad['done_log.done_on'] = await num(`SELECT COUNT(*) FROM done_log d JOIN users u ON u.id = d.user_id WHERE d.done_on < ${jst('u.created_at')} OR d.done_on > $1`, [today]);
+  bad['done_log.done_on'] = await num(`SELECT COUNT(*) FROM done_log d JOIN users u ON u.id = d.user_id WHERE (d.done_on < ${jst('u.created_at')} AND NOT (d.node_id = '4-5' AND d.done_on LIKE '%-03-15')) OR d.done_on > $1`, [today]); // 4-5 在 3月16日到9月标的记 3月15日，可以早于注册
   bad['events.done_on'] = await num('SELECT COUNT(*) FROM events WHERE done_on > $1', [today]);
   bad['ledger_items.paid_on'] = await num(`SELECT COUNT(*) FROM ledger_items WHERE paid_on > ${jst('updated_at')} OR paid_on > $1`, [today]);
   // 住民税：当年度（FY2026 是 2026-06-01 日本时间起）开始以前记的
@@ -171,7 +172,8 @@ async function check(c, o) {
       for (const [T, xs] of byT) {
         const upTo = (arr) => (arr || []).filter((x) => x.created_at <= T);
         const profile = u.profile.ledgerOn && jstYmdOf(Date.parse(T)) < u.profile.ledgerOn ? Object.assign({}, u.profile, { city: '', jumin: '', ledgerOn: '' }) : u.profile;
-        const e = createEngine({ profile, done: u.done, plan: u.plan, auth: u.auth, events: upTo(EV.get(uid)).map(({ user_id, created_at, ...x }) => x), doneLog: (DL.get(uid) || []).map(({ user_id, ...x }) => x),
+        const e = createEngine({ profile, done: u.done, plan: u.plan, auth: u.auth, events: upTo(EV.get(uid)).map(({ user_id, created_at, ...x }) => x), doneLog: (DL.get(uid) || []).filter((x) => x.nodeId !== '4-5').map(({ user_id, ...x }) => x), // 4-5 的完成日期不给：给了，标之前发过的就算不出来（标了以后的在下面 yearly 里核对）
+
           ledger: upTo(LG.get(uid)).map(lrow), examPlans: upTo(EP.get(uid)).map(eprow), examResults: upTo(ER.get(uid)).map(errow), now: nowMs });
         const ok = new Set(), okYear = new Set();
         for (const m of mailableOf(e)) { ok.add(m.rkey + '|' + m.due); okYear.add(m.rkey + '|' + m.due.slice(5)); }
@@ -184,9 +186,21 @@ async function check(c, o) {
     rk = { sampledUsers: ids.length, itemsDueIn7Days: want.length, matched: want.length - miss.length, matchPct: want.length ? +((want.length - miss.length) / want.length * 100).toFixed(2) : 100,
       wouldQueueNow: { mails: new Set(miss.map((m) => m[0])).size, items: miss.length, notExplainedByLastHour: unexplained }, todaysRunsSinceJst0000: { mails: Number(firstRun.mails), items: Number(firstRun.items) },
       claimsChecked: checked, claimsBeforeSourceRecorded: early, examples: earlyEx };
+    // 每年的几件：年末调整、住民税只有 7 天前那一档；4-5 标了完成（只比到日子：标的那天之后）、点了“今年不用”以后，那一次没有再占档；“今年不用”只给开着提醒的人
+    const Y = createEngine({}).YEARLY, { rkeyOf } = require('../src/scheduler'), key = (k) => rkeyOf('每年', Y[k].txt);
+    const cyc = (x) => "(CASE WHEN substr(" + x + ", 6) <= '03-15' THEN 0 ELSE 1 END + substr(" + x + ', 1, 4)::int)';
+    const jst = (x) => "to_char((" + x + "::timestamptz) AT TIME ZONE 'Asia/Tokyo', 'YYYY-MM-DD')";
+    rk.yearly = {
+      onceAtOtherStages: await num("SELECT COUNT(*) FROM reminder_sends WHERE rkey = ANY($1) AND stage <> 7", [[key('nencho'), key('jumin')]]),
+      afterDone: await num('SELECT COUNT(*) FROM reminder_sends s JOIN done_log d ON d.user_id = s.user_id AND d.node_id = \'4-5\' WHERE s.rkey = ANY($1) AND ' + cyc('s.due') + ' = ' + cyc('d.done_on') + ' AND ' + jst('s.created_at') + ' > d.done_on', [[key('nencho'), key('kakutei')]]),
+      afterMute: await num('SELECT COUNT(*) FROM reminder_sends s JOIN reminder_mutes m ON m.user_id = s.user_id AND m.due = s.due WHERE s.rkey = $1 AND s.created_at > m.created_at', [key('kakutei')]),
+      mutesWithoutOptIn: await num('SELECT COUNT(*) FROM reminder_mutes m LEFT JOIN user_emails e ON e.user_id = m.user_id WHERE e.remind_opt_in_at IS NULL OR m.created_at < e.remind_opt_in_at'),
+      mutes: await num('SELECT COUNT(*) FROM reminder_mutes')
+    };
   } finally { await store.close(); }
   add('提醒记录的 rkey 和定时任务算的一样（挑的账号“现在”0 到 7 天内到期的，有这一档记录的比例）；占了档的那一轮以前算得出这一条',
-    rk.itemsDueIn7Days > 0 && rk.matchPct >= 95 && rk.wouldQueueNow.notExplainedByLastHour === 0 && rk.claimsChecked > 0 && rk.claimsBeforeSourceRecorded === 0, rk);
+    rk.itemsDueIn7Days > 0 && rk.matchPct >= 95 && rk.wouldQueueNow.notExplainedByLastHour === 0 && rk.claimsChecked > 0 && rk.claimsBeforeSourceRecorded === 0 &&
+    !rk.yearly.onceAtOtherStages && !rk.yearly.afterDone && !rk.yearly.afterMute && !rk.yearly.mutesWithoutOptIn, rk);
 
   // 5. 重度用户
   const heavy = await one(`WITH e AS (SELECT user_id, COUNT(*) AS n FROM events GROUP BY 1), a AS (SELECT user_id, COUNT(*) AS n FROM audit WHERE user_id IS NOT NULL GROUP BY 1), l AS (SELECT user_id, COUNT(*) AS n FROM ledger_items GROUP BY 1)

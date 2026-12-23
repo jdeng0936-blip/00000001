@@ -128,8 +128,22 @@ var NOT_QUEST=["4-2","4-4","4-5","4-6","4-7","4-8","4-9","4-10"];
 var EVENTS=[];
 // 最近 n 天内（n 为 null 不限）有没有记录这种事件
 function recentEvent(type,n){var t=today();return EVENTS.some(function(ev){var d=D(ev.date);return ev.type===type&&d&&d<=t&&(n==null||days(d,t)<=n)})}
-// 任务标记完成的日期（store 的 done_log：{ nodeId, doneOn, dueOn }），只给“这一年”用
+// 任务标记完成的日期（store 的 done_log：{ nodeId, doneOn, dueOn }）：“这一年”用；每年的税务提醒按 4-5 的完成日期看是哪一次（见 taxCycle）
 var DONELOG=[];
+// 用户点过的“我今年不用申告，别再提醒这件事”（store 的 reminder_mutes：{ topic, due }）。只管到期日是 due 的那一次，别的年份、别的提醒不受影响
+var MUTES=[];
+// 每年都有的几件。文字里没有年份，定时提醒按“文字 + 到期日”认是哪一年的哪一件（src/scheduler.js 的 rkeyOf），所以改这里的字等于换了一条提醒（当天可能多发一封）。
+// once：邮件只发 7 天前那一封（2026-12-23 负责人决定，docs/handoff/owner-inputs.md）；topic：可以由用户说“今年不用”的；note：邮件里这一条下面另加的一句（住民税标完成 4-4 也停不了，邮件末尾的“标了以后不再提醒”对它不成立）
+var YEARLY={
+  jumin:{txt:"住民税：6月前后收到缴款单，按期缴纳并保存收据",x:{once:1,note:"这是每年一次的提示，邮件每年只发这一封；在应用里把任务标完成不影响它，下一年还会提醒。"}},
+  nencho:{txt:"年末调整：按公司通知提交扶养控除等申告书；有海外扶养亲属的备齐亲属关系文件和汇款凭证",x:{once:1}},
+  kakutei:{txt:"确定申告截止（需要申告的人）：2月16日起受理，纳税期限同日",x:{dl:1,topic:"kakutei"}}
+};
+// 年末调整（11月）和之后的确定申告（到3月15日）是同一年收入的一次：3月16日到第二年3月15日算一次，用结束那天的年份来叫（2027 就是 2026 年分）。
+function taxCycle(d){var y=d.getUTCFullYear();return d<=ymd(y,2,15)?y:y+1}
+// 4-5 标了完成、有完成日期的，那一次的年份；没标、没有日期的是 null（不知道是哪一次办的，照样提醒：宁可多说一次）
+function taxDoneCycle(){var lg=DONELOG.filter(function(x){return x.nodeId==="4-5"})[0],d=DONE["4-5"]&&lg?D(lg.doneOn):null;return d?taxCycle(d):null}
+function isMuted(topic,due){var s=iso(due);return MUTES.some(function(m){return m.topic===topic&&m.due===s})}
 // 日语考试的计划和成绩（state.examPlans、state.examResults；要在读 state 之前声明）
 var EXP=[],EXR=[];
 // mail、msrc：提醒邮件里用的说明和依据。邮件要经过邮件服务商，写法不分在留资格（从文字和链接看不出收件人是哪一种）；没有 mail 的规则，txt 本身就不分在留资格。
@@ -156,7 +170,8 @@ function evDue(ev){
 function reminders(){
   var R=compute(),L=[],t=today(),Y=t.getUTCFullYear(),M=t.getUTCMonth(),card=P.status!=="none"&&P.status!=="short";
   // x：{dl:1 是真正的期限（其余是该留意、该开始准备的日子）, mail, msrc 提醒邮件里用的不分在留资格的说明和依据}
-  function add(d,txt,tag,src,x){if(d&&!isNaN(d.getTime()))L.push({d:d,date:iso(d),txt:txt,tag:tag||"",src:src||null,dl:!!(x&&x.dl),mail:(x&&x.mail)||null,msrc:(x&&x.msrc)||null})}
+  // once 邮件只发 7 天前那一封（只看这个标记，不看 dl：在留更新的准备、考试、去银行的照旧三档）；topic 见 YEARLY
+  function add(d,txt,tag,src,x){if(d&&!isNaN(d.getTime())){var it={d:d,date:iso(d),txt:txt,tag:tag||"",src:src||null,dl:!!(x&&x.dl),mail:(x&&x.mail)||null,msrc:(x&&x.msrc)||null};if(x&&x.once)it.once=true;if(x&&x.topic)it.topic=x.topic;if(x&&x.note)it.note=x.note;L.push(it)}}
   function evs(){EVENTS.forEach(function(ev){evDue(ev).forEach(function(x){add(x.d,x.txt,"事件",x.src,{dl:1,mail:x.mail,msrc:x.msrc})})})}
   if(!card){add(t,"先完成第0关：选定路线并申请在留资格认定证明书","路线");evs();examReminders(add);L.sort(function(a,b){return a.d-b.d});return L}
   if(R["1-1"].state==="todo")add(R["1-1"].due,"住民登记：定下住所后14天内到区役所办理","法定期限",null,{dl:1});
@@ -167,17 +182,67 @@ function reminders(){
   var lr=ledgerReminders(add);
   if(!lr.pensionDated&&(R["1-4"].state==="todo"||R["1-4"].state==="done"))add(ymd(Y,M+1,1),"国民年金：本月保险料缴纳","每月");
   var june=ymd(Y,5,1);if(june<t)june=ymd(Y+1,5,1);
-  if(!P.ins)add(june,"住民税：6月前后收到缴款单，按期缴纳并保存收据","每年");
+  // 住民税不看 4-4 有没有标完成：6月说的总是下一个年度的缴款单
+  if(!P.ins)add(june,YEARLY.jumin.txt,"每年",null,YEARLY.jumin.x);
   var nov=ymd(Y,10,1);if(nov<t)nov=ymd(Y+1,10,1);
-  add(nov,"年末调整：按公司通知提交扶养控除等申告书；有海外扶养亲属的备齐亲属关系文件和汇款凭证","每年");
-  if(M>=10)add(t,"现在是年末调整的时期：公司发来的申告书请按期交回，12月的工资里会结算全年所得税","每年");
+  // 4-5 在这一次（taxCycle）里标了完成的，年末调整和确定申告都不再提；下一次照常
+  var dc=taxDoneCycle();
+  if(dc!==taxCycle(nov))add(nov,YEARLY.nencho.txt,"每年",null,YEARLY.nencho.x);
+  if(M>=10&&dc!==taxCycle(t))add(t,"现在是年末调整的时期：公司发来的申告书请按期交回，12月的工资里会结算全年所得税","每年");
   var kk=ymd(Y,2,15);if(kk<t)kk=ymd(Y+1,2,15);
-  add(kk,"确定申告截止（需要申告的人）：2月16日起受理，纳税期限同日","每年",null,{dl:1});
+  if(dc!==taxCycle(kk)&&!isMuted("kakutei",kk))add(kk,YEARLY.kakutei.txt,"每年",null,YEARLY.kakutei.x);
   if(goalOf()==="pr"&&P.status!=="pr")add(t,"永驻目标：缴费后在“缴费记录”里记下日期和收据放在哪里","习惯");
   if(AUTH.mail){add(addDays(t,9),"示例：邮箱里识别到国民健康保险料纳付通知，纳期限已提取"+(AUTH.cal?"，已写入日历":""),"邮箱示例");add(addDays(t,3),"示例：运营商账单邮件，本月金额已记入，待你确认是否换套餐","邮箱示例")}
   PLT.forEach(function(x){if(PL.subs[x[0]])add(t,"已订阅“"+x[1]+"”的方案变动提醒：正式版每天联网复核，价格或条件变化时推送","方案")});
   evs();examReminders(add);
   L.sort(function(a,b){return a.d-b.d});return L;
+}
+/* ---------- 每年的税务：年末调整和确定申告（4-5） ----------
+   只说资料里已核实的一般条件，不说这个人要不要申告（个别税务判断，C 类规则）。 */
+// 确定申告那封邮件和“提醒”页用的一般条件：4-5 里已核实的几行（没核实的不带），和国税厅的三个页面
+var FILING_ROWS=["多数上班族","必须确定申告的上班族","在两处以上领工资的人","可以申告退税的情形（不是必须）","退税申告的期限","不用做确定申告的人和住民税"];
+function filingInfo(){
+  var n=nodeOf("4-5"),rows=FILING_ROWS.map(function(k){return rowOf("4-5",k)}).filter(function(r){return r&&r.verified}).map(function(r){return {key:r.key,text:r.text}});
+  return {rows:rows,src:(n?n.src:[]).filter(function(x){return /\/(shotoku\/(1900|2030)|shinkoku-nagare)\.htm$/.test(x[1])}).map(function(x){return {title:x[0],url:x[1]}})};
+}
+// 这一次的年末调整和确定申告：到期日、哪一年分、现在能不能说“今年不用申告”（1月1日到3月15日）、说过没有、4-5 是哪一次标的完成。
+// 网页和助手都从这里取，不各自算
+function taxYear(){
+  var t=today(),c=taxCycle(t),due=ymd(c,2,15),dc=taxDoneCycle(),lg=DONELOG.filter(function(x){return x.nodeId==="4-5"})[0],flag=!!DONE["4-5"],muted=isMuted("kakutei",due);
+  return {topic:"kakutei",cycle:c,due:iso(due),dueText:fmt(due),income:(c-1)+"年分",incomeText:(c-1)+"年1月到12月的收入",
+    open:t>=ymd(c,0,1),muted:muted,
+    // near：10月1日到3月15日（年末调整的提醒开始出现以后）。别的月份里“提醒”页不问这一次办完没有
+    near:t>=ymd(c-1,9,1),
+    // done：4-5 现在标着完成；doneNow：是在这一次里标的（这一次的两件都不再提醒）；doneAgain：标着，但是是以前的一次（或没有日期），这一次照样提醒
+    // doneLast：标的就是刚过去的那一次；last、lastDueText：刚过去的那一次是哪一年分、哪一天截止的
+    done:flag,doneOn:flag&&lg&&D(lg.doneOn)?lg.doneOn:"",doneNow:dc===c,doneAgain:flag&&dc!==c,doneLast:dc===c-1,last:(c-2)+"年分",lastDueText:fmt(ymd(c-1,2,15)),
+    // 这一次的窗口开始之前（2月16日以前）标完成的话，3月的确定申告提醒也会一起停：页面和助手要先说清楚
+    beforeFiling:t<ymd(c,1,16),from:iso(ymd(c-1,2,16)),nextFrom:fmt(ymd(c,2,16)),
+    // 有没有在留卡：没有的（短期滞在、尚无签证）本来就不提醒这两件
+    applies:P.status!=="none"&&P.status!=="short",info:filingInfo()};
+}
+// 标 4-5 完成、没有写日期时记哪一天（页面、整体同步、助手三个入口都用它）：10月1日到3月15日记今天；3月16日到9月30日记刚过去的 3月15日。
+// 那几个月里下一次的年末调整和确定申告都还没开始，办完的只可能是上一次；记今天就会算成下一次，当年秋天和第二年3月的提醒都没有了。用户自己写了日期的按写的算。
+// 别的任务一律是今天。doneFrom：4-5 的日期最早能写到哪天（上一次的头一天）：3月15日以后才建账号的人也要能写“上一次就办完了”，别的任务是空（不早于建账号的日子）
+function doneDate(id){var y=id==="4-5"?taxYear():null;return y&&!y.near?iso(ymd(y.cycle-1,2,15)):iso(today())}
+function doneFrom(id){return id==="4-5"?iso(ymd(taxCycle(today())-2,2,16)):""}
+// 路线里带的一小份（首页的大小有预算，说明的文字由 GET /users/:id/tax-skip 另给）。show：“提醒”页现在有没有话要说
+function taxView(){var y=taxYear();return {applies:y.applies,show:y.applies&&(y.open||y.doneNow||(y.doneAgain&&y.near)),muted:y.muted,doneNow:y.doneNow,doneAgain:y.doneAgain}}
+// 标 4-5 完成时要说清楚的一句（网页、助手、助手待确认的改动都用它）：这一次的两件提醒都会停；2月16日以前标的，提醒还要申告的人先别标。3月16日到9月标的算上一次的（doneDate），什么都不停
+// 住民税的提醒不看 4-4（6月说的总是下一个年度）：4-4 的任务页里写明标完成停不了它。公司扣的人本来就没有这条提醒，是空的
+function juminNote(){return !P.ins&&taxYear().applies?"住民税的提醒每年 6 月都有，把这个任务标完成不会停它；开了邮件提醒的，每年只发一封。":""}
+function taxDoneWarn(){
+  var y=taxYear();if(!y.applies)return "";
+  if(!y.near)return "现在标完成，算的是"+y.last+"的（完成日期记"+y.lastDueText+"）；"+y.income+"的年末调整和确定申告（"+y.dueText+"截止）照常会提醒。";
+  return "标成完成以后，"+y.income+"的年末调整和确定申告（"+y.dueText+"截止）两件都不再提醒，"+y.nextFrom+"起算下一次。"+(y.beforeFiling?"现在还没到"+y.cycle+"年2月16日的受理开始日：之后还要自己做确定申告的人，请先不要标完成，等申告交了再标。":"还要做确定申告的人，请等申告交了再标。");
+}
+// 给助手看的一句话（会发给 AI 模型，web/privacy.html 第 5 条“AI 模型”里写了，改这里要一起看）：为什么 reminders 里没有这一次的确定申告。只说是用户自己选的，不是谁判断过
+function taxNote(){
+  var y=taxYear();if(!y.applies)return null;
+  if(y.doneNow)return "任务 4-5“年末调整和确定申告”在这一次（"+y.income+"）里已由用户标成完成，所以"+y.income+"的年末调整和确定申告（"+y.dueText+"）都不再提醒；"+y.nextFrom+"起算下一次，会再提醒。这不代表已经判断过用户要不要申告；用户说还要申告的，请他取消完成。";
+  if(y.muted)return "用户自己选了“我今年不用申告，别再提醒这件事”，所以"+y.income+"的确定申告（"+y.dueText+"）不再提醒；只管这一次，可以在“提醒”页改回来。这是用户自己的选择，不是任何人判断过他不用申告；问到要不要申告时仍按 C 类规则回答。";
+  if(y.doneAgain)return "任务 4-5“年末调整和确定申告”以前标过完成"+(y.doneOn?"（"+fmt(D(y.doneOn))+"）":"（没有日期）")+"，但这件事每年都有，"+y.income+"的照样会提醒。"+(y.near?"这一次办完了的话，用户可以在这个任务里点“这一次也办完了”。":"现在还没到"+y.income+"开始办的时候，不用再标。");
+  return null;
 }
 /* ---------- 咨询价值：给你的判断 ---------- */
 function advice(){
@@ -479,6 +544,8 @@ if (state.plan) Object.keys(state.plan).forEach(function(k){ if (k in PL || k ==
 if (state.auth) Object.assign(AUTH, state.auth);
 if (Array.isArray(state.events)) EVENTS = state.events;
 if (Array.isArray(state.doneLog)) DONELOG = state.doneLog;
+// 用户说“今年不用”的提醒（store 的 reminder_mutes）
+if (Array.isArray(state.mutes)) MUTES = state.mutes;
 // 日语考试的计划和记录（store 的 exam_plans、exam_results）
 if (Array.isArray(state.examPlans)) EXP = state.examPlans;
 if (Array.isArray(state.examResults)) EXR = state.examResults;
@@ -524,7 +591,9 @@ function options(topic, params){
 function routeView(){
   var R=compute(),pg=progress(R),nq=nextQuest(R),t=today(),ent=D(P.entry);
   return {today:iso(t),stages:STAGES,titles:TITLES,countStages:COUNT_STAGES,level:pg.level,xp:pg.xp,max:pg.max,done:pg.done,total:pg.total,clear:pg.clear,next:nq?nq.id:null,
-    dayInJapan:ent?days(ent,t)+1:0,legalDone:NODES.filter(function(n){return LEGAL[n.id]&&R[n.id].state==="done"}).length,
+    dayInJapan:ent?days(ent,t)+1:0,
+    // 每年的税务（4-5）：现在有没有话要说、是哪种情形。提醒页和 4-5 的任务页用（文字由 web/tax.js 另读）
+    tax:taxView(),legalDone:NODES.filter(function(n){return LEGAL[n.id]&&R[n.id].state==="done"}).length,
     nodes:NODES.map(function(n){var r=R[n.id],lg=DONELOG.filter(function(x){return x.nodeId===n.id})[0];return {id:n.id,stage:n.s,title:n.t,state:r.state,ref:REF.has(n.id),pending:!!n.pending,note:r.note,due:r.due?iso(r.due):"",dueFmt:r.due?fmt(r.due):"",dueText:dueText(r.due),dueDays:r.due?days(t,r.due):null,xp:xpOf(n.id),legal:!!LEGAL[n.id],doneOn:r.state==="done"&&lg?lg.doneOn:""}}),
     // 离目标还差什么（首页面板）；setup：开始的问题答完了没有
     goal:{goal:goalOf(),label:GOAL_LABEL[goalOf()]||"",setup:P.setup||"",gaps:goalGaps()}};
@@ -984,13 +1053,15 @@ function plan(){ var R = compute(), nq = nextQuest(R), pg = progress(R), g = goa
   // 缴费记录的概要：过了期限还没记录缴纳的期数、下一期有日期的期限
   ledger: ledgerBrief(),
   // 期限和该开始准备的日子（在留更新前4、3、1个月等）由引擎算好给助手，助手不自己换算（eval 第3轮 B3、N16）
-  reminders: reminders().filter(function(x){return !/示例|订阅/.test(x.txt)}).map(function(x){return {date:fmt(x.d),text:x.txt,deadline:x.dl}}) } }
+  reminders: reminders().filter(function(x){return !/示例|订阅/.test(x.txt)}).map(function(x){return {date:fmt(x.d),text:x.txt,deadline:x.dl}}),
+  // 这一次的确定申告提醒被用户关掉、或 4-5 标了完成时的说明（没有就是 null）
+  taxNote: taxNote() } }
 return { EVRULES: EVRULES, NODES: NODES, DEF: DEF, STAGES: STAGES, CATS: CATS, REGULATED: REGULATED, LINKS: LINKS, JOBS: JOBS, CITY: CITY, PLT: PLT, OPTION_PARAMS: OPTION_PARAMS, STATUS_NAME: STATUS_NAME, SYS: SYS, SYS_FORMS: SYS_FORMS, RATE: RATE, RATE_ON: RATE_ON, OPTION_DATA: OPT,
   goalOf: function(p){ return goalOf(p); }, GOAL_LABEL: GOAL_LABEL, GOAL_NODES: GOAL_NODES_ALL, COMMON_BASE: COMMON_BASE, DISCLAIMER: DISCLAIMER, roadmap: roadmap, goalGaps: goalGaps, pathsPR: pathsPR, keepClean: keepClean, yearSummary: yearSummary, ledgerView: ledgerView, prCoverage: prCoverage, prTimeline: prTimeline, ledgerRuleDue: function(kind, period){ var r = ruleDue(kind, period); return { due: r.due ? iso(r.due) : null, text: r.text }; }, ledgerPeriodOk: periodOk, ledgerBackfillPeriods: backfillPeriods, ledgerPeriodText: periodText, LEDGER_DATA: LG, ledgerBrief: ledgerBrief, reviewOf: function(n){ return reviewOf(typeof n === 'string' ? nodeOf(n) : n); }, reviewerOf: reviewerOf, rowsHash: rowsHash, condNow: condNow, optionValue: optionValue,
   // 多方案比较（src/compare.js）用：节点和行的查找、待核实的标记、各打算的任务、积分的档位说明
   rowOf: rowOf, nodeOf: nodeOf, tagged: tagged, hideRow: hideRow,
   // 日语考试：资料（上线规则处理过的）、结果对各目标的影响（自测）、“日语考试”页的数据
   examData: EXD, examEffects: examEffects, examView: examView, latestExamPassed: latestPassed, goalNodes: goalNodes, hspLevel: hspLevel, ASK_PRO: ASK_PRO, PRIORITY_LABEL: PRIORITY_LABEL, compareView: compareView,
-  profile: P, compute: compute, progress: progress, nextQuest: nextQuest, plan: plan, routeView: routeView, linkTitle: linkTitle, days: days, D: D, reminders: reminders, eventDeadlines: function(ev){ return evDue(ev).map(function(x){ return { date: iso(x.d), txt: x.txt, src: x.src } }) }, advice: advice, prCheck: prCheck,
+  profile: P, compute: compute, progress: progress, nextQuest: nextQuest, plan: plan, routeView: routeView, linkTitle: linkTitle, days: days, D: D, reminders: reminders, YEARLY: YEARLY, taxYear: taxYear, taxDue: function(y){ return iso(ymd(+y,2,15)) }, taxDoneWarn: taxDoneWarn, doneDate: doneDate, doneFrom: doneFrom, juminNote: juminNote, taxCycle: function(s){ var d = D(s); return d ? taxCycle(d) : null }, filingInfo: filingInfo, eventDeadlines: function(ev){ return evDue(ev).map(function(x){ return { date: iso(x.d), txt: x.txt, src: x.src } }) }, advice: advice, prCheck: prCheck,
   options: options, hspPoints: function(s){ return hspPoints(Object.assign({}, PL, s||{})) }, kb: kb, profileText: profileText, linksOf: linksOf, jobFit: jobFit, cny: cny, fmt: fmt, isDate: isDate, today: today, iso: iso };
 };

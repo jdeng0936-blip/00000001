@@ -67,7 +67,7 @@ test('多方案比较的页面（web/compare.js）：只画服务器给的结果
   for (const f of fs.readdirSync(path.join(__dirname, '..', 'web')).filter((x) => /\.(js|html)$/.test(x))) assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '..', 'web', f), 'utf8'), /最适合/, f + ' 里不应当再有“最适合”');
   const idx = web('index.html'), js = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.js'), 'utf8');
   assert.doesNotMatch(idx, /<script src="\/compare\.js"/, 'compare.js 点了才加载，不在首页的 script 里');
-  assert.match(js, /s\.src="\/compare\.js"/);
+  assert.match(js, /addJs\("\/compare\.js"/);
   assert.match(js, /l\.href="\/compare\.css"/, '比较的样式也是点了才加载'); assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8'), /compare\.(css|js)/); assert.match(js, /"\/compare\/"\+kind/);
   assert.match(idx, /id="f-prio"/, '“我的情况”里能选你最看重什么');
 });
@@ -77,7 +77,7 @@ test('日语考试的页面（web/exams.js）：点开才加载；只画服务�
   const ex = fs.readFileSync(path.join(__dirname, '..', 'web', 'exams.js'), 'utf8');
   const idx = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8'), js = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.js'), 'utf8');
   assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|style=|setAttribute\(\s*["']style/.test(ex), 'exams.js 不拼 HTML、不写内联样式');
-  assert.doesNotMatch(idx, /exams\.js/, '不在首页的 script 里'); assert.match(js, /s\.src="\/exams\.js"/);
+  assert.doesNotMatch(idx, /exams\.js/, '不在首页的 script 里'); assert.match(js, /addJs\("\/exams\.js"/);
   assert.match(idx, /<div class="view" id="v-exams">/); assert.doesNotMatch(idx, /<nav[^>]*>[\s\S]*href="#exams"[\s\S]*<\/nav>/, '不占导航');
   for (const s of ex.match(/"[^"\n]*[一-鿿][^"\n]*"/g) || []) assertNoRank(s, 'web/exams.js');
   assert.doesNotMatch(ex, /hspPoints|levelToProfile|\/\^\\d\{7/, '不含规则（积分、换算、号码检查都在服务器）');
@@ -101,4 +101,11 @@ test('日语考试的页面（web/exams.js）：点开才加载；只画服务�
   // “用一句话告诉助手”：例句只放进提示文字，不填进输入框（不替用户说“合格了”）
   for (const f of ['exams.js', 'start.js']) assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '..', 'web', f), 'utf8'), /\$\("ask-t"\);if\(t&&!t\.value\)t\.value=/, f);
   assert.match(js, /function askExample\(ex\)\{[^\n]*t\.placeholder=/);
+});
+
+test('每年的税务的说明（web/tax.js）：用到时才加载；文字由服务器给，不拼 HTML；不对用户下“要申告／不用申告”的结论', () => {
+  const read = (f) => fs.readFileSync(path.join(__dirname, '..', 'web', f), 'utf8'), tx = read('tax.js');
+  assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|style=|setAttribute\(\s*["']style/.test(tx), 'tax.js 不拼 HTML、不写内联样式');
+  assert.doesNotMatch(read('index.html'), /tax\.js/, '不在首页的 script 里'); assert.match(read('index.js'), /addJs\("\/tax\.js"/);
+  assert.match(tx, /不是对你个人的判断/); assert.doesNotMatch(tx, /你(必须|需要|应该|不用|不需要|不必)(确定)?申告/);
 });

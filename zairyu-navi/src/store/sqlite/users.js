@@ -79,6 +79,7 @@ module.exports = function usersArea(c) {
         db.prepare('DELETE FROM chat_history WHERE user_id=?').run(id);
         db.prepare('DELETE FROM ai_user_spend WHERE user_id=?').run(id);
         db.prepare('DELETE FROM chat_leases WHERE user_id=?').run(id);
+        db.prepare('DELETE FROM reminder_mutes WHERE user_id=?').run(id);
         // 邮箱、验证码、别的设备的登录、发给这个邮箱的邮件、按这个邮箱和账号记的限流次数，全部删掉
         const em = db.prepare('SELECT email FROM user_emails WHERE user_id=?').get(id);
         const addr = em ? em.email : '';

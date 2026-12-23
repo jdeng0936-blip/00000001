@@ -1,10 +1,10 @@
 // 发件箱和提醒邮件：排信、占一封来发、发出和失败、提醒的开关和退订、提醒的去重账本。
 // SQLite 版；PostgreSQL 版是 src/store/pg/mail.js（同样的方法、参数、返回值和错误，并排看）。
-// 发件方式在 src/mailer.js；这里只管 outbox 和 reminder_sends 两张表。queueReminderMail 在一个事务里占档、排信、记账。
+// 发件方式在 src/mailer.js；这里只管 outbox、reminder_sends 和 reminder_mutes 三张表。queueReminderMail 在一个事务里占档、排信、记账。
 // 由 src/store.js 的 createSqliteStore 拼进 impl：c 是各块共用的东西（db、now、log、mustUser…，见那里），方法里的 this 是拼好的整个 impl。
 // 规则（事务回调必须同步、有名字的方法、按账号写之前 mustUser）见 src/store.js 开头。
 const crypto = require('node:crypto');
-const { BACKOFF_MIN, CODE_TTL_MS, isoOf, row, lrow, eprow, errow, PRIO_SQL, pickAnySql, staleSql, dueSql, reminderPrio, GATE, gateStep, throttleNext } = require('../../store-common');
+const { retryMs, CODE_TTL_MS, isoOf, row, lrow, eprow, errow, PRIO_SQL, pickAnySql, staleSql, dueSql, reminderPrio, GATE, gateStep, throttleNext } = require('../../store-common');
 
 const GATE_ROW = 'INSERT OR IGNORE INTO mail_gate (id, next_us, paused_until_us, streak, slow_step_us, slow_at_us, resumed_us) VALUES (1, 0, 0, 0, 0, 0, 0)';
 
@@ -39,7 +39,7 @@ module.exports = function mailArea(c) {
     remindablePage(after, limit) {
       return db.prepare('SELECT user_id FROM user_emails WHERE remind_opt_in_at IS NOT NULL AND bounced_at IS NULL AND user_id>? ORDER BY user_id LIMIT ?').all(String(after || ''), Math.max(1, Math.min(5000, limit | 0))).map((r) => r.user_id);
     },
-    // 一批账号建规则引擎要的数据（定时提醒用，src/state.js 的 engineStates）：和逐个调 getUser、listEvents、listDoneLog、listLedger、listExamPlans、listExamResults
+    // 一批账号建规则引擎要的数据（定时提醒用，src/state.js 的 engineStates）：和逐个调 getUser、listEvents、listDoneLog、listLedger、listExamPlans、listExamResults、listReminderMutes
     // 得到的一样（每张表一条语句取这一批的，排序和逐个取的一样），只是少了几千次来回。返回和 ids 一样长的数组，账号已经不在的那一项是 null
     reminderStates(ids) {
       const asked = ids.map(String);
@@ -55,7 +55,8 @@ module.exports = function mailArea(c) {
       const ledger = by(db.prepare('SELECT * FROM ledger_items WHERE ' + IN + ' ORDER BY user_id, kind, period').all(arg), lrow);
       const plans = by(db.prepare('SELECT * FROM exam_plans WHERE ' + IN + ' ORDER BY user_id, created_at, id').all(arg), eprow);
       const results = by(db.prepare('SELECT * FROM exam_results WHERE ' + IN + ' ORDER BY user_id, COALESCE(taken_on, substr(created_at,1,10)), created_at, rowid').all(arg), errow);
-      return asked.map((id) => users.has(id) ? { user: users.get(id), events: events.get(id) || [], doneLog: doneLog.get(id) || [], ledger: ledger.get(id) || [], examPlans: plans.get(id) || [], examResults: results.get(id) || [] } : null);
+      const mutes = by(db.prepare('SELECT user_id, topic, due FROM reminder_mutes WHERE ' + IN + ' ORDER BY user_id, due, topic').all(arg), strip);
+      return asked.map((id) => users.has(id) ? { user: users.get(id), events: events.get(id) || [], doneLog: doneLog.get(id) || [], ledger: ledger.get(id) || [], examPlans: plans.get(id) || [], examResults: results.get(id) || [], mutes: mutes.get(id) || [] } : null);
     },
     // 发提醒邮件要用的收件信息。没开提醒、退信了的返回 null。
     remindTarget(userId) {
@@ -63,9 +64,11 @@ module.exports = function mailArea(c) {
       return r ? { email: r.email, unsubToken: r.unsub_token } : null;
     },
     // 占下“这条提醒、这个到期日、这一档”。占到了返回 true（只有这一次会是 true），已经有人占过返回 false。
-    claimReminder(userId, rkey, due, stage, status) {
+    // again：占过、但那一封作废了（dropped：从没发出去过）的，接过来重新排。每年的几件用：排着的时候标了 4-5 完成、又取消的，年末调整没有下一封来补
+    claimReminder(userId, rkey, due, stage, status, again) {
       mustUser(userId);
-      return db.prepare('INSERT OR IGNORE INTO reminder_sends (user_id,rkey,due,stage,status,outbox_id,created_at) VALUES (?,?,?,?,?,NULL,?)').run(userId, rkey, due, stage, status, now()).changes === 1;
+      if (db.prepare('INSERT OR IGNORE INTO reminder_sends (user_id,rkey,due,stage,status,outbox_id,created_at) VALUES (?,?,?,?,?,NULL,?)').run(userId, rkey, due, stage, status, now()).changes === 1) return true;
+      return !!again && db.prepare("UPDATE reminder_sends SET status=?, outbox_id=NULL, created_at=? WHERE user_id=? AND rkey=? AND due=? AND stage=? AND status='dropped'").run(status, now(), userId, rkey, due, stage).changes === 1;
     },
     // 把刚占下的几条记到同一封邮件名下
     attachReminders(userId, items, outboxId) {
@@ -82,6 +85,43 @@ module.exports = function mailArea(c) {
         db.prepare("DELETE FROM reminder_sends WHERE outbox_id=? AND status='queued'").run(r.id);
         this.dropMail(r.id, why);
       }
+    },
+    // ---- “今年不用，别再提醒这件事”（reminder_mutes） ----
+    // 一行只管一件事（topic）的一次（due，到期日）；引擎的 reminders() 里就没有这一条了（src/state.js 读进去）
+    listReminderMutes(userId) { return db.prepare('SELECT topic, due FROM reminder_mutes WHERE user_id=? ORDER BY due, topic').all(userId); },
+    // 说“不用了”（on 为真）或改回来。m：{ topic, due, rkey（这条提醒在账本里的编号，src/scheduler.js 的 rkeyOf） }。返回有没有改动。
+    // 说“不用了”时，已经排着、还没发出去的邮件里有这一条的：只有这一条的整封作废；还有别的事的留着，发之前会按最新情况重写（scheduler.prepare）。
+    // 手上正占着它、可能已经写好了正文的那个进程：把“占到什么时候”往后挪 1 毫秒，它发之前最后看一眼（mailCheck）就知道不是原来那一封了，不发；
+    // 占的时间过了（最多 10 分钟）再由下一轮重写了发。不直接放回去：对方正好已经在发的话，马上被别人占到会发两遍。
+    // 账本里没发出去的几行删掉（和 dropReminderMails 一样）：改回来以后，这一档还能重新排上。
+    setReminderMute(userId, m, on) {
+      return this.tx(() => {
+        mustUser(userId);
+        const key = [userId, m.topic, m.due];
+        const n = on ? db.prepare('INSERT OR IGNORE INTO reminder_mutes (user_id,topic,due,created_at) VALUES (?,?,?,?)').run(...key, now()).changes
+          : db.prepare('DELETE FROM reminder_mutes WHERE user_id=? AND topic=? AND due=?').run(...key).changes;
+        if (n !== 1) return false;
+        const it = [userId, m.rkey, m.due];
+        if (on) {
+          for (const r of db.prepare("SELECT o.id, o.next_try_at FROM outbox o WHERE o.status='queued' AND o.id IN (SELECT outbox_id FROM reminder_sends WHERE user_id=? AND rkey=? AND due=? AND status='queued')").all(...it)) {
+            db.prepare("DELETE FROM reminder_sends WHERE user_id=? AND rkey=? AND due=? AND outbox_id=? AND status='queued'").run(...it, r.id);
+            if (!db.prepare('SELECT 1 FROM reminder_sends WHERE outbox_id=? LIMIT 1').get(r.id)) this.dropMail(r.id, '用户说今年不用提醒');
+            else db.prepare('UPDATE outbox SET next_try_at=? WHERE id=?').run(isoOf(Date.parse(r.next_try_at) + 1), r.id);
+          }
+        } else db.prepare("DELETE FROM reminder_sends WHERE user_id=? AND rkey=? AND due=? AND status='dropped'").run(...it);
+        log(userId, 'remind.mute', { on: !!on });
+        return true;
+      });
+    },
+    // 同上，凭邮件里的退订令牌，不用登录。令牌不存在的什么都不改；返回有没有改动（接口不把它告诉对方）。关掉了邮件提醒的也照样记（页面上的提醒也用它）
+    // rulesOf(账号)：说“不用了”的次数限制（hit 的 rules）；查到是哪个账号以后才数，乱写的令牌不会在限流表里写行。满了就不改。已经说过的再点不算一次
+    setReminderMuteByToken(token, m, on, rulesOf) {
+      return this.tx(() => {
+        const r = typeof token === 'string' && token ? db.prepare('SELECT user_id FROM user_emails WHERE unsub_token=?').get(token) : null;
+        if (!r) return false;
+        if (on && rulesOf && (db.prepare('SELECT 1 FROM reminder_mutes WHERE user_id=? AND topic=? AND due=?').get(r.user_id, m.topic, m.due) || this.hit(rulesOf(r.user_id)))) return false;
+        return this.setReminderMute(r.user_id, m, on);
+      });
     },
     // ---- 发件箱 ----
     // m.prio：先后（src/store-common.js 的 PRIO）；不给就空着，按 kind 算（验证码、账号安全的通知最先）
@@ -197,13 +237,15 @@ module.exports = function mailArea(c) {
       db.prepare("UPDATE reminder_sends SET status='dropped' WHERE outbox_id=? AND status='queued'").run(id);
     },
     // 发之前按最新情况重写了标题和正文
-    updateMail(id, m) { db.prepare('UPDATE outbox SET subject=?, body=?, headers=? WHERE id=?').run(m.subject, m.body, m.headers ? JSON.stringify(m.headers) : null, id); },
+    // 正写着正文的时候被作废了的（退订、说今年不用），不把正文写回去
+    updateMail(id, m) { db.prepare("UPDATE outbox SET subject=?, body=?, headers=? WHERE id=? AND status='queued'").run(m.subject, m.body, m.headers ? JSON.stringify(m.headers) : null, id); },
     // 发送失败：1 分钟、5 分钟、30 分钟、2 小时、12 小时后各重试一次，第 5 次重试还失败就记为 failed，不再发
     // 只改还在排队的（status='queued'）：占的时间过了、另一个进程已经接手发出去（sent）或放弃了的，这边晚到的失败不再把它改回排队，不会多发一遍
-    markFailed(id, err) {
+    // opt.keepUntil（毫秒）：没有下一封来补的（只发一封的年末调整、住民税）重试用完了也不放弃，每 12 小时再试，下一次会过了那一刻的才记为 failed（store-common 的 retryMs）
+    markFailed(id, err, opt) {
       const r = db.prepare('SELECT tries, kind, status FROM outbox WHERE id=?').get(id); if (!r || r.status !== 'queued') return;
-      const tries = r.tries + 1, giveUp = tries > BACKOFF_MIN.length;
-      db.prepare('UPDATE outbox SET status=?, tries=?, next_try_at=?, last_error=? WHERE id=?').run(giveUp ? 'failed' : 'queued', tries, giveUp ? null : isoOf(clock() + BACKOFF_MIN[tries - 1] * 60 * 1000), String(err).slice(0, 300), id);
+      const tries = r.tries + 1, wait = retryMs(tries, clock(), opt && opt.keepUntil), giveUp = wait == null;
+      db.prepare('UPDATE outbox SET status=?, tries=?, next_try_at=?, last_error=? WHERE id=?').run(giveUp ? 'failed' : 'queued', tries, giveUp ? null : isoOf(clock() + wait), String(err).slice(0, 300), id);
       if (giveUp) db.prepare("UPDATE reminder_sends SET status='failed' WHERE outbox_id=?").run(id);
       // 放弃的验证码邮件、发给已换掉的邮箱的最后一封：地址和正文不留
       if (giveUp && (r.kind === 'code' || r.kind === 'last')) db.prepare("UPDATE outbox SET body='', to_addr='', headers=NULL WHERE id=?").run(id);
@@ -225,7 +267,7 @@ module.exports = function mailArea(c) {
         if (!target) return 0;
         const fresh = [];
         for (const it of items) {
-          if (this.claimReminder(userId, it.rkey, it.due, it.stage, 'queued')) fresh.push(it);
+          if (this.claimReminder(userId, it.rkey, it.due, it.stage, 'queued', it.again)) fresh.push(it);
           for (const s of stages) if (s > it.stage) this.claimReminder(userId, it.rkey, it.due, s, 'skipped');
         }
         if (!fresh.length) return 0;

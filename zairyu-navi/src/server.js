@@ -12,7 +12,7 @@ const assistant = require('./assistant');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const { createSender, mailConfig, deliverOutbox, TEXTS, scrub } = require('./mailer');
-const { createScheduler, startReminderTimer } = require('./scheduler');
+const { createScheduler, startReminderTimer, rkeyOf } = require('./scheduler');
 const { createBilling, billingConfig, prepareFor, CHECK_METHODS, FREE, NO_REG_NO } = require('./billing');
 const { createNotifier, notifyConfig } = require('./notifier');
 const aicost = require('./aicost');
@@ -80,7 +80,10 @@ const WRITE_LIMITS = {
   ledgerUser: [{ max: 120, windowMs: HOUR }, { max: 600, windowMs: 24 * HOUR }],
   ledgerBulk: [{ max: 10, windowMs: HOUR }, { max: 30, windowMs: 24 * HOUR }],
   // 日语考试的计划和成绩（页面和助手合计）：每个账号 1 小时 30 次、24 小时 150 次
-  examUser: [{ max: 30, windowMs: HOUR }, { max: 150, windowMs: 24 * HOUR }]
+  examUser: [{ max: 30, windowMs: HOUR }, { max: 150, windowMs: 24 * HOUR }],
+  // “我今年不用申告”（邮件里的链接和“提醒”页合计）：每个账号 1 小时 20 次，只数“不用了”，改回来不限（改回来的次数不会比它多）。
+  // 链接那边满了就不改、不留痕，页面不变（令牌对不对要看不出来）；这时提醒照常发，不会反过来漏掉
+  taxSkip: [{ max: 20, windowMs: HOUR }]
 };
 const CHAT_DAILY_MAX = 5000;
 // 发到“还没验证过的邮箱”的验证码（绑定新邮箱、入驻申请）全站合计每小时的上限：这两种谁都能填任意地址，
@@ -112,6 +115,26 @@ const UNSUB_ASK = (t) => page('退订提醒邮件', '<p>点下面的按钮后，
   (t ? '<form method="post" action="/api/unsubscribe?t=' + t + '"><button type="submit" id="unsub-go">退订</button></form>' : '<p>这个退订链接不完整，请从邮件里重新打开。</p>') +
   '<p class="s">以后想再收到提醒，在应用的“账号和邮箱”里重新打开“邮件提醒”。</p>');
 const UNSUB_DONE = page('已退订', '<p id="unsub-done">已退订。在留导航不会再向这个邮箱发期限提醒邮件。</p><p class="s">提醒仍然可以在应用的“提醒”页里看。以后想再收到邮件，在应用的“账号和邮箱”里重新打开“邮件提醒”。</p>');
+
+// 确定申告那封提醒邮件里的“我今年不用申告”（2026-12-23）：和退订页同一个做法，不用登录、不带脚本，GET 只问一次、POST 才改，令牌对不对返回的页面都一样。
+// y 是到期日的年份（2027 就是 2026 年分、2027 年 3 月 15 日截止），只管这一次。只在那一年的 1 月 1 日到 3 月 15 日有用（日本时间）；别的日子打开，
+// 不管令牌对不对都是同一页“什么都没有改”，所以过了季节再点旧邮件里的链接不会影响别的年份。文字只说这个链接做什么，不说收件人要不要申告。
+const TAX_YEAR = /^20\d{2}$/;
+const taxWhat = (y) => (y - 1) + ' 年分的确定申告（' + (y - 1) + ' 年 1 月到 12 月的收入，' + y + ' 年 3 月 15 日截止）';
+const taxForm = (t, y, undo, id, label) => '<form method="post" action="/api/tax-skip?t=' + t + '&amp;y=' + y + (undo ? '&amp;undo=1' : '') + '"><button type="submit" id="' + id + '">' + label + '</button></form>';
+const TAX_NTA = '<p class="s">哪些情况要申告，看国税厅的页面：<a href="https://www.nta.go.jp/taxes/shiraberu/taxanswer/shotoku/1900.htm">在公司领工资的人什么时候要确定申告（日文）</a>。要不要申告我们不判断；拿不准的先不要点，请问税务署或税理士。</p>';
+// 两句都对谁都一样写：点过以后再打开邮件里的链接，看到的还是问的那一页，要在这里找得到怎么改回来
+const TAX_LOCAL = '<p class="s">这里说的只是所得税的确定申告；不用做的人，有时还要向市区町村申报住民税，请问住处的市区町村窗口。</p>';
+const TAX_APP = '<p class="s">也可以在应用的<a href="/#reminders">“提醒”页</a>里改。</p>';
+const TAX_ASK = (t, y) => page('我今年不用申告', '<p>点下面的按钮后，在留导航不再提醒你' + taxWhat(y) + '，邮件里和应用的“提醒”页里都不再出现。</p>' + taxForm(t, y, false, 'tax-skip-go', '今年不用申告，别再提醒') +
+  '<p>已经点过、想改回来：<a id="tax-undo-link" href="/api/tax-skip?t=' + t + '&amp;y=' + y + '&amp;undo=1">继续提醒我确定申告</a></p>' +
+  TAX_NTA + TAX_LOCAL + '<p class="s">只管这一次，明年到时候还会再提醒；在留期限、届出、保险这些别的提醒不受影响。</p>' + TAX_APP);
+const TAX_UNDO_ASK = (t, y) => page('继续提醒我确定申告', '<p>点下面的按钮后，在留导航照常提醒你' + taxWhat(y) + '。</p>' + taxForm(t, y, true, 'tax-undo-go', '改回来，继续提醒我'));
+const TAX_DONE = (t, y) => page('不再提醒了', '<p id="tax-skip-done">好的，不再提醒你' + taxWhat(y) + '。明年到时候还会再提醒；别的提醒照旧。</p><p>点错了，或者后来发现还是要申告：</p>' + taxForm(t, y, true, 'tax-undo-go', '改回来，继续提醒我') +
+  TAX_LOCAL + TAX_APP);
+const TAX_UNDONE = (t, y) => page('已改回来', '<p id="tax-undo-done">好的，照常提醒你' + taxWhat(y) + '。</p><p class="s">开着邮件提醒的，还没到的那几封照常发；已经过了的不补发。任务“年末调整和确定申告”标了已完成的，要先在应用里取消完成，才会再提醒。</p>');
+const TAX_BAD = page('链接不完整', '<p>这个链接不完整，什么都没有改。请从邮件里重新打开，或者在应用的“提醒”页里选。</p>');
+const TAX_OFF = (y) => page('这个链接现在用不了', '<p id="tax-skip-off">这个链接只管' + taxWhat(y) + '的提醒，只在 ' + y + ' 年 1 月 1 日到 3 月 15 日有用。现在什么都没有改，别的年份的提醒也不受影响。</p>');
 
 // 提醒邮件的设置（npm start 和 npm run remind 共用）。env 是环境变量那样的对象；设置不对就抛错，不启动。
 // APP_URL：邮件里“打开在留导航”和退订链接用的地址。接了真实发信（http、smtp）时必须填，不然发出去的链接指向 localhost。
@@ -217,7 +240,7 @@ function hasNul(v) {
 // 一行一个 JSON：时间、请求编号、方法、路由的模板（/api/users/:id/plan，不是真实地址）、状态码、耗时。
 // 不写请求体、查询参数（退订链接的令牌在查询参数里）、令牌、邮箱；来源地址只在 TRUST_PROXY=1 时写，并且截短（IPv4 去掉最后一段，IPv6 只留前 3 段）。
 // 路由模板：已知的固定段原样写，其余（账号编号、节点编号、申请编号等）按前一段换成参数名，所以日志里不会出现用户能随意写进去的内容。
-const ROUTE_WORDS = new Set(['admin', 'reject', 'old', 'verify', 'reminders', 'run', 'me', 'invoices', 'inquiries', 'code', 'providers', 'done', 'void', 'status', 'request-changes', 'reply', 'paid', 'approve', 'active', 'notify', 'webhook', 'recover', 'outbox', 'open', 'categories', 'billing', 'applications', 'users', 'unsubscribe', 'terms', 'provider-unsubscribe', 'provider-terms', 'provider-claim', 'provider-apply', 'provider', 'options', 'nodes', 'links', 'health', 'ready', 'event-types', 'auth', 'consent', 'email', 'sessions', 'events', 'state', 'profile', 'tasks', 'plan', 'advice', 'pr-check', 'city', 'chat', 'confirm', 'forms', 'form-drafts', 'form', 'review', 'roadmap', 'year-summary', 'ledger', 'backfill', 'pr-timeline', 'kb-gaps', 'compare', 'meta', 'exams', 'effects', 'exam-plans', 'exam-results', 'ai-usage']);
+const ROUTE_WORDS = new Set(['admin', 'reject', 'old', 'verify', 'reminders', 'run', 'me', 'invoices', 'inquiries', 'code', 'providers', 'done', 'void', 'status', 'request-changes', 'reply', 'paid', 'approve', 'active', 'notify', 'webhook', 'recover', 'outbox', 'open', 'categories', 'billing', 'applications', 'users', 'unsubscribe', 'tax-skip', 'terms', 'provider-unsubscribe', 'provider-terms', 'provider-claim', 'provider-apply', 'provider', 'options', 'nodes', 'links', 'health', 'ready', 'event-types', 'auth', 'consent', 'email', 'sessions', 'events', 'state', 'profile', 'tasks', 'plan', 'advice', 'pr-check', 'city', 'chat', 'confirm', 'forms', 'form-drafts', 'form', 'review', 'roadmap', 'year-summary', 'ledger', 'backfill', 'pr-timeline', 'kb-gaps', 'compare', 'meta', 'exams', 'effects', 'exam-plans', 'exam-results', 'ai-usage']);
 const ROUTE_PARAM = { users: ':id', tasks: ':nodeId', events: ':eid', options: ':topic', nodes: ':id', inquiries: ':id', providers: ':id', applications: ':id', invoices: ':id', 'provider-apply': ':ref', webhook: ':method', forms: ':formId', 'form-drafts': ':did', ledger: ':kind', compare: ':kind', 'exam-plans': ':pid', 'exam-results': ':rid', pension: ':period', health: ':period', jumin: ':period' };
 function routeOf(pathname, webFiles) {
   if (!pathname.startsWith('/api/')) return pathname === '/' ? '/' : webFiles.has(pathname.slice(1)) ? pathname : '/*';
@@ -280,10 +303,12 @@ function createApp(opts) {
   const jstTodayIso = () => { const t = nowOf(); const ms = t == null ? Date.now() : new Date(t).getTime(); return new Date((isNaN(ms) ? Date.now() : ms) + 9 * HOUR).toISOString().slice(0, 10); };
   // 建账号那天（日本时间）：用户改“标记完成的日期”不能早于它
   const createdIso = (u) => new Date(Date.parse(u.createdAt) + 9 * HOUR).toISOString().slice(0, 10);
-  // 任务标记完成的日期：给了 on 就用（不早于建账号的日子、不晚于今天），否则今天
-  const doneOnOf = (u, on) => {
-    if (on == null) return jstTodayIso();
-    if (!isDate(on) || on > jstTodayIso() || on < createdIso(u)) throw new HttpError(422, 'on 须为 YYYY-MM-DD，不早于建账号的日子（' + createdIso(u) + '）、不晚于今天');
+  // 任务标记完成的日期：给了 on 就用（不早于建账号的日子、不晚于今天），否则今天。4-5（每年都有）另算，见引擎的 doneDate、doneFrom：
+  // 没给 on 的可能记刚过去的 3 月 15 日，给了的可以早到上一次（3 月 15 日以后才建账号的人要能写“上一次就办完了”）
+  const doneOnOf = (u, on, e, id) => {
+    if (on == null) return e ? e.doneDate(id) : jstTodayIso();
+    const made = createdIso(u), from = e && e.doneFrom(id) && e.doneFrom(id) < made ? e.doneFrom(id) : made;
+    if (!isDate(on) || on > jstTodayIso() || on < from) throw new HttpError(422, 'on 须为 YYYY-MM-DD，不早于' + (from === made ? '建账号的日子' : '上一次的开始') + '（' + from + '）、不晚于今天');
     return on;
   };
   const adminToken = opts.adminToken || process.env.ADMIN_TOKEN || null;
@@ -300,6 +325,8 @@ function createApp(opts) {
   };
   const provider = async (req) => { const p = await store.providerByToken(bearer(req)); if (!p) throw new HttpError(401, '需要服务商令牌'); return p; };
   const ref = createEngine({ now: nowOf() }); // 只用来取静态数据
+  // 到期日是 due 的那一次确定申告，给 store.setReminderMute（rkey 和定时提醒占档用的一样，才找得到已经排着的那一封）
+  const taxMute = (due) => ({ topic: ref.YEARLY.kakutei.x.topic, due, rkey: rkeyOf('每年', ref.YEARLY.kakutei.txt) });
   const nodeIds = new Set(ref.NODES.map((n) => n.id));
   // “资料库暂无”的回答提到了哪些节点：回答文字里的编号（如 4-9）和工具调用参数里的 id、nodeId，只留存在的编号，排序去重，最多 10 个
   const kbGapNodes = (r) => {
@@ -699,6 +726,15 @@ function createApp(opts) {
       if (m === 'GET') return new Html(UNSUB_ASK(ok ? t : ''));
       if (ok) await store.unsubscribeByToken(t);
       return new Html(UNSUB_DONE);
+    }
+    // “我今年不用申告”（见上面 TAX_ASK）：凭邮件里的链接，不用登录。GET 什么都不改；POST 才改，带 undo=1 的是改回来
+    if (seg[1] === 'tax-skip' && !seg[2] && (m === 'GET' || m === 'POST')) {
+      const t = url.searchParams.get('t') || '', y = url.searchParams.get('y') || '', undo = url.searchParams.get('undo') === '1', today = jstTodayIso();
+      if (!UNSUB_TOKEN.test(t) || !TAX_YEAR.test(y)) return new Html(TAX_BAD);
+      if (!(today >= y + '-01-01' && today <= ref.taxDue(y))) return new Html(TAX_OFF(+y));
+      if (m === 'GET') return new Html((undo ? TAX_UNDO_ASK : TAX_ASK)(t, +y));
+      await store.setReminderMuteByToken(t, taxMute(ref.taxDue(y)), !undo, (uid) => rules(wl.taxSkip, 'tax-skip', uid));
+      return new Html((undo ? TAX_UNDONE : TAX_DONE)(t, +y));
     }
     // 找回账号：只凭邮箱，不用登录。不管这个邮箱有没有绑定过账号，返回的内容都一样。
     if (seg[1] === 'auth' && seg[2] === 'recover' && m === 'POST') {
@@ -1219,13 +1255,12 @@ function createApp(opts) {
         const done = {};
         for (const k of Object.keys(b.done || {})) { if (!nodeIds.has(k)) throw new HttpError(422, '节点无效：' + k); if (b.done[k]) done[k] = true; }
         if (expected != null && expected !== u.version) return await conflict(u);
-        // 标记完成的日期：新标完成的任务记下当时（存之前算）的期限和今天；取消完成的删掉。存成功之后才写（409 时什么都不写）
-        const before = u.done || {}, R = (await engineFor(u)).compute();
+        // 标记完成的日期：新标完成的任务记下当时（存之前算）的期限和今天（4-5 见引擎的 doneDate）；取消完成的删掉。存成功之后才写（409 时什么都不写）
+        const before = u.done || {}, eg = await engineFor(u), R = eg.compute();
         const added = Object.keys(done).filter((k) => !before[k]), removed = Object.keys(before).filter((k) => before[k] && !done[k]);
         Object.assign(u.profile, profile); u.done = done;
         // 参考（ref）不算任务：网页端不会把它标完成，旧页面带来了也不记完成日期。完成日期和概况在同一个事务里写（store.saveUser 的 doneLog）
-        const today = jstTodayIso();
-        const set = added.filter((k) => !(R[k] && R[k].state === 'ref')).map((k) => ({ nodeId: k, dueOn: R[k] && R[k].due ? R[k].due.toISOString().slice(0, 10) : null, doneOn: today }));
+        const set = added.filter((k) => !(R[k] && R[k].state === 'ref')).map((k) => ({ nodeId: k, dueOn: R[k] && R[k].due ? R[k].due.toISOString().slice(0, 10) : null, doneOn: eg.doneDate(k) }));
         const v = await store.saveUser(u, 'state.sync', null, expected, { set, unset: removed });
         if (v == null) return await conflict(u);
         return { ok: true, version: v };
@@ -1246,11 +1281,12 @@ function createApp(opts) {
         const on = !body || body.done !== false;
         let st = null, doneOn = null;
         if (on) {
-          st = (await engineFor(u)).compute()[seg[4]];
+          const e = await engineFor(u);
+          st = e.compute()[seg[4]];
           if (st.state === 'locked') throw new HttpError(409, '这个任务还没解锁：' + (st.note || ''));
           // 遇到时看的参考（第 6 关、5-5）不算任务，不能标完成
           if (st.state === 'ref') throw new HttpError(409, '这是遇到时看的参考，不用标记完成');
-          doneOn = doneOnOf(u, body && body.on);
+          doneOn = doneOnOf(u, body && body.on, e, seg[4]);
           if (u.done[seg[4]] && body && body.on != null) {
             // 只改日期（期限沿用原来记的）；另一台设备刚好取消了完成的不再写回（store.redateDone 在同一个事务里看 users.done）
             await store.redateDone(u.id, seg[4], doneOn);
@@ -1262,6 +1298,19 @@ function createApp(opts) {
         await store.saveUser(u, 'task.done', { id: seg[4], on }, null,
           on ? { set: [{ nodeId: seg[4], dueOn: st.due ? st.due.toISOString().slice(0, 10) : null, doneOn, keep: !(body && body.on != null) }] } : { unset: [seg[4]] });
         return (await engineFor(u)).plan();
+      }
+      // GET：每年的税务现在的样子（引擎的 taxYear 和标完成之前要说的话），web/tax.js 用
+      const taxOf = (e) => Object.assign(e.taxYear(), { doneWarn: e.taxDoneWarn(), juminNote: e.juminNote() });
+      if (sub === 'tax-skip' && !seg[4] && m === 'GET') return taxOf(await engineFor(u));
+      // PUT：“我今年不用申告，别再提醒这件事”和改回来（“提醒”页；邮件里的链接走 /api/tax-skip）。body { on, due }：due 是页面上那一次的到期日，
+      // 对不上（页面是上一次的季节打开的）或不在 1 月 1 日到 3 月 15 日的不改。返回这一次现在的样子（引擎的 taxYear）
+      if (sub === 'tax-skip' && !seg[4] && m === 'PUT') {
+        if (!body || typeof body.on !== 'boolean' || typeof body.due !== 'string') throw new HttpError(422, '请求体须为 { on: true 或 false, due: 到期日 }');
+        const y = (await engineFor(u)).taxYear();
+        if (!y.applies || !y.open || body.due !== y.due) throw new HttpError(409, '现在没有可以改的确定申告提醒，请刷新页面再看');
+        if (body.on && !y.muted) await limit(rules(wl.taxSkip, 'tax-skip', u.id), '改得太频繁');
+        await store.setReminderMute(u.id, taxMute(y.due), body.on);
+        return taxOf(await engineFor(u));
       }
       // view：网页“闯关”页用的进度和每个任务的状态、期限（get_plan 工具的结果不带它）
       if (sub === 'plan' && m === 'GET') { const e = await engineFor(u); return Object.assign(e.plan(), { view: e.routeView() }); }
@@ -1275,7 +1324,7 @@ function createApp(opts) {
       }
       // date 是日本时间的日历日（YYYY-MM-DD 的文字，不是时刻）；src 是事件期限的依据（法条、官方页面），没有则为 null；
       // dateText 是写成“2026年12月1日”的同一天，days 是离今天（日本时间）几天，过了是负数
-      if (sub === 'reminders' && m === 'GET') { const e = await engineFor(u), t = e.today(); return e.reminders().map((r) => ({ date: r.date, text: r.txt, tag: r.tag, src: r.src || null, dateText: e.fmt(r.d), days: e.days(t, r.d) })); }
+      if (sub === 'reminders' && m === 'GET') { const e = await engineFor(u), t = e.today(); return e.reminders().map((r) => ({ date: r.date, text: r.txt, tag: r.tag, src: r.src || null, topic: r.topic || null, dateText: e.fmt(r.d), days: e.days(t, r.d) })); }
       // href、action：网页上那一条后面的链接（去哪一页、链接文字）
       if (sub === 'advice' && m === 'GET') return (await engineFor(u)).advice().map((a) => ({ title: a[0], text: a[1], href: a[2], action: a[3] }));
       // whenText：when 写成“2027年4月1日”；reached：今天（日本时间）已经到了 when
@@ -1454,8 +1503,8 @@ function createApp(opts) {
       let body = null;
       // 别的网站的页面不能替访问者发写请求（安全检查 2026-11-28 第 3 条）：浏览器说是从别的站点发来的（Sec-Fetch-Site 是 cross-site 或 same-site）一律 403；
       // 请求体只收 Content-Type: application/json（别的网站能不经预检发出的只有表单和 text/plain，这样就发不进来）。
-      // 例外是两个退订地址：邮件客户端的一键退订和退订页的表单发的是表单。
-      const unsub = url.pathname === '/api/unsubscribe' || url.pathname === '/api/provider-unsubscribe';
+      // 例外是两个退订地址和“我今年不用申告”：邮件客户端的一键退订和这几页的表单发的是表单。
+      const unsub = ['/api/unsubscribe', '/api/provider-unsubscribe', '/api/tax-skip'].includes(url.pathname);
       if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method) && !unsub && ['cross-site', 'same-site'].includes(String(req.headers['sec-fetch-site'] || '').toLowerCase())) throw new HttpError(403, '不接受从别的网站发来的请求');
       if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method)) { // DELETE 的请求体只有解除邮箱用（带原邮箱的确认），其余 DELETE 不看
         const chunks = []; let size = 0;

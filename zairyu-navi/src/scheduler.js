@@ -1,6 +1,7 @@
 // 期限提醒邮件的定时任务。本文件只用 Node 自带的模块（数据库经 src/store.js）。
 // 做的事：找出同意收提醒的账号，用规则引擎（src/engine.js，日期一律是日本时间的日历日）算出各自的提醒，
 // 到期前 7 天、前 1 天、当天各发一封；同一位用户同一轮里到期的几件事合成一封。
+// 引擎标了 once 的（每年的年末调整、住民税）只发 7 天前那一封；确定申告的说明和“今年不用申告”的链接见 itemsOf、render。
 // 不会重复发：每条提醒的每一档先在 reminder_sends 表里占一行（主键是 账号、提醒、到期日、档），占到了才发；
 // 占位和排进发件箱在同一个事务里，所以重启、两轮同时跑、两个进程一起跑都只发一次。
 // 运行方式：npm start 时设 REMINDERS_ENABLED=1（进程里的定时器）；或者由 cron 跑 npm run remind（跑一轮就退出）。
@@ -10,7 +11,7 @@ const { engineFor, engineStates } = require('./state');
 const { TEXTS, deliverOutbox } = require('./mailer');
 
 const STAGES = [7, 1, 0]; // 到期前几天各发一封
-const LAST_LEFT = { 7: 2, 1: 1, 0: 0 }; // 每一档最晚还剩几天时还发（stageOf）
+const LAST_LEFT = { 7: 2, 1: 1, 0: 0 }; // 每一档最晚还剩几天时还发（stageOf）；once 的没有下一封来接着说，排着的那一封当天也还发（prepare）
 const DAY = 24 * 60 * 60 * 1000;
 // 只提醒有确定日期的事：法定期限、在留、事件、银行、每年的税务日期。其中真正的期限由引擎标出（dl），
 // 其余（在留更新的几个准备节点、入境满 6 个月去银行、住民税缴款单、年末调整）是该留意的日子，邮件里不写“到期”。
@@ -28,7 +29,7 @@ const jstHour = (ms) => new Date(ms + 9 * 60 * 60 * 1000).getUTCHours();
 // 这几天该发哪一档：当天 0，前一天 1，还剩 2 到 7 天都算“7 天前”那一档（中途才打开提醒、或停机几天后恢复，补发一封而不是三封）
 const stageOf = (daysLeft) => (daysLeft === 0 ? 0 : daysLeft === 1 ? 1 : 7);
 
-// 一个账号的引擎算出的、会发邮件的全部提醒（不看日期远近）：{ rkey, due, tag, txt, src, dl }，按日期排好。
+// 一个账号的引擎算出的、会发邮件的全部提醒（不看日期远近）：{ rkey, due, tag, txt, src, dl, once, topic, note }，按日期排好。once：只发 7 天前那一封；topic：用户可以说“今年不用”的那一件（现在只有 kakutei）。
 // 下面的 itemsOf 从这里取 0 到 7 天内的；tools/gen-dataset.js 也用它给合成账号算提醒记录（rkey 和定时任务算的一样）。
 function mailableOf(eng) {
   const out = [], seen = new Set();
@@ -38,17 +39,28 @@ function mailableOf(eng) {
     if (seen.has(rkey + r.date)) continue; // 同一件事记了两次（例如同一天的两条相同事件）只算一条
     seen.add(rkey + r.date);
     // 邮件里用不分在留资格的说明和依据（规则里有 mail 的用 mail）；去重用的 rkey 仍按页面上的那句话算
-    out.push({ rkey, due: r.date, tag: r.tag, txt: r.mail || r.txt, src: (r.mail ? r.msrc || r.src : r.src) || null, dl: !!r.dl });
+    out.push({ rkey, due: r.date, tag: r.tag, txt: r.mail || r.txt, src: (r.mail ? r.msrc || r.src : r.src) || null, dl: !!r.dl, once: !!r.once, topic: r.topic || null, note: r.note || '' });
   }
   return out; // 引擎已按日期排好
 }
-// 这个账号的引擎在 ms 这一刻 0 到 7 天内到期、要发邮件的提醒
-function itemsOf(eng, ms) {
+// 这个账号的引擎在 ms 这一刻 0 到 7 天内到期、要发邮件的提醒。
+// once 的只在还剩 2 到 7 天时排（中途才打开提醒的也补这一封）；最后两天才打开的不再发，网页上照样看得到。
+// queued 为 true 是给已经排着的邮件看的（prepare）：once 的只有这一封，拖到前一天、当天才轮到也还发，仍算 7 天前那一档。
+// 确定申告那一条带上 filing（引擎的 filingInfo：4-5 里已核实的一般条件和国税厅的页面），邮件里写给所有收到的人
+function itemsOf(eng, ms, queued) {
   const today = jstDayMs(ms), out = [];
   for (const r of mailableOf(eng)) {
     const daysLeft = Math.round((Date.parse(r.due + 'T00:00:00Z') - today) / DAY);
     if (!(daysLeft >= 0 && daysLeft <= STAGES[0])) continue;
-    out.push({ rkey: r.rkey, due: r.due, daysLeft, stage: stageOf(daysLeft), txt: r.txt, src: r.src, dl: r.dl });
+    const stage = r.once ? STAGES[0] : stageOf(daysLeft);
+    if (r.once && !queued && stageOf(daysLeft) !== stage) continue;
+    const it = { rkey: r.rkey, due: r.due, daysLeft, stage, txt: r.txt, src: r.src, dl: r.dl };
+    if (r.once) it.once = true;
+    if (r.note) it.note = r.note;
+    // 每年的几件（4-5、“今年不用”管的）：排着的那封作废以后（标了完成）又取消的，这一档还能再排（store.claimReminder 的 again）
+    if (r.once || r.topic) it.again = true;
+    if (r.topic === 'kakutei') { it.topic = r.topic; it.filing = eng.filingInfo(); }
+    out.push(it);
   }
   return out;
 }
@@ -61,8 +73,12 @@ function createScheduler(opts) {
   const nowMs = (at) => (at != null ? new Date(at).getTime() : opts.now != null ? new Date(opts.now).getTime() : clock());
 
   // 这个账号眼下 0 到 7 天内到期的提醒。办完的任务、删掉的事件、改过的日期，引擎算出来就已经没有了。
-  async function dueItems(u, ms) { return itemsOf(await engineFor(store, u, ms), ms); }
-  const render = (items, target) => TEXTS.reminder(items, appUrl(), appUrl() + '/api/unsubscribe?t=' + encodeURIComponent(target.unsubToken));
+  async function dueItems(u, ms, queued) { return itemsOf(await engineFor(store, u, ms), ms, queued); }
+  // 确定申告的“我今年不用申告”链接：用同一个退订令牌，另带到期日的年份（只管那一次，src/server.js 的 /api/tax-skip）
+  const render = (items, target) => {
+    const t = encodeURIComponent(target.unsubToken);
+    return TEXTS.reminder(items.map((it) => it.topic === 'kakutei' ? Object.assign({}, it, { skipUrl: appUrl() + '/api/tax-skip?t=' + t + '&y=' + it.due.slice(0, 4) }) : it), appUrl(), appUrl() + '/api/unsubscribe?t=' + t);
+  };
 
   // 另一个进程正占着库、等了也没等到（SQLite 报 locked 或 busy）：这个账号再试两次，还不行才算出错
   const busyRetry = async (fn) => { for (let i = 0; ; i++) { try { return await fn(); } catch (e) { if (i >= 2 || !/locked|busy/i.test(String(e && e.message))) throw e; } } };
@@ -126,16 +142,23 @@ function createScheduler(opts) {
     const target = row.userId ? await store.remindTarget(row.userId) : null;
     const u = target && target.email === row.to ? await store.getUser(row.userId) : null;
     if (!u) return null;
-    // 只留“还是当初那一档”的：拖到下一档的日子才轮到重试的，由下一档自己的那封邮件来说
+    // 只留“还是当初那一档”的：拖到下一档的日子才轮到重试的，由下一档自己的那封邮件来说（once 的没有下一档，到当天为止都还是这一封）
     const mine = await store.remindersOfMail(row.id), ms = nowMs(at), today = jstDayMs(ms);
     const want = new Map(mine.map((r) => [r.rkey + r.due, r.stage]));
-    const items = (await dueItems(u, ms)).filter((it) => want.get(it.rkey + it.due) === it.stage);
-    if (items.length) return render(items, target);
+    const items = (await dueItems(u, ms, true)).filter((it) => want.get(it.rkey + it.due) === it.stage);
+    if (items.length) {
+      const m = render(items, target), once = items.filter((it) => it.once).map((it) => it.due).sort().pop();
+      // 只有这一封的：发信商坏了、平常的重试都用完了也不放弃，到当天 24 点（日本时间）为止每 12 小时再试（mailer.js 交给 store.markFailed）
+      return once ? Object.assign(m, { keepUntil: Date.parse(once + 'T24:00:00+09:00') }) : m;
+    }
     let late = false, last = false;
     for (const r of mine) {
-      const lastDay = Date.parse(r.due + 'T00:00:00Z') - LAST_LEFT[r.stage] * DAY; // 这一档最后一个还该发的日历日
+      const due = Date.parse(r.due + 'T00:00:00Z'), lastDay = due - LAST_LEFT[r.stage] * DAY; // 这一档最后一个还该发的日历日
       if (!(today > lastDay)) continue;
-      if ((await dueItems(u, lastDay + 3 * 60 * 60 * 1000)).some((it) => it.rkey === r.rkey && it.due === r.due)) { late = true; if (r.stage === 0) last = true; } // 那天日本时间中午
+      const it = (await dueItems(u, lastDay + 3 * 60 * 60 * 1000)).find((x) => x.rkey === r.rkey && x.due === r.due); // 那天日本时间中午
+      if (!it || (it.once && !(today > due))) continue; // once 的过了当天才算来不及
+      late = true;
+      if (r.stage === 0 || it.once) last = true; // once 的只有这一封
     }
     return late ? { late, last } : null;
   }

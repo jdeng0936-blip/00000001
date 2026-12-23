@@ -31,6 +31,7 @@ async function sample(c) {
   const inq = inquiry ? inquiry.id : (await one('SELECT id FROM inquiries LIMIT 1')).id || 'none';
   const provider = (await one('SELECT provider_id AS id FROM inquiries GROUP BY provider_id ORDER BY COUNT(*) DESC LIMIT 1')).id || (await one('SELECT id FROM providers LIMIT 1')).id;
   const ch = await one('SELECT code_hash, email, user_id FROM email_challenges LIMIT 1');
+  const send = (await c.query('SELECT rkey, due FROM reminder_sends WHERE user_id=$1 LIMIT 1', [user])).rows[0] || {};
   const bucket = (await one('SELECT bucket FROM rate_events LIMIT 1')).bucket || 'x';
   const pageIds = (await c.query("SELECT user_id FROM user_emails WHERE remind_opt_in_at IS NOT NULL AND bounced_at IS NULL AND user_id>'8' ORDER BY user_id LIMIT 500")).rows.map((r) => r.user_id);
   // 删号时清限流记录：库里真有的一个哈希（key 的第一个哈希；合成数据的 key 和正式的一样是 sha256，2026-12-15 起）
@@ -48,7 +49,7 @@ async function sample(c) {
   for (const [k, table, cols, , where] of RETENTION_TABLES) await lastRow(k, table, where, cols);
   for (const [k, sql, cols] of RETENTION_PICKS) { const m = /FROM (\w+) WHERE (.*)$/.exec(sql); await lastRow(k, m[1], m[2], cols); }
   return {
-    user, email: em ? em.email : 'none@example.invalid', inquiry: inq, inquiryDetail: JSON.stringify({ id: inq }), provider,
+    user, rkey: send.rkey || 'x', due: send.due || '2027-03-15', email: em ? em.email : 'none@example.invalid', inquiry: inq, inquiryDetail: JSON.stringify({ id: inq }), provider,
     codeHash: ch.code_hash || 'x', purpose: 'ok-change', bucket, rateHash, billingProvider, pageIds, pageAfter: '8', chatAllBucket: 'chat-all:' + hash('all'),
     nowIso: isoOf(now), nowMs: now, monthAgo: isoOf(now - 30 * DAY), hourAgoMs: now - 3600e3, hourAgoIso: isoOf(now - 3600e3), dayAgoIso: isoOf(now - DAY), dayAgoMs: now - DAY, nowMinute: Math.floor(now / 60000), dayAgoMinute: Math.floor((now - DAY) / 60000),
     fiveMinAgoIso: isoOf(now - 5 * 60e3), tenMinAgoIso: isoOf(now - 10 * 60e3), tenMinLaterIso: isoOf(now + 10 * 60e3), days90AgoIso: isoOf(now - 90 * DAY),

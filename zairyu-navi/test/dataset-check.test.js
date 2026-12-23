@@ -61,6 +61,12 @@ test('合成数据的提醒记录：按“每小时一轮、日本时间 9 点�
   const src = Object.assign(it('2026-12-15'), { from: Date.parse('2026-12-10T05:20:00Z') });
   assert.deepEqual(reminderRuns([src], Date.parse('2026-01-01T00:00:00Z'), now, 0).map((r) => [new Date(r.at).toISOString(), r.claims[0].stage]),
     [['2026-12-10T06:00:00.000Z', 7], ['2026-12-14T00:00:00.000Z', 1], ['2026-12-15T00:00:00.000Z', 0]]);
+  // 年末调整、住民税（once）只占 7 天前那一档；最后两天才开的不占
+  const one = Object.assign(it('2026-12-15'), { once: true });
+  assert.deepEqual(reminderRuns([one], Date.parse('2026-01-01T00:00:00Z'), now, 0).map((r) => [new Date(r.at).toISOString(), r.claims[0].stage]), [['2026-12-08T00:00:00.000Z', 7]]);
+  assert.deepEqual(reminderRuns([one], Date.parse('2026-12-12T05:20:00Z'), now, 0).map((r) => r.claims[0].stage), [7]); assert.deepEqual(reminderRuns([one], Date.parse('2026-12-14T05:20:00Z'), now, 0), []);
+  // 标了完成、点了“今年不用”（until）以后不再占
+  assert.deepEqual(reminderRuns([Object.assign(it('2026-12-15'), { until: Date.parse('2026-12-10T00:00:00Z') })], Date.parse('2026-01-01T00:00:00Z'), now, 0).map((r) => r.claims[0].stage), [7]);
   // markFrom：引擎在 s 以前算不出这一条时 from 记成 s；只看会占档的、到期日附近的时刻
   const full = [it('2026-12-15'), it('2026-06-01')];
   const engineAt = (s) => s; // 假的“引擎”：s 以后才有 12-15 那一条
@@ -71,6 +77,7 @@ test('合成数据的提醒记录：按“每小时一轮、日本时间 9 点�
   assert.equal(full[1].from, undefined, '不占档的不看');
   // --now 的写法：两个工具同一个检查
   assert.throws(() => nowArg('2026-12-15T03:00:00'), /--now/);
+  assert.throws(() => require('../tools/gen-dataset').parseArgs(['--mute=101']), /--mute/); assert.equal(require('../tools/gen-dataset').parseArgs(['--mute=0']).mute, 0);
   assert.throws(() => dsCheck.parseArgs(['--now=2026-12-15T03:00:00']), /--now/);
   assert.equal(dsCheck.parseArgs(['--now=2026-12-15T03:00']).now, '2026-12-15T03:00');
 });
@@ -99,6 +106,7 @@ test('合成数据（PostgreSQL，3,000 个账号）：tools/dataset-check.js �
     assert.equal(byName('rkey').wouldQueueNow.notExplainedByLastHour, 0, '没占的只有最近一小时才开提醒、才记下数据的');
     assert.ok(byName('rkey').claimsChecked > 100, '核对了占了档的提醒记录：' + byName('rkey').claimsChecked);
     assert.equal(byName('rkey').claimsBeforeSourceRecorded, 0, '没有数据还没记下就先占了档的');
+    const Y = byName('rkey').yearly; assert.deepEqual([Y.onceAtOtherStages, Y.afterDone, Y.afterMute, Y.mutesWithoutOptIn], [0, 0, 0, 0], '每年的几件：' + JSON.stringify(Y)); assert.ok(Y.mutes > 20, '有人点过“今年不用”：' + Y.mutes);
     assert.ok(byName('对得上').lastDayVsMedianOf7 > 0.6 && byName('对得上').lastDayVsMedianOf7 < 1.5, '最近一天来过的人数和前几天差不多');
     assert.ok(byName('rkey').itemsDueIn7Days > 20, '挑的账号里有 0 到 7 天内到期的提醒：' + byName('rkey').itemsDueIn7Days);
     assert.ok(byName('ai_user_spend').expired.aiUserSpend > 0);

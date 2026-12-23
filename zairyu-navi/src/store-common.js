@@ -14,6 +14,12 @@ const EMPTY_PROFILE = { status: 'none', entry: '', addr: '', exp: '', ins: false
 
 // 验证码错几次作废、每个账号最多留几个找回登录、邮件发送失败后隔多久重试（分钟）
 const MAX_ATTEMPTS = 5, MAX_SESSIONS = 10, BACKOFF_MIN = [1, 5, 30, 120, 720];
+// 发送失败第 tries 次以后隔多少毫秒再试；null 是不再试（记为 failed）。keepUntil（毫秒，可以没有）：没有下一封来补的邮件（只发一封的年末调整、住民税）
+// 上面几次都用完以后按最后一档（12 小时）接着试，下一次会晚于 keepUntil 的才不再试
+const retryMs = (tries, nowMs, keepUntil) => {
+  const wait = BACKOFF_MIN[Math.min(tries, BACKOFF_MIN.length) - 1] * 60 * 1000;
+  return tries <= BACKOFF_MIN.length || (keepUntil && nowMs + wait < keepUntil) ? wait : null;
+};
 // 每个账号最多存几期缴费记录（3 种 × 5 年多的每月一期还有余）
 const LEDGER_MAX = 800;
 const DAY = 24 * 60 * 60 * 1000;
@@ -74,10 +80,10 @@ const rateHashExprs = (locate) => ["substr(bucket, " + locate + "(bucket, ':') +
 const rateHashWhere = (locate, p) => rateHashExprs(locate).map((e) => e + '=' + p).join(' OR ');
 // 保存期限按批删的几张表（两边的 applyRetention 和 tools/hot-queries.js 都从这里取，两种存储同样的条件、同样的先后）：
 // [返回值的键, 表, 排序的列（时间列, 再是主键的列）, 主键的列（PostgreSQL 按它删；SQLite 按 rowid）, 过期的条件（$1 是截止；SQLite 那边换成 ?）]
-// 截止见 retentionCuts。时间列上都有索引（audit_at、outbox_created、reminder_due、chat_updated、ai_user_spend_day，ai_usage 是主键 (day, model)）。
-// 排序的列只有时间列一列的（提醒记录的到期日、每人每天的助手花费的日期）：时间列是日期，同一天的行很多（ai_user_spend 每天要删的全在同一天，
+// 截止见 retentionCuts。时间列上都有索引（audit_at、outbox_created、reminder_due、reminder_mutes_due、chat_updated、ai_user_spend_day，ai_usage 是主键 (day, model)）。
+// 排序的列只有时间列一列的（提醒记录和“今年不用提醒”的到期日、每人每天的助手花费的日期）：时间列是日期，同一天的行很多（ai_user_spend 每天要删的全在同一天，
 // 是那天用过助手的人数；提醒记录同一个到期日几千行），只有单列索引，按（日期, 主键）排就得每批把同一天的行全读出来排（PG 的 Incremental Sort、
-// SQLite 的临时 B 树；同一天 10 万行时一轮慢 5 到 10 倍，2026-12-11 审查）。所以这两张表只按日期排：顺着单列索引读一批就停（同一天里按索引里的
+// SQLite 的临时 B 树；同一天 10 万行时一轮慢 5 到 10 倍，2026-12-11 审查）。所以这几张表只按日期排：顺着单列索引读一批就停（同一天里按索引里的
 // 先后，PG 是堆里的位置、SQLite 是 rowid，都是写进去的先后），下一批从上一批最后的那一天接着删（日期 >= 那一天，删掉的行不会再出现）。
 // 先删早的那几天、每轮删的行数两种存储一样；同一天的行一轮删不完时，删的是其中哪几行两边可以不一样（下一轮接着删，最后一样全删光）。
 // 另外建和排序一样的索引（日期, 主键）也试过：一轮仍比原来慢 1.5 到 2.6 倍（按主键删，删的行散在各页里），还要多两个索引，没用（docs/loadtest-2026-12.md 第 4 节）。
@@ -88,6 +94,8 @@ const RETENTION_TABLES = [
   ['outbox', 'outbox', ['created_at', 'id'], ['id'], "created_at<$1 AND status<>'queued'"],
   // 到期日（日本时间的日历日）以后 13 个月：这一档早就不会再发，去重用不上了
   ['reminderSends', 'reminder_sends', ['due'], ['user_id', 'rkey', 'due', 'stage'], 'due<$1'], // 只按日期排（见上面）
+  // “今年不用提醒”也是到期日以后 13 个月（只管那一次，过了就没用了）
+  ['reminderMutes', 'reminder_mutes', ['due'], ['user_id', 'topic', 'due'], 'due<$1'], // 只按日期排：同一个到期日的有很多行
   // 助手对话：最后一次对话已经超过 12 个月的整行删掉（还在用的，过期的那几轮另外删，见 RETENTION_PICKS）
   ['chat', 'chat_history', ['updated_at', 'user_id'], ['user_id'], 'updated_at<$1'],
   ['aiUserSpend', 'ai_user_spend', ['day'], ['user_id', 'day'], 'day<$1'], // 只按日期排（见上面）
@@ -100,12 +108,12 @@ const RETENTION_PICKS = [
 ];
 // 每种的截止（t 是现在的毫秒）
 const retentionCuts = (t) => {
-  const chat = isoOf(monthsBefore(t, RETENTION.chatMonths));
-  return { audit: isoOf(monthsBefore(t, RETENTION.auditMonths)), outbox: isoOf(monthsBefore(t, RETENTION.outboxRowMonths)), reminderSends: jstToday(monthsBefore(t, RETENTION.reminderMonthsAfterDue)),
+  const chat = isoOf(monthsBefore(t, RETENTION.chatMonths)), due = jstToday(monthsBefore(t, RETENTION.reminderMonthsAfterDue));
+  return { audit: isoOf(monthsBefore(t, RETENTION.auditMonths)), outbox: isoOf(monthsBefore(t, RETENTION.outboxRowMonths)), reminderSends: due, reminderMutes: due,
     chat, chatRounds: chat, aiUserSpend: jstToday(t - (RETENTION.aiUserSpendDays - 1) * DAY), aiUsage: jstToday(t - (RETENTION.aiUsageDays - 1) * DAY), inquiries: isoOf(monthsBefore(t, RETENTION.inquiryMonths)) };
 };
 // 保存期限按批删（两边的 applyRetention）：每批删“过期的、按（时间列, 主键）排在上一批最后一行之后的”前 batch 行，下一批从这一批删掉的行里
-// 最大的那个（时间列, 主键）往后接着删（排序的列只有时间列的两张表：从最大的那一天接着删，见上面 RETENTION_TABLES）。
+// 最大的那个（时间列, 主键）往后接着删（排序的列只有时间列的几张表：从最大的那一天接着删，见上面 RETENTION_TABLES）。
 // rows 是这一批删掉的行（RETURNING 的，不保证先后），cols 是排序的列。按库的排法比：文字按字节
 // （PostgreSQL 的 COLLATE "C"、SQLite 的 BINARY），数字按大小。
 const cmpKey = (a, b) => (typeof a === 'number' || typeof b === 'number' ? Number(a) - Number(b) : Buffer.compare(Buffer.from(String(a)), Buffer.from(String(b))));
@@ -306,7 +314,7 @@ const throttleNext = (g, us, w) => {
 
 module.exports = {
   PRIO, PRIO_LAST, PRIO_SQL, NOT_DONE_SQL, pickSql, pickAnySql, staleSql, dueSql, reminderPrio, GATE, throttlePauseMs, gateStep, throttleNext,
-  EMPTY_PROFILE, MAX_ATTEMPTS, MAX_SESSIONS, BACKOFF_MIN, LEDGER_MAX, DAY, KB_GAP_DAYS, KB_GAP_KEEP_FROM, CODE_TTL_MS, PROOF_TTL_MS, UNAUTH_PURPOSES,
+  EMPTY_PROFILE, MAX_ATTEMPTS, MAX_SESSIONS, BACKOFF_MIN, retryMs, LEDGER_MAX, DAY, KB_GAP_DAYS, KB_GAP_KEEP_FROM, CODE_TTL_MS, PROOF_TTL_MS, UNAUTH_PURPOSES,
   addDays, jstToday, RETENTION, monthsBefore, RATE_MINUTE_MS, minuteOf, rateFromMinute, rateWaitOf, RATE_KEY_MAX_VALUES, rateKeyOf, assertRateKey, rateHashExprs, rateHashWhere, RETENTION_TABLES, RETENTION_PICKS, retentionCuts, lastKeyOf, isRoundStart, safeCode, isoOf, hash, newToken, same, jsonOr,
   row, lrow, eprow, errow, reviewKeyOf, arow, irow, prow, pmeta, drow, rrow, draftSummary, aiUsageRow, ledgerVals, chatTimes, trimChat, listingOf,
   fullError, goneError, textError, TEXT_NUL_MSG, CHAT_LEASE_MIN_MS, LIMIT_MSG, KB_GAP_OK, SYNC_METHODS, IN_TX_MSG
