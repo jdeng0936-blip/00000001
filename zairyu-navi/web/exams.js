@@ -28,16 +28,18 @@
     return {box:out,level:function(){return lv?lv.value:""},score:function(){return scr?scr.value.trim():""}};
   }
   // 正在读的时候再叫一次，用同一次的结果（index.js 重读路线时也会叫，免得画两遍、焦点丢掉）
-  var ING=null;
-  function load(){
+  // 重读出来的和画着的一样就不重画：不然正在选、正在填的内容和自测的结果都没了（刚打开应用时会多读一次）。force：保存、删除之后一定重画
+  var ING=null,DRAWN="",FORCE=false;
+  function load(force){
+    if(force===true)FORCE=true; // 正好有一次在读：由那一次读完时重画
     var h=H();if(!h||!h.uid()){say("ex-msg","连上服务器后才能看日语考试");return Promise.resolve()}
     if(ING)return ING;
     var id=h.uid();say("ex-msg","正在读取…");
-    ING=Promise.all([D?D:h.api("GET","/exams"),h.api("GET","/users/"+id+"/exams")]).then(function(r){if(h.uid()!==id)return;D=r[0];U=r[1];say("ex-msg","");draw()}).catch(function(e){say("ex-msg","没有读出来："+h.why(e))}).then(function(){ING=null});
+    ING=Promise.all([D?D:h.api("GET","/exams"),h.api("GET","/users/"+id+"/exams")]).then(function(r){if(h.uid()!==id)return;D=r[0];U=r[1];say("ex-msg","");var k=JSON.stringify([id,today(),U]);if(FORCE||k!==DRAWN||!$("ex-body").firstChild)draw();DRAWN=k;FORCE=false}).catch(function(e){say("ex-msg","没有读出来："+h.why(e))}).then(function(){ING=null});
     return ING;
   }
   // 写了之后：服务器的“我的情况”可能变了（用成绩更新日语水平），路线、提醒、目标也要重读；这一页由 index.js 在重读时一起重画
-  function after(t,focus){toast(t);announce(t);var h=H();return Promise.resolve(h.pull?h.pull():h.refresh()).then(function(){return load()}).then(function(){var f=focus&&$(focus);if(f)f.focus()})}
+  function after(t,focus){toast(t);announce(t);var h=H();return Promise.resolve(h.pull?h.pull():h.refresh()).then(function(){return load(true)}).then(function(){var f=focus&&$(focus);if(f)f.focus()})}
   function draw(){
     var box=$("ex-body");if(!box)return;box.textContent="";
     var j=exam("jlpt");

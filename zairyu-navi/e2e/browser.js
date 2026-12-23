@@ -705,8 +705,11 @@ async function step(name, fn) {
     const top = await ex.innerText('#ex-body');
     assert.match(top, /第一次考日语？先看这三点/); assert.match(top, /待核实＝我们还没对照官网核对/); assert.match(top, /不保证考试结果/);
     // 积分自测：换成 N2 合格后（什么都不保存）
-    await ex.selectOption('#ex-ef-lv', 'N2'); await ex.click('[data-k="ex-ef-go"]');
+    // 刚打开应用时整个应用还会再重读一次（index.js 重读路线时叫 ZExams.load）：内容没变就不重画，选了一半的、出来的结果都不丢
+    await ex.selectOption('#ex-ef-lv', 'N2'); await ex.evaluate(() => ZExams.load()); assert.equal(await ex.inputValue('#ex-ef-lv'), 'N2', '重读以后选的级别还在');
+    await ex.click('[data-k="ex-ef-go"]');
     await ex.waitForFunction(() => /现在 \d+ 分，换成 N2 合格后 \d+ 分/.test(document.getElementById('ex-body').innerText), null, { timeout: 5000 });
+    await ex.evaluate(() => ZExams.load()); assert.match(await ex.innerText('#ex-body'), /换成 N2 合格后 \d+ 分/, '重读以后自测的结果还在');
     assert.match(await ex.innerText('#ex-body'), /自测，不是能否获批的判断/);
     const before = /现在 (\d+) 分，换成 N2 合格后 (\d+) 分/.exec(await ex.innerText('#ex-body'));
     assert.equal((await json(`/api/users/${ea.id}`, { headers: eh })).profile.jp, 'n3', '自测不保存');
