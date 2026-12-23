@@ -1,6 +1,6 @@
 // 每年的税务提醒（2026-12-23 负责人决定，docs/handoff/owner-inputs.md）：
 // - 年末调整、住民税只发 7 天前那一封；别的（在留更新的准备、考试、去银行、缴费、真正的期限）照旧三档；
-// - 确定申告：7 天前那封发给所有人，带一般条件、国税厅的页面和“我今年不用申告”；说过不用、或 4-5 在这一次标了完成的，之后的不发；
+// - 确定申告：第一封（2 月 16 日，日子和档见 test/tax-first-mail.test.js；这里的用例多半在 3 月 8 日才打开提醒，当天补第一封）发给所有人，带一般条件、国税厅的页面和“我今年不用申告”；说过不用、或 4-5 在这一次标了完成的，之后的不发；
 // - “今年不用”只管那一次，不用登录、GET 不改、POST 才改，能改回来；旧链接不影响别的年份；
 // - 4-5 标完成按完成日期看是哪一次：3 月 16 日到第二年 3 月 15 日。
 // 邮件不联网，从发件箱里读；时间用假的时钟拨。两种存储都跑（npm run test:pg）。
@@ -173,7 +173,7 @@ test('“我今年不用申告”：GET 不改任何东西，POST 才改；之�
     await s.skip(u, 2027);
     // 过了 3 月 15 日，明年的照常
     s.set('2027-03-16'); assert.match(kk(await rem())[0], /2028年3月15日/);
-    assert.deepEqual(has(await s.days(u, '2028-03-08', '2028-03-16'), /确定申告/), ['2028-03-08', '2028-03-14', '2028-03-15']);
+    assert.deepEqual(has(await s.days(u, '2028-02-14', '2028-03-16'), /确定申告/), ['2028-02-16', '2028-03-14', '2028-03-15']);
     const audit = (await s.store.auditRows()).filter((r) => r.action === 'remind.mute'); assert.equal(audit.length, 3); assert.ok(!JSON.stringify(audit).includes(u.unsub));
   } finally { await s.stop(); }
 });
@@ -260,12 +260,12 @@ test('4-5 标完成（接口和邮件）：这一次的两件都不发；下一�
     const u = await s.user(), done = (on) => s.call('PUT', `/api/users/${u.id}/tasks/4-5/done`, Object.assign({ done: true }, on ? { on } : {}), u.token);
     const plan = async () => (await s.call('GET', `/api/users/${u.id}/plan`, null, u.token)).body.view;
     assert.equal((await done()).status, 200);
-    assert.deepEqual(has(await s.days(u, '2026-10-24', '2026-11-02'), /年末调整|确定申告/), []); assert.deepEqual(has(await s.days(u, '2027-03-07', '2027-03-16'), /确定申告/), []);
+    assert.deepEqual(has(await s.days(u, '2026-10-24', '2026-11-02'), /年末调整|确定申告/), []); assert.deepEqual(has(await s.days(u, '2027-02-14', '2027-03-16'), /确定申告/), []);
     let v = await plan(); assert.equal(v.tax.doneAgain, true); const xp = v.xp;
     assert.deepEqual(has(await s.days(u, '2027-10-24', '2027-11-02'), /年末调整/), ['2027-10-25']);
     s.set('2027-12-10'); assert.equal((await done('2027-12-10')).status, 200);
     v = await plan(); assert.equal(v.tax.doneNow, true); assert.equal(v.tax.doneAgain, false); assert.equal(v.xp, xp, '经验不变');
-    assert.deepEqual(has(await s.days(u, '2028-03-07', '2028-03-16'), /确定申告/), []);
+    assert.deepEqual(has(await s.days(u, '2028-02-14', '2028-03-16'), /确定申告/), []);
     assert.deepEqual(has(await s.days(u, '2028-10-24', '2028-10-26'), /年末调整/), ['2028-10-25']);
   } finally { await s.stop(); }
 });
@@ -324,10 +324,10 @@ test('3 月 16 日到 9 月标 4-5：没有另外写日期的算刚过去的那�
     assert.equal((await done(us[3], { on: '2026-03-16' })).status, 200); assert.equal((await done(us[3], { on: '2026-03-15' })).status, 422, '再上一次的不收'); assert.equal((await done(us[3], { on: '2027-04-11' })).status, 422);
     assert.equal((await done(us[3], { on: '2027-03-15' })).status, 200);
     assert.equal((await s.call('PUT', `/api/users/${us[3].id}/tasks/4-4/done`, { done: true, on: '2027-03-10' }, us[3].token)).status, 422);
-    await s.days(us[0], '2027-10-24', '2027-11-02'); await s.days(us[0], '2028-03-07', '2028-03-16');
+    await s.days(us[0], '2027-10-24', '2027-11-02'); await s.days(us[0], '2028-02-14', '2028-03-16');
     for (const u of us) {
       const l = (await s.mails(u)).filter((m) => m.status === 'sent').map((m) => [new Date(Date.parse(m.sentAt) + 9 * 3600e3).toISOString().slice(0, 10), m.body]);
-      assert.deepEqual(has(l, /年末调整：/), ['2027-10-25']); assert.deepEqual(has(l, /确定申告截止/), ['2028-03-08', '2028-03-14', '2028-03-15']);
+      assert.deepEqual(has(l, /年末调整：/), ['2027-10-25']); assert.deepEqual(has(l, /确定申告截止/), ['2028-02-16', '2028-03-14', '2028-03-15']);
     }
     // 10 月以后没写日期的照旧记今天
     s.set('2028-10-01'); const w = await s.user(); await done(w); assert.equal(await log(w), '2028-10-01');

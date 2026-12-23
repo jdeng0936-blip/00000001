@@ -38,7 +38,8 @@
 // 找回登录（sessions 里 via=recover 的设备）：只有绑了邮箱的账号才会有，绑了的一半找回过 1 到 2 次（绑之后至少一小时）：每次一封验证码（发出去了、用过）、
 //   一封“有新设备登录”的通知；另有 20% 要过一次验证码没有用（只有这种和通知会随机记成失败）。最近 24 小时（加 10 分钟）里的验证码另有 email_challenges 的一行（用过的记着用的时刻；purgeExpired 删过期一天以后的）。
 // 提醒邮件和提醒发送记录（reminder_sends）：只给开着提醒、没退信的账号，用 src/scheduler.js 的 mailableOf 按这个账号现在的数据算出提醒（rkey 和定时任务算的一样）；
-//   “每年”的几件（年末调整、确定申告、住民税）往前一年、两年也算一次（文字不带年份，rkey 一样）；年末调整和住民税只占 7 天前那一档（引擎的 once）。
+//   “每年”的几件（年末调整、确定申告、住民税）往前一年、两年也算一次（文字不带年份，rkey 一样）；年末调整和住民税只占 7 天前那一档（引擎的 once）；
+//   确定申告的第一封（也记成 7 这一档）从 2 月 16 日起占（引擎的 first）。以前几年的也这样造（那时第一封还是 3 月 8 日，只是让表里有各个年份的行）。
 //   4-5 标了完成的，从标的那一刻起，那一次的年末调整和确定申告不再占档（3月16日到9月标的算刚过去的那一次，完成日期记 3月15日，和引擎的 doneDate 一样）；收到确定申告邮件的人里有 --mute 说的那么多，收到以后 3 天内点了
 //   “我今年不用申告”（reminder_mutes 一行、留痕一行），之后那一次不再占档。以前几年的也这样造（那时还没有这个按钮，只是让表里有各个年份的行）。
 // 按“每小时一轮、日本时间 9 点以后才跑”的稳态补出
@@ -169,8 +170,10 @@ function firstRunAt(t) {
   const h = new Date(t + 9 * HOUR).getUTCHours();
   return h < 9 ? jstDay(t) : h < 23 ? Math.ceil(t / HOUR) * HOUR : jstDay(t) + DAY;
 }
+// 一条提醒的第一档从哪天起占（日历日的毫秒数）：带 first 的是那一天，别的是到期前 7 天
+const startOf = (it) => (it.first ? Date.parse(it.first + 'T00:00:00Z') : Date.parse(it.due + 'T00:00:00Z') - 7 * DAY);
 // 一个开着提醒的账号以前每一轮占过的档（见开头“提醒邮件和提醒发送记录”）。list 的每一条可以带 from（这一条最早什么时候算得出来，毫秒）；
-// 这一条从 optInAt 和 from 两者中晚的那一刻以后的第一轮起才占档；带 until 的（标了完成、点了“今年不用”的毫秒）从那一刻起不再占；once 的只占 7 天前那一档。返回 [{ at（那一轮的时刻）, claims: [{ rkey, due, stage, skipped: [档…] }] }]，按时刻排好
+// 这一条从 optInAt 和 from 两者中晚的那一刻以后的第一轮起才占档；带 until 的（标了完成、点了“今年不用”的毫秒）从那一刻起不再占；once 的只占 7 天前那一档；带 first 的（确定申告）第一档从那一天起，别的从 7 天前起。返回 [{ at（那一轮的时刻）, claims: [{ rkey, due, stage, skipped: [档…] }] }]，按时刻排好
 function reminderRuns(list, optInAt, nowMs, spreadMs) {
   const { stageOf } = sched();
   const runs = new Map();
@@ -178,12 +181,12 @@ function reminderRuns(list, optInAt, nowMs, spreadMs) {
   for (const it of list) {
     const firstAt = firstRunAt(it.from > optInAt ? it.from : optInAt), firstDay = jstDay(firstAt);
     const d = Date.parse(it.due + 'T00:00:00Z');
-    const x0 = Math.max(d - 7 * DAY, firstDay);
+    const x0 = Math.max(startOf(it), firstDay);
     if (x0 > d) continue;
     const s0 = stageOf(Math.round((d - x0) / DAY));
     if (it.once && s0 !== 7) continue;
     const claim = (at, c) => { if (it.until == null || at + spreadMs < it.until) put(at, c); };
-    claim(x0 === firstDay ? firstAt : x0, { rkey: it.rkey, due: it.due, dl: it.dl, stage: s0, skipped: [7, 1, 0].filter((s) => s > s0) });
+    claim(x0 === firstDay ? firstAt : x0, { rkey: it.rkey, due: it.due, dl: it.dl, stage: s0, early: d - x0 > 7 * DAY, skipped: [7, 1, 0].filter((s) => s > s0) });
     if (it.once) continue;
     if (s0 === 7) claim(d - DAY, { rkey: it.rkey, due: it.due, dl: it.dl, stage: 1, skipped: [] });
     if (s0 !== 0) claim(d, { rkey: it.rkey, due: it.due, dl: it.dl, stage: 0, skipped: [] });
@@ -195,7 +198,7 @@ function withPastYears(list) {
   const out = list.slice(), seen = new Set(list.map((x) => x.rkey + x.due));
   for (const x of list) {
     if (x.tag !== '每年') continue;
-    for (const k of [1, 2]) { const due = (+x.due.slice(0, 4) - k) + x.due.slice(4); if (!seen.has(x.rkey + due)) { seen.add(x.rkey + due); out.push(Object.assign({}, x, { due, past: true })); } }
+    for (const k of [1, 2]) { const due = (+x.due.slice(0, 4) - k) + x.due.slice(4); if (!seen.has(x.rkey + due)) { seen.add(x.rkey + due); out.push(Object.assign({}, x, { due, past: true }, x.first ? { first: (+x.first.slice(0, 4) - k) + x.first.slice(4) } : {})); } }
   }
   return out;
 }
@@ -204,7 +207,7 @@ const taxCycleOf = (day) => +day.slice(0, 4) + (day.slice(5) <= '03-15' ? 0 : 1)
 // 标完成时记哪一天（和引擎的 doneDate 一样）：4-5 在 3月16日到9月30日标的记刚过去的 3月15日，别的都是当天
 const doneDateOf = (node, day) => (node === '4-5' && day.slice(5) > '03-15' && day.slice(5) < '10-01' ? day.slice(0, 4) + '-03-15' : day);
 // 每条提醒最早什么时候算得出来：engineAt(s) 是只用 s 这一刻以前记下的数据建的引擎。只看会占档的几条（claimed：不看 from 时 reminderRuns 占了档的），
-// 对 times（记下数据的各个时刻，开提醒以后的）里离这几条的到期日不远（到期前 8 天到到期后 1 天，只有这些会影响占档）的每个时刻 s，
+// 对 times（记下数据的各个时刻，开提醒以后的）里离这几条的日子不远（第一档开始前 1 天到到期后 1 天，只有这些会影响占档）的每个时刻 s，
 // s 以前还算不出来的，from 记成 s（时刻从早到晚，留下的是最晚的那个）。往前补的“每年”那几条按 rkey 看（引擎按“现在”算，算出的是今年那一条）。返回建了几个引擎
 function markFrom(full, claimed, times, engineAt, mailableOf) {
   const items = full.filter((x) => claimed.has(x.rkey + '|' + x.due));
@@ -213,7 +216,7 @@ function markFrom(full, claimed, times, engineAt, mailableOf) {
   let built = 0;
   for (const s of times) {
     const rel = [];
-    for (let k = 0; k < items.length; k++) if (s >= dues[k] - 8 * DAY && s <= dues[k] + DAY) rel.push(items[k]);
+    for (let k = 0; k < items.length; k++) if (s >= startOf(items[k]) - DAY && s <= dues[k] + DAY) rel.push(items[k]);
     if (!rel.length) continue;
     const have = new Set(), haveK = new Set();
     for (const y of mailableOf(engineAt(s))) { have.add(y.rkey + '|' + y.due); haveK.add(y.rkey); }
@@ -441,7 +444,7 @@ function genBatch(ctx, from, to) {
           const end = Date.parse(x.due + 'T00:00:00Z') + 15 * HOUR, at = t + 60e3 + Math.floor(ru() * (Math.min(end, t + 3 * DAY) - t - 60e3));
           if (at < nowMs - 1000) { x.until = Math.min(x.until == null ? Infinity : x.until, at); mutes.push({ due: x.due, at }); }
         }
-        for (const run of reminderRuns(full, optInAt, nowMs, spread)) mails.push({ t: run.at, kind: 'reminder', claims: run.claims });
+        for (const run of reminderRuns(full, optInAt, nowMs, spread)) for (const claims of S.mailsOf(run.claims)) mails.push({ t: run.at, kind: 'reminder', claims }); // 分成几封和定时任务一样
       }
       mails.sort((a, b) => a.t - b.t);
     }
@@ -467,7 +470,7 @@ function genBatch(ctx, from, to) {
       push('outbox', [mid, id, m.kind, fresh && !blank ? email : '', m.kind === 'reminder' ? '（合成数据）期限提醒' : m.kind === 'code' ? '（合成数据）验证码' : '（合成数据）通知',
         fresh && !blank ? repeat20 : '', fresh && !blank && m.kind === 'reminder' ? '{"List-Unsubscribe":"<https://example.invalid/u>"}' : null,
         st, st === 'queued' ? 0 : st === 'failed' ? BACKOFF_TRIES : 1, st === 'queued' ? iso(m.t + 60e3) : null, st === 'failed' ? (m.bounced ? '（合成数据）退信' : '（合成数据）发送失败') : st === 'dropped' ? '（合成数据）已关闭提醒' : null, iso(m.t), st === 'sent' ? iso(Math.min(nowMs, m.t + 5000)) : null,
-        m.kind === 'reminder' ? Math.min(...m.claims.map((c) => S.reminderPrio(c.stage, c.dl))) : null]); // 先后和 store.queueReminderMail 算的一样；别的种类空着，按 kind 算
+        m.kind === 'reminder' ? S.mailLane(m.claims).prio : null]); // 先后和 store.queueReminderMail 算的一样；别的种类空着，按 kind 算
       if (m.kind === 'reminder') {
         for (const c of m.claims) {
           push('reminder_sends', [id, c.rkey, c.due, c.stage, st, mid, iso(m.t)]);

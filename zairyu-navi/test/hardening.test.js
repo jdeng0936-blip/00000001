@@ -568,7 +568,7 @@ test('解除邮箱、删除账号之后，库文件的字节里找不到邮箱�
 test('隐私政策和页面上的说明：官方页面的链接是“有的才带”；列出了全部几种邮件；写明提醒邮件不写在留资格的类型', () => {
   const read = (f) => require('./web-source').pageSource(f);
   const privacy = read('privacy.html'), index = read('index.html');
-  assert.match(index, /REMIND_TEXT="[^"]*有官方页面的会带上链接/); assert.doesNotMatch(index, /REMIND_TEXT="[^"]*并带官方页面和退订的链接/);
+  assert.match(index, /REMIND_TEXT="[^;]*有官方页面的会带上链接/); assert.doesNotMatch(index, /REMIND_TEXT="[^;]*并带官方页面和退订的链接/);
   assert.doesNotMatch(privacy, /并带官方页面的链接、打开应用的链接和退订链接/);
   for (const kind of ['验证码', '有新设备登录', '这个邮箱已经绑定过账号', '邮箱已经更换', '邮箱已经解除']) assert.ok(privacy.includes(kind), '隐私政策里应当提到“' + kind + '”这种邮件');
   assert.match(privacy, /不写你的姓名、在留资格的类型/);

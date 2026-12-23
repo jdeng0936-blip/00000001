@@ -174,6 +174,8 @@ test('smtp：TLS 直连，命令顺序正确，账号密码用 AUTH PLAIN（对�
     assert.equal(await refused('DATA', 'daily sending quota exceeded', 'li@example.com'), true);
     assert.equal(await refused('RCPT', 'daily sending quota exceeded', 'li@example.com'), false, '对 RCPT TO 的应答、没有说是策略或流量：只算这一个收件人的事');
     assert.equal(await refused('RCPT', '5.7.1 daily sending quota exceeded', 'li@example.com'), true);
+    // 不收这个收件地址（RCPT TO 的 5xx）的带 rejected；别的步骤被拒绝、限流的不带（src/mailer.js 的 REJECT_KEEP_MS）
+    for (const [at, text, want] of [['RCPT', '5.1.1 user unknown', true], ['AUTH', 'no', false], ['DATA', 'no', false], ['RCPT', '5.7.1 daily sending quota exceeded', false]]) { rejectAt = at; rejectText = text; await assert.rejects(s.send(MAIL), (e) => { assert.equal(!!e.rejected, want, at + text); return true; }); }
     rejectAt = null; rejectText = 'no';
     // 不信任这张证书（没有给 ca）：连接失败，不发任何命令
     const n = sessions.length;

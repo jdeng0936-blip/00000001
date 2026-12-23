@@ -551,7 +551,7 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
       var h=el("h2",null,"开始之前");h.id="consent-h";c.appendChild(h);
       if(gone)c.appendChild(el("p","notice","这台设备上保存的登录已经失效（账号可能已被删除，或在别的设备上被退出了登录）。绑定过邮箱的话，可以用下面的“用邮箱找回”回到原来的账号；否则需要重新开始。"));
       var d0=el("p","lead","在留导航提供手续信息、提醒和找专业人士的渠道，不代办官方文书，也不替你判断个别的在留或税务问题。");d0.id="consent-d";c.appendChild(d0);
-      var ul=el("ul");["你填的情况和办事进度会存在我们的服务器上，用来生成你的路线和提醒。","和助手的对话会发给提供 AI 模型的公司（Anthropic，在美国）处理。最近几轮对话保存在我们的服务器上，可以随时清空。","助手不能替你发咨询。只有你自己核对内容、勾选同意并点了发送，咨询内容才会发给你选的服务商。","我们不收集个人编号、护照号、银行账号和卡号，请不要发给助手或写进咨询；看起来像这类号码的内容会被拦下。","账号只记在这台设备的浏览器里。你可以自愿绑定一个邮箱，换设备或清空浏览器后用它找回账号；绑定后我们会保存这个邮箱地址，并通过邮件服务商给它发验证码和新设备登录通知。绑定后可以另外打开“邮件提醒”（默认关闭），打开后期限前 7 天、前 1 天和当天各发一封邮件，随时可以关掉或退订。","你可以随时在“我的情况”里删除自己的账号和全部数据。"].forEach(function(t){ul.appendChild(el("li",null,t))});c.appendChild(ul);
+      var ul=el("ul");["你填的情况和办事进度会存在我们的服务器上，用来生成你的路线和提醒。","和助手的对话会发给提供 AI 模型的公司（Anthropic，在美国）处理。最近几轮对话保存在我们的服务器上，可以随时清空。","助手不能替你发咨询。只有你自己核对内容、勾选同意并点了发送，咨询内容才会发给你选的服务商。","我们不收集个人编号、护照号、银行账号和卡号，请不要发给助手或写进咨询；看起来像这类号码的内容会被拦下。","账号只记在这台设备的浏览器里。你可以自愿绑定一个邮箱，换设备或清空浏览器后用它找回账号；绑定后我们会保存这个邮箱地址，并通过邮件服务商给它发验证码和新设备登录通知。绑定后可以另外打开“邮件提醒”（默认关闭），打开后一般在期限前 7 天、前 1 天和当天各发一封邮件，随时可以关掉或退订。","你可以随时在“我的情况”里删除自己的账号和全部数据。"].forEach(function(t){ul.appendChild(el("li",null,t))});c.appendChild(ul);
       var pp=el("p");var a1=el("a",null,"使用条款");a1.href="/terms.html";a1.target="_blank";var a2=el("a",null,"隐私政策");a2.href="/privacy.html";a2.target="_blank";pp.appendChild(a1);pp.appendChild(document.createTextNode(" 和 "));pp.appendChild(a2);c.appendChild(pp);
       var bt=el("button","act","同意并开始");bt.type="button";bt.id="consent-ok";
       var msg=el("p","lead");msg.id="consent-msg";msg.setAttribute("role","status");
@@ -637,11 +637,12 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
     return Promise.all([api("GET","/users/"+acct.id+"/email"),api("GET","/users/"+acct.id+"/sessions")]).then(function(r){EM.state=r[0];EM.sessions=Array.isArray(r[1])?r[1]:[];EM.err="";renderAcct()},
       function(e){EM.err="邮箱和登录设备的情况没有读出来："+why(e);renderAcct()});
   }
-  // 邮件提醒的开关（真的会发信）：默认关，绑定了邮箱才能开。“账号和邮箱”和“提醒”页各放一个，是同一个设置。
-  var REMIND_TEXT="邮件提醒：期限前 7 天、前 1 天和当天各发一封到绑定的邮箱（年末调整和住民税这两件每年的事只在 7 天前发一封），邮件里写明是哪件事、哪一天，有官方页面的会带上链接，每封都带退订的链接。默认关闭；随时可以在这里关掉，也可以点邮件里的退订链接（不用登录）";
+  // 邮件提醒的开关：“账号和邮箱”和“提醒”页各一个，是同一个设置
+  var REMIND_WHEN="期限前 7 天、前 1 天和当天各发一封（每年的年末调整和住民税只在 7 天前发一封，确定申告的第一封从 2 月 16 日起发）";
+  var REMIND_TEXT="邮件提醒："+REMIND_WHEN+"到绑定的邮箱，邮件里写明是哪件事、哪一天，有官方页面的会带上链接，每封都带退订的链接。默认关闭；随时可以在这里关掉，也可以点邮件里的退订链接（不用登录）";
   function remindToggle(id){
     var lb=el("label","check"),cb=el("input");cb.type="checkbox";cb.id=id;lb.setAttribute("for",id);cb.checked=!!(EM.state&&EM.state.remindOptIn);
-    lb.appendChild(cb);lb.appendChild(document.createTextNode(REMIND_TEXT));
+    lb.append(cb,REMIND_TEXT);
     cb.onchange=function(){
       var on=cb.checked;cb.disabled=true;
       api("PUT","/users/"+acct.id+"/email/reminders",{on:on}).then(function(r){EM.state.remindOptIn=!!r.remindOptIn;EM.rmsg=r.remindOptIn?"邮件提醒已打开。":"邮件提醒已关闭，不会再发。";renderAcct()},
@@ -649,15 +650,12 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
     };
     return lb;
   }
-  // “提醒”页里的邮件提醒：没绑定邮箱时说明去哪里绑定，绑定了就是开关
   function renderRemMail(){
     var box=$("rm-mail");box.textContent="";box.hidden=!acct||!started||!EM.state;
     if(box.hidden)return;
     box.appendChild(el("h3",null,"邮件提醒"));
-    if(!EM.state.email){var p0=el("p","lead","现在只能打开这一页看提醒。想让期限前 7 天、前 1 天和当天各收到一封邮件，先在“闯关”页“我的情况”里的“账号和邮箱”绑定邮箱，再回到这里打开。");p0.id="rm-mail-state";box.appendChild(p0);return}
-    var p1=el("p","lead",EM.state.remindOptIn?"已打开，发到 "+EM.state.email+"。":"还没有打开。绑定的邮箱是 "+EM.state.email+"。");p1.id="rm-mail-state";box.appendChild(p1);
-    box.appendChild(remindToggle("rm-mail-on"));
-    var m=el("p","lead",EM.rmsg||"");m.id="rm-mail-msg";m.setAttribute("role","status");box.appendChild(m);
+    var S=EM.state,p1=el("p","lead",!S.email?"现在只能打开这一页看提醒。想收到邮件提醒，先在“闯关”页“我的情况”里的“账号和邮箱”绑定邮箱，再回到这里打开。邮件在"+REMIND_WHEN+"。":(S.remindOptIn?"已打开，发到 ":"还没有打开。绑定的邮箱是 ")+S.email+"。");p1.id="rm-mail-state";box.appendChild(p1);if(!S.email)return;
+    var m=el("p","lead",EM.rmsg||"");m.id="rm-mail-msg";m.setAttribute("role","status");box.append(remindToggle("rm-mail-on"),m);
     if(EM.rmsg&&EM.rmsg!==EM.rsaid){EM.rsaid=EM.rmsg;announce(EM.rmsg)}
   }
   function renderAcct(){

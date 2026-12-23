@@ -291,7 +291,7 @@ test('排队等重试期间办完了、退订了、换了邮箱：到时候不�
     const st = async (x) => (await t.app.store.listReminderSends(x.id)).map((r) => r.status).sort();
     assert.deepEqual(await st(a), ['dropped', 'dropped'], '办完了的：记为 dropped');
     assert.deepEqual(await st(b), [], '退订的：没发出去的这一档不记账（再打开提醒时还能排上）'); assert.deepEqual(await st(c), [], '换了邮箱的也一样');
-    assert.deepEqual(await st(d), ['sent', 'sent']);
+    assert.deepEqual(await st(d), ['dropped', 'sent'], '没有写进邮件的那一件不记成发过');
     const rows = (await t.app.store.listOutbox()).filter((m) => m.kind === 'reminder');
     assert.deepEqual(rows.map((m) => m.status).sort(), ['dropped', 'dropped', 'dropped', 'sent']);
     assert.ok(rows.filter((m) => m.status === 'dropped').every((m) => m.body === '' && m.to === ''), '不发的邮件不留正文和地址');

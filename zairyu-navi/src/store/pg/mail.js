@@ -7,6 +7,7 @@
 //   - releaseMail、takeMailSlot、mailProbeDone：② 一条条件 UPDATE。mailThrottled：① 锁住 mail_gate 那一行再看是不是已经停着了。
 //   - mailCheck（发之前最后看一眼）：只读一句。看完到真的发出去之间改的来不及，和原来“prepare 之后马上发”一样，只差几毫秒。
 //   - queueReminderMail：① user_emails 那一行 FOR SHARE（刚退订的不发）+ ③ claimReminder（同一档只排一封）。
+//   - detachReminders：在 markSent、markFailed 的事务里（已经锁了 outbox 那一行），② 条件 UPDATE（只动还在这一封名下、还没发的）。
 //   - claimReminder：③ ON CONFLICT DO NOTHING + rowCount；接过作废的一档是 ② 一条条件 UPDATE。
 //   - setRemindOptIn：② 本来就是一条条件 UPDATE。unsubscribeByToken：① 在一个事务里先锁再改。
 //   - setReminderMute：③ INSERT … ON CONFLICT DO NOTHING + rowCount；要改的几封 ① FOR UPDATE（和 markSent、dropMail 一样先锁 outbox、再动账本）。
@@ -15,7 +16,7 @@
 // 由 src/store-pg.js 的 ops 拼进 o：c 是各块共用的东西（q、one、all、run、o…，见那里）；o 是拼好的整套方法，o.tx(async (t) => …) 的 t 是绑在事务那个连接上的一套。
 // 连接、事务和重试的规则见 src/store-pg.js 开头。
 const crypto = require('node:crypto');
-const { retryMs, CODE_TTL_MS, isoOf, row, lrow, eprow, errow, PRIO_SQL, NOT_DONE_SQL, pickAnySql, staleSql, dueSql, reminderPrio, GATE, throttleNext } = require('../../store-common');
+const { retryMs, CODE_TTL_MS, isoOf, row, lrow, eprow, errow, PRIO_SQL, NOT_DONE_SQL, pickAnySql, staleSql, dueSql, mailLane, GATE, throttleNext } = require('../../store-common');
 
 module.exports = function mailArea(c) {
   const { o, q, one, all, run, clock, now, insertOutbox, ownClock } = c;
@@ -51,23 +52,25 @@ module.exports = function mailArea(c) {
       return (await all('SELECT user_id FROM user_emails WHERE remind_opt_in_at IS NOT NULL AND bounced_at IS NULL AND user_id>$1 ORDER BY user_id LIMIT $2', [String(after || ''), Math.max(1, Math.min(5000, limit | 0))])).map((r) => r.user_id);
     },
     // 一批账号建规则引擎要的数据：每张表一条 = ANY($1) 的语句（排序和逐个取的一样，seq 对应 SQLite 的 rowid），不在一个事务里（和逐个取一样，各读各的）
-    async reminderStates(ids) {
+    // from：账本（sends）只读到期日在这一天以后的（主键 user_id, rkey, due, stage：按账号找，到期日在索引里就筛掉了）
+    async reminderStates(ids, from) {
       const asked = ids.map(String);
       ids = [...new Set(asked)];
       const by = (rows, map) => { const m = new Map(); for (const r of rows) { const k = r.user_id; if (!m.has(k)) m.set(k, []); m.get(k).push(map(r)); } return m; };
       const strip = ({ user_id, ...r }) => r;
-      const [u, ev, dl, lg, ep, er, mu] = await Promise.all([
+      const [u, ev, dl, lg, ep, er, mu, se] = await Promise.all([
         all('SELECT * FROM users WHERE id = ANY($1::text[])', [ids]),
         all('SELECT user_id, id, type, date, note, done_on AS "doneOn" FROM events WHERE user_id = ANY($1::text[]) ORDER BY user_id, date, seq', [ids]),
         all('SELECT user_id, node_id AS "nodeId", done_on AS "doneOn", due_on AS "dueOn" FROM done_log WHERE user_id = ANY($1::text[]) ORDER BY user_id, node_id', [ids]),
         all('SELECT * FROM ledger_items WHERE user_id = ANY($1::text[]) ORDER BY user_id, kind, period', [ids]),
         all('SELECT * FROM exam_plans WHERE user_id = ANY($1::text[]) ORDER BY user_id, created_at, id', [ids]),
         all('SELECT * FROM exam_results WHERE user_id = ANY($1::text[]) ORDER BY user_id, COALESCE(taken_on, substr(created_at,1,10)), created_at, seq', [ids]),
-        all('SELECT user_id, topic, due FROM reminder_mutes WHERE user_id = ANY($1::text[]) ORDER BY user_id, due, topic', [ids])
+        all('SELECT user_id, topic, due FROM reminder_mutes WHERE user_id = ANY($1::text[]) ORDER BY user_id, due, topic', [ids]),
+        all('SELECT user_id, rkey, due, stage, status FROM reminder_sends WHERE user_id = ANY($1::text[]) AND due>=$2 ORDER BY user_id, rkey, due, stage', [ids, String(from || '')])
       ]);
       const users = new Map(u.map((x) => [x.id, row(x)]));
-      const events = by(ev, strip), doneLog = by(dl, strip), ledger = by(lg, lrow), plans = by(ep, eprow), results = by(er, errow), mutes = by(mu, strip);
-      return asked.map((id) => users.has(id) ? { user: users.get(id), events: events.get(id) || [], doneLog: doneLog.get(id) || [], ledger: ledger.get(id) || [], examPlans: plans.get(id) || [], examResults: results.get(id) || [], mutes: mutes.get(id) || [] } : null);
+      const events = by(ev, strip), doneLog = by(dl, strip), ledger = by(lg, lrow), plans = by(ep, eprow), results = by(er, errow), mutes = by(mu, strip), sends = by(se, strip);
+      return asked.map((id) => users.has(id) ? { user: users.get(id), events: events.get(id) || [], doneLog: doneLog.get(id) || [], ledger: ledger.get(id) || [], examPlans: plans.get(id) || [], examResults: results.get(id) || [], mutes: mutes.get(id) || [], sends: sends.get(id) || [] } : null);
     },
     async remindTarget(userId) {
       const r = await one('SELECT email, unsub_token FROM user_emails WHERE user_id=$1 AND remind_opt_in_at IS NOT NULL AND bounced_at IS NULL', [userId]);
@@ -82,6 +85,9 @@ module.exports = function mailArea(c) {
       for (const it of items) await q('UPDATE reminder_sends SET outbox_id=$1 WHERE user_id=$2 AND rkey=$3 AND due=$4 AND stage=$5', [outboxId, userId, it.rkey, it.due, it.stage]);
     },
     async remindersOfMail(outboxId) { return all('SELECT rkey, due, stage FROM reminder_sends WHERE outbox_id=$1 ORDER BY seq', [outboxId]); },
+    async detachReminders(outboxId, rows) {
+      for (const r of rows) await q("UPDATE reminder_sends SET status='dropped', outbox_id=NULL WHERE outbox_id=$1 AND rkey=$2 AND due=$3 AND stage=$4 AND status='queued'", [outboxId, r.rkey, r.due, r.stage]);
+    },
     async listReminderSends(userId) { return all('SELECT rkey, due, stage, status, outbox_id AS "outboxId" FROM reminder_sends WHERE user_id=$1 ORDER BY due, stage DESC, rkey', [userId]); },
     async dropReminderMails(userId, why) {
       for (const r of await all("SELECT id FROM outbox WHERE user_id=$1 AND kind='reminder' AND status NOT IN ('sent','failed','dropped') ORDER BY seq", [userId])) {
@@ -121,7 +127,7 @@ module.exports = function mailArea(c) {
     // ---- 发件箱 ----
     async enqueueMail(m) {
       const id = crypto.randomUUID();
-      await insertOutbox(id, m.userId || null, m.kind, m.to, m.subject, m.body, m.headers ? JSON.stringify(m.headers) : null, now(), m.prio);
+      await insertOutbox(id, m.userId || null, m.kind, m.to, m.subject, m.body, m.headers ? JSON.stringify(m.headers) : null, m.aheadMs ? isoOf(clock() - m.aheadMs) : now(), m.prio);
       return id;
     },
     async enqueuePad() {
@@ -147,18 +153,19 @@ module.exports = function mailArea(c) {
     // 取出一封到时间该发的邮件并把下次重试时间推后 leaseMs。一条语句占下：别的进程正锁着的跳过（SKIP LOCKED），不会两个进程占到同一封。
     // 先后（prio 的每一档一个子查询，前一档有就不执行后面的）、maxPrio、lease 见 SQLite 那边。每个子查询都是在 outbox_lane 上取第一行，
     // 不写 status='queued'（写了可能改用 outbox_due，积压几十万封时每占一封要把排队的全看一遍，src/pg/009_outbox_lanes.sql）。
+    // was：占之前的 next_try_at（RETURNING 里的子查询看到的是这条语句开始时的那一版），没发时还回去用（releaseMail）。
     // 外层只写 id=…：到没到时间、是不是还在排队在里面锁住那一行时已经看过了（锁到的是最新的一版）。外层再写一遍 next_try_at<=… 的话，
     // 统计信息还是旧的时候规划器会用那个条件去找，36 万封积压时每占一封 0.35 秒（docs/loadtest-2026-12.md 第 9 节）
     async claimNext(leaseMs, maxPrio) {
       await o.dropStaleCodes();
       const ts = now(), later = isoOf(clock() + (leaseMs || 10 * 60 * 1000));
       const r = await one('UPDATE outbox SET next_try_at=$2 WHERE id=' + pickAnySql(maxPrio, '$1', 'seq', ' FOR UPDATE SKIP LOCKED') + ' ' +
-        'RETURNING id, user_id AS "userId", kind, to_addr AS "to", subject, body, headers, created_at AS "createdAt", ' + PRIO_SQL + ' AS prio', [ts, later]);
+        'RETURNING id, user_id AS "userId", kind, to_addr AS "to", subject, body, headers, created_at AS "createdAt", ' + PRIO_SQL + ' AS prio, (SELECT w.next_try_at FROM outbox w WHERE w.id=outbox.id) AS was', [ts, later]);
       return r ? Object.assign(r, { headers: r.headers ? JSON.parse(r.headers) : null, lease: later }) : null;
     },
     // 占下了但没有发的还回去（SQLite 那边有说明）：一条条件 UPDATE，只还自己占的。COALESCE 是为了只按主键找，不让规划器去翻 next_try_at 的索引
     async releaseMail(id, lease, w) {
-      const at = w && w.afterMs != null ? isoOf(clock() + w.afterMs) : null;
+      const at = w && w.afterMs != null ? isoOf(clock() + w.afterMs) : (w && w.at) || null;
       return (await run("UPDATE outbox SET next_try_at=COALESCE($1, created_at), last_error=COALESCE($2, last_error) WHERE id=$3 AND status NOT IN ('sent','failed','dropped') AND COALESCE(next_try_at,'')=$4", [at, w && w.why ? String(w.why).slice(0, 300) : null, id, lease])) === 1;
     },
     // ---- 发信的闸（mail_gate；参数、返回值和规则见 SQLite 那边和 src/store-common.js 的 GATE） ----
@@ -197,11 +204,12 @@ module.exports = function mailArea(c) {
     async mailProbeDone(sent, token) {
       await q('UPDATE mail_gate SET paused_until_us=0' + (sent ? ', streak=0, resumed_us=' + gateUs() : '') + ' WHERE id=1 AND streak>0 AND paused_until_us=$1', [token]);
     },
-    async markSent(id, blankCode) {
+    async markSent(id, blankCode, left) {
       await o.tx(async (t) => {
         const r = await t._one('SELECT kind FROM outbox WHERE id=$1 FOR UPDATE', [id]);
         const blank = r && (r.kind === 'last' || (blankCode && r.kind === 'code'));
         await t._q("UPDATE outbox SET status='sent', sent_at=$1, tries=tries+1, next_try_at=NULL, last_error=NULL" + (blank ? ", body='', to_addr=''" : '') + ' WHERE id=$2', [now(), id]);
+        if (left) await t.detachReminders(id, left);
         await t._q("UPDATE reminder_sends SET status='sent' WHERE outbox_id=$1", [id]);
       });
     },
@@ -218,6 +226,7 @@ module.exports = function mailArea(c) {
         const r = await t._one('SELECT tries, kind, status FROM outbox WHERE id=$1 FOR UPDATE', [id]); if (!r || r.status !== 'queued') return;
         const tries = r.tries + 1, wait = retryMs(tries, clock(), opt && opt.keepUntil), giveUp = wait == null;
         await t._q('UPDATE outbox SET status=$1, tries=$2, next_try_at=$3, last_error=$4 WHERE id=$5', [giveUp ? 'failed' : 'queued', tries, giveUp ? null : isoOf(clock() + wait), String(err).slice(0, 300), id]);
+        if (giveUp && opt && opt.left) await t.detachReminders(id, opt.left);
         if (giveUp) await t._q("UPDATE reminder_sends SET status='failed' WHERE outbox_id=$1", [id]);
         if (giveUp && (r.kind === 'code' || r.kind === 'last')) await t._q("UPDATE outbox SET body='', to_addr='', headers=NULL WHERE id=$1", [id]);
       });
@@ -240,7 +249,7 @@ module.exports = function mailArea(c) {
         }
         if (!fresh.length) return 0;
         const m = mailFor(fresh, target);
-        await t.attachReminders(userId, fresh, await t.enqueueMail({ userId, kind: 'reminder', to: target.email, subject: m.subject, body: m.body, headers: m.headers, prio: Math.min(...fresh.map((it) => reminderPrio(it.stage, it.dl))) }));
+        await t.attachReminders(userId, fresh, await t.enqueueMail({ userId, kind: 'reminder', to: target.email, subject: m.subject, body: m.body, headers: m.headers, ...mailLane(fresh) }));
         return fresh.length;
       });
     },

@@ -55,6 +55,9 @@ function smtpData(message) {
 
 // 对方说“太快了”（限流）：抛出的错误带 throttled，说了等多久的带 retryAfterMs。deliverOutbox 收到后让所有进程一起停一会儿，这一封不算试过。
 const throttled = (msg, retryAfterMs) => Object.assign(new Error(msg), { throttled: true, retryAfterMs: retryAfterMs == null || !Number.isFinite(retryAfterMs) ? null : Math.max(0, retryAfterMs) });
+// 对方不收这个地址（HTTP 400、422，SMTP 对 RCPT TO 答 5xx）：抛出的错误带 rejected。地址的问题多半等不好，deliverOutbox 不为它一直试到 keepUntil。
+// 401、403 这类是账号、密钥的问题，等我们改好就能发，不算
+const rejected = (msg) => Object.assign(new Error(msg), { rejected: true });
 // Retry-After：秒数，或一个时刻（HTTP 日期）。看不懂的当没说
 const retryAfterOf = (v, nowMs) => {
   v = String(v || '').trim();
@@ -95,6 +98,7 @@ function httpSender(cfg) {
       // 429，或 503 而且说了等多久：对方嫌太快
       const after = r.headers.get('retry-after');
       if (r.status === 429 || (r.status === 503 && after)) throw throttled('邮件接口返回 ' + r.status + '（太快了）', retryAfterOf(after));
+      if (r.status === 400 || r.status === 422) throw rejected('邮件接口返回 ' + r.status);
       if (!r.ok) throw new Error('邮件接口返回 ' + r.status);
       let id; try { id = JSON.parse(text).id; } catch (e) { /* 对方没有返回 JSON，不要紧 */ }
       return typeof id === 'string' ? { id } : {};
@@ -151,7 +155,7 @@ function smtpSender(cfg) {
             const code = +line.slice(0, 3);
             if (code !== steps[step][0]) {
               const msg = 'SMTP 第 ' + (step + 1) + ' 步被拒绝：' + line.slice(0, 120);
-              return finish(smtpThrottled(lines.join(' '), { to: rcpt, rcpt: step === rcptStep }) ? throttled(msg) : new Error(msg));
+              return finish(smtpThrottled(lines.join(' '), { to: rcpt, rcpt: step === rcptStep }) ? throttled(msg) : step === rcptStep && code >= 500 ? rejected(msg) : new Error(msg));
             }
             sock.write(steps[step][1](lines)); step++;
             if (step === steps.length) { accepted = true; sock.setTimeout(2000); } // QUIT 已发出：等对方说再见，等不到也不算失败
@@ -208,18 +212,24 @@ const SIGN = '\n\n—— 在留导航\n这是系统自动发出的邮件，请�
 const jst = (ms) => new Date(ms + 9 * 60 * 60 * 1000).toISOString().slice(0, 16).replace('T', ' ') + '（日本时间）';
 // YYYY-MM-DD 写成“2026年12月4日”。提醒的到期日是日本时间的日历日，直接按文字拆，不经过时区换算。
 const cnDate = (ymd) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd); return m ? m[1] + '年' + (+m[2]) + '月' + (+m[3]) + '日' : String(ymd); };
-// 真正的期限写“到期”；只是该留意、该开始准备的日子（在留更新的准备、入境满 6 个月去银行、住民税缴款单这类）不写“到期”
-const leftText = (n, dl) => (n === 0 ? '今天' : n === 1 ? '明天' : '还有 ' + n + ' 天') + (dl && n <= 1 ? '到期' : '');
+// 真正的期限写“到期”；只是该留意、该开始准备的日子（在留更新的准备、入境满 6 个月去银行、住民税缴款单这类）不写“到期”。
+// mark：这一封里两种都有，还有几天的期限也写“到期”（“还有 4 天到期”），不然按开头那句话它就成了“该留意的日子”
+const leftText = (n, dl, mark) => (n === 0 ? '今天' : n === 1 ? '明天' : '还有 ' + n + ' 天') + (dl && (mark || n <= 1) ? '到期' : '');
 // 依据里的链接只接受 https 开头、没有空白的地址（和网页上的规则一样）
 const okUrl = (u) => typeof u === 'string' && /^https:\/\/\S+$/.test(u);
-// 确定申告那一条下面的说明（2026-12-23 负责人决定：7 天前那封发给所有人，写清哪些情况要申告）。只照抄 4-5 里已核实的一般条件（引擎的 filingInfo），
-// 不说收件人要不要申告；没有核实的行不带，一行都没有时只留国税厅的页面。skipUrl：不用登录的“我今年不用申告”（src/server.js 的 /api/tax-skip）
+// 确定申告那一条下面的说明（2026-12-23 负责人决定：第一封发给所有人，写清哪些情况要申告；同一天又定第一封在 2 月 16 日发）。只照抄 4-5 里已核实的一般条件（引擎的 filingInfo），
+// 不说收件人要不要申告；没有核实的行不带，一行都没有时只留国税厅的页面。skipUrl：不用登录的“我今年不用申告”（src/server.js 的 /api/tax-skip）。
+// first：第一封，写明后面还有哪两封、怎么就不再发（src/scheduler.js 的 itemsOf；前一天、当天那两封不带）
 function filingLines(x) {
   const y = +x.due.slice(0, 4) - 1, f = x.filing, l = ['   说的是 ' + y + ' 年 1 月到 12 月的收入（' + y + ' 年分）。你要不要申告，我们不判断。'];
   if (f.rows.length) l.push('   下面是资料里的一般条件，说的是领工资的人；只列了常见的几种，全部情形看国税厅的页面：', ...f.rows.map((r) => '   ・' + r.key + '：' + r.text));
   l.push('   自己做生意、领年金等情况，条件不一样。拿不准的，请问税务署或税理士。');
   const src = f.src.filter((s) => okUrl(s.url));
   if (src.length) l.push('   依据：', ...src.flatMap((s) => ['   ' + s.title, '   ' + s.url]));
+  if (x.first) {
+    const md = (ms) => { const d = new Date(ms); return (d.getUTCMonth() + 1) + '月' + d.getUTCDate() + '日'; }, due = Date.parse(x.due + 'T00:00:00Z');
+    l.push('', '   这件事后面还有两封邮件，' + md(due - 24 * 60 * 60 * 1000) + '和' + md(due) + '各一封。选了“我今年不用申告”，或者办完以后在应用里把任务“年末调整和确定申告”标成已完成的，就不再发。');
+  }
   if (x.skipUrl) l.push('', '   我今年不用申告，别再提醒这件事（不用登录，打开后还要点一次确认；只管 ' + y + ' 年分这一次，可以改回来，别的提醒不受影响）：', '   ' + x.skipUrl);
   return l;
 }
@@ -228,16 +238,16 @@ function doneText(items) {
   if (items.every((x) => x.note)) return '查看全部提醒';
   return '查看全部提醒、把办完的事标成已完成（标了以后不再提醒' + (items.some((x) => x.again && !x.note) ? '；年末调整和确定申告标了只停这一次，下一次到时候还会提醒' : '') + (items.some((x) => x.note) ? '；住民税除外' : '') + '）';
 }
-// 提醒邮件。items：[{ due: 'YYYY-MM-DD', daysLeft, txt, src, dl }]（按日期排好；dl 为真的是期限，其余是该留意的日子）；appUrl：应用的地址；unsubUrl：这位用户的退订链接。
+// 提醒邮件。items：[{ due: 'YYYY-MM-DD', daysLeft, txt, src, dl, early }]（按日期排好；dl 为真的是期限，其余是该留意的日子；early 是离期限超过 7 天的第一封，单独一封，不能说成“快到期”）；appUrl：应用的地址；unsubUrl：这位用户的退订链接。
 // 带 filing 的（确定申告）下面多一段一般条件和“我今年不用申告”的链接（filingLines）。
 // 邮件里只有：日期、还有几天、这件事的说明、依据的链接（规则里有的才带）、应用的链接、退订链接。不写姓名、在留资格的类型、账号编号，也不写别的提醒。
 // 事件期限的说明用的是不分在留资格的写法（引擎规则里的 mail），所以从邮件的文字看不出收件人是哪种在留资格。
 function reminderMail(items, appUrl, unsubUrl) {
-  const n = items.length, soon = Math.min.apply(null, items.map((x) => x.daysLeft)), allDl = items.every((x) => x.dl);
-  // 这一封里全是期限才说“到期”；混着别的日子就说“要留意”
-  const subject = '【在留导航】' + (!allDl ? '有 ' + n + ' 件事要留意' : soon === 0 ? '有 ' + n + ' 件事今天到期' : soon === 1 ? '有 ' + n + ' 件事明天到期' : '有 ' + n + ' 件事快到期限');
+  const n = items.length, soon = Math.min.apply(null, items.map((x) => x.daysLeft)), early = items.every((x) => x.early), allDl = items.every((x) => x.dl && !x.early);
+  // 这一封里全是快到的期限才说“到期”；混着别的日子、或者离期限还早的（early）就说“要留意”。标题里从来不写是哪件事
+  const subject = '【在留导航】有 ' + n + ' 件事' + (!allDl ? '要留意' : soon === 0 ? '今天到期' : soon === 1 ? '明天到期' : '快到期限');
   const blocks = items.map((x, i) => {
-    const lines = [(i + 1) + '. ' + cnDate(x.due) + '（' + leftText(x.daysLeft, x.dl) + '）', '   ' + x.txt];
+    const lines = [(i + 1) + '. ' + cnDate(x.due) + '（' + leftText(x.daysLeft, x.dl, !early && !allDl) + '）', '   ' + x.txt];
     const s = x.src;
     if (s && okUrl(s.url)) { lines.push('   依据：' + s.law + '（' + s.title + '）', '   ' + s.url); }
     for (const m of (s && Array.isArray(s.more) ? s.more : [])) if (okUrl(m.url)) lines.push('   ' + m.title, '   ' + m.url);
@@ -245,7 +255,7 @@ function reminderMail(items, appUrl, unsubUrl) {
     if (x.filing) lines.push(...filingLines(x));
     return lines.join('\n');
   });
-  const text = '你在在留导航里打开了邮件提醒。' + (allDl ? '下面的事快到期限了：' : '下面的事到了该留意的日子（写着“到期”的是期限，其余是该开始办或该留意的日子）：') + '\n\n' + blocks.join('\n\n') +
+  const text = '你在在留导航里打开了邮件提醒。' + (early ? '下面这件事离期限还有一段时间，先提醒一次，要办的人可以早点准备：' : allDl ? '下面的事快到期限了：' : '下面的事到了该留意的日子（写着“到期”的是期限，其余是该开始办或该留意的日子）：') + '\n\n' + blocks.join('\n\n') +
     '\n\n' + doneText(items) + '：\n' + appUrl + '/#reminders' +
     '\n\n日期是按你填的情况推算的，只供参考，不是针对你个人情况的意见；期限以官署的通知和说明为准。邮件可能晚到或收不到，请不要只靠邮件记期限。' +
     '\n\n不想再收到提醒邮件：打开下面的链接点“退订”，不用登录；也可以在应用的“账号和邮箱”里关掉。\n' + unsubUrl + SIGN;
@@ -322,6 +332,7 @@ const scrub = (e) => String(e && e.message ? e.message : e).replace(/[^\s<>"(),;
 // 多记两次，还不行就留着（占的时间过了会重发，“至少发一次”）。
 // 还要停很久的话这一轮就结束（结果里有 paused，没有 more，不会马上再来一轮），下一分钟再看；排了 24 小时还在被限流的邮件按普通的失败算，不会永远转下去。
 // opts.prepare(row)：发之前再看一眼（提醒邮件用；可以返回 Promise）。返回 null 表示不该发了，这封记为 dropped；返回 { subject, text, headers } 则按它发（另带 keepUntil 的：重试都用完了也不放弃，到那一刻为止每 12 小时再试）；
+// missed（{ late, last } 或 null）：照发，但有几条排得太久、过了日子没写进去，发出以后和下面的 late 一样算一封。
 // 返回 { late: true, last } 表示本来该发、排得太久过了日子（last：以后也没有别的一档了）：也记为 dropped，另外算在结果的 late 里，一轮写一行 mail.late（docs/ops.md 12.10）。
 // opts.concurrency、opts.ratePerSec：见 mailConfig；不给就是一封一封地发、不限速（测试和本地开发）。
 // opts.maxPrio：只发到这一档为止（网页进程请求之后马上发的那一次只发最急的，不去碰积压的提醒）。
@@ -334,6 +345,10 @@ const PAUSE_WAIT_MS = 30 * 1000; // 停得比这个短就在这一轮里等
 const RECHECK_MS = 1000; // prepare 之后等得比这个久，发之前再做一次
 const jstDay = (ms) => Math.floor((ms + 9 * 60 * 60 * 1000) / (24 * 60 * 60 * 1000));
 const THROTTLE_GIVE_UP_MS = 24 * 60 * 60 * 1000;
+// 对方不收这个地址的（错误带 rejected），keepUntil 最多算到排进来 3 天：地址真的坏了，2 月 16 日那封不会一直试到 3 月 13 日；对方一时认错的，坏一两天也还等得到
+const REJECT_KEEP_MS = 3 * 24 * 60 * 60 * 1000;
+// 提醒的 prepare 自己出错（读库超时、断线）：和发信商无关，这时也不知道 keepUntil。平常的重试已经用完的不因此放弃，照样每 12 小时再试；最多到排进来 30 天，过了日子的 prepare 自己会丢掉
+const PREPARE_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 // 每种发件方式最近发一封最急的邮件平均要多久：占位行也占这么久的位置，后面排着的验证码不会因为前面是占位行就快一些
 const urgentMs = new WeakMap();
 async function deliverOutbox(store, sender, opts) {
@@ -374,21 +389,22 @@ async function deliverOutbox(store, sender, opts) {
   const quiet = async (fn) => { try { await fn(); } catch (e) { /* 库还是不行：占的时间过了自然会有人接手 */ } };
   const one = async (row) => {
     const urgent = row.prio === PRIO.urgent, pad = row.kind === 'pad', c0 = now();
-    let g = null, m = null, at = 0, accepted = false, saved = row, keepUntil = 0;
+    let g = null, m = null, at = 0, accepted = false, saved = row, keepUntil = 0, left = null, missed = null;
     // 手上这一封是停完以后去试的、又没有真的去试：让下一封去试
     const giveBack = async () => { const t = g && g.probe ? g.token : 0; g = null; if (t) await store.mailProbeDone(false, t); };
-    const fail = async (e) => { done.delete(row.id); await store.markFailed(row.id, scrub(e), { keepUntil }); r.failed++; }; // done：到了重试的时间，在同一轮里就可以再试
+    const fail = async (e, keep) => { done.delete(row.id); await store.markFailed(row.id, scrub(e), { keepUntil: keep == null ? keepUntil : keep, left }); r.failed++; }; // done：到了重试的时间，在同一轮里就可以再试
+    const age = (ms) => Date.parse(row.createdAt) + ms, countLate = (x) => { if (x) { extra.late++; if (x.last) extra.last++; } };
     const drop = async (why) => { await store.dropMail(row.id, why); r.dropped++; return false; };
     // 按眼下的情况准备好要发的 m。返回 false 表示不发了（已经记好）
     const ready = async () => {
       at = now(); m = { id: row.id, to: row.to, subject: row.subject, text: row.body, headers: row.headers || undefined };
       if (!prepare) return true;
       let p;
-      try { p = await prepare(row); } catch (e) { await fail(e); return false; } // 可以是异步的（billing、notifier、scheduler 的 prepare 都要读库）
+      try { p = await prepare(row); } catch (e) { await fail(e, row.kind === 'reminder' ? age(PREPARE_KEEP_MS) : 0); return false; } // 可以是异步的（billing、notifier、scheduler 的 prepare 都要读库）
       if (p === null) return drop('发之前已不需要');
-      if (p && p.late) { extra.late++; if (p.last) extra.last++; return drop('排得太久，过了日子'); }
+      if (p && p.late) { countLate(p); return drop('排得太久，过了日子'); }
       if (p) {
-        keepUntil = p.keepUntil || 0;
+        keepUntil = p.keepUntil || 0; left = p.left || null; missed = p.missed || null;
         m = { id: row.id, to: row.to, subject: p.subject, text: p.text, headers: p.headers || undefined };
         if (p.subject !== saved.subject || p.text !== saved.body) { await store.updateMail(row.id, { subject: p.subject, body: p.text, headers: p.headers }); saved = { subject: p.subject, body: p.text }; }
       }
@@ -401,7 +417,7 @@ async function deliverOutbox(store, sender, opts) {
         g = await (urgent ? slot(true) : bulkSlot());
         // 等得太久、占的时间过了一半：不冒险发（可能快有别人接手了），放回去重新占
         if (g && now() - c0 > lease / 2) await giveBack();
-        if (!g) { await store.releaseMail(row.id, row.lease); done.delete(row.id); return false; }
+        if (!g) { await store.releaseMail(row.id, row.lease, { at: row.was }); done.delete(row.id); return false; }
         if (m && (now() - at > RECHECK_MS || jstDay(now()) !== jstDay(at)) && !await ready()) { await giveBack(); return false; }
         const c = await store.mailCheck(row.id, row.lease, g.token);
         if (!c.mine) { await giveBack(); r.dropped++; return false; } // 等的时候退订了、删号了：store 那边已经作废
@@ -420,8 +436,8 @@ async function deliverOutbox(store, sender, opts) {
       try { await sender.send(m); accepted = true; } catch (e) { bad = e || new Error('发送失败'); }
       if (accepted) {
         if (urgent && !sender.dev) { const ms = Date.now() - s0, was = urgentMs.get(sender); urgentMs.set(sender, was == null ? ms : Math.round(was * 0.8 + ms * 0.2)); }
-        for (let i = 0; ; i++) { try { await store.markSent(row.id, !sender.dev); break; } catch (e) { if (i >= 2) throw e; await wait(200 * (i + 1)); } }
-        r.sent++;
+        for (let i = 0; ; i++) { try { await store.markSent(row.id, !sender.dev, left); break; } catch (e) { if (i >= 2) throw e; await wait(200 * (i + 1)); } }
+        r.sent++; countLate(missed);
       } else if (bad.throttled && !sender.dev) {
         const p = await store.mailThrottled({ id: row.id, retryAfterMs: bad.retryAfterMs, token: g ? g.token : 0, ratePerSec: rate });
         extra.throttled++;
@@ -431,13 +447,13 @@ async function deliverOutbox(store, sender, opts) {
           if (now() - Date.parse(row.createdAt) < THROTTLE_GIVE_UP_MS) { done.delete(row.id); await store.releaseMail(row.id, row.lease, { afterMs: p.retryMs, why: scrub(bad) }); return; }
         }
         await fail(bad);
-      } else await fail(bad);
+      } else await fail(bad, bad.rejected ? Math.min(keepUntil, age(REJECT_KEEP_MS)) : keepUntil);
       // 对方没有再说太快（发成了，或者是别的错）：放开
       if (g && g.probe) { const t = g.token; g = null; await store.mailProbeDone(true, t); log({ msg: 'mail.resumed' }); }
     } catch (e) { // 读写库出错
       done.delete(row.id);
       await quiet(giveBack);
-      if (!accepted) await quiet(() => store.releaseMail(row.id, row.lease));
+      if (!accepted) await quiet(() => store.releaseMail(row.id, row.lease, { at: row.was }));
       throw e;
     }
   };
@@ -452,7 +468,7 @@ async function deliverOutbox(store, sender, opts) {
         if (!row) { if (!flying.size) return; await new Promise((ok) => parked.push(ok)); continue; }
         if (flying.has(row.id)) continue; // 另一个循环还在发，占的时间过了：不发第二次
         if (done.has(row.id)) return; // 同一封在一轮里不发第二次
-        if (end || err) { await store.releaseMail(row.id, row.lease); return; }
+        if (end || err) { await store.releaseMail(row.id, row.lease, { at: row.was }); return; }
         started++; flying.add(row.id); done.add(row.id);
         if (parked.length) parked.shift()();
         try { await one(row); } finally { flying.delete(row.id); }

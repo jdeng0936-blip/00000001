@@ -106,13 +106,14 @@ const JOBS = [
   ['提醒：一页的考试计划', 'SELECT * FROM exam_plans WHERE user_id = ANY($1::text[]) ORDER BY user_id, created_at, id', ['pageIds']],
   ['提醒：一页的考试成绩', 'SELECT * FROM exam_results WHERE user_id = ANY($1::text[]) ORDER BY user_id, COALESCE(taken_on, substr(created_at,1,10)), created_at, seq', ['pageIds']],
   ['提醒：一页的“今年不用”', 'SELECT user_id, topic, due FROM reminder_mutes WHERE user_id = ANY($1::text[]) ORDER BY user_id, due, topic', ['pageIds']],
+  ['提醒：一页已经占过的档', 'SELECT user_id, rkey, due, stage, status FROM reminder_sends WHERE user_id = ANY($1::text[]) AND due>=$2 ORDER BY user_id, rkey, due, stage', ['pageIds', 'today']],
   // 新咨询通知（notifier.runOnce → store.dueNotices）
   ['通知：到时间的新咨询通知', "SELECT n.provider_id AS \"providerId\", n.pending_since AS \"pendingSince\" FROM provider_notices n WHERE n.pending_since IS NOT NULL AND n.pending_since<=$1 AND (n.last_sent_at IS NULL OR n.last_sent_at<=$2) AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.id=n.outbox_id AND o.status NOT IN ('sent','failed','dropped')) ORDER BY n.seq", ['fiveMinAgoIso', 'hourAgoIso']],
   // 展示费（billing.runOnce）
   ['展示费：要收费的服务商', "SELECT p.id, p.category FROM providers p JOIN provider_meta m ON m.provider_id=p.id WHERE p.active=1 AND (m.source='legacy' OR (m.source='apply' AND m.claimed_at IS NOT NULL)) ORDER BY p.created_at, p.seq", []],
   ['展示费：已开出的账单', "SELECT * FROM invoices WHERE status=$1 ORDER BY period DESC, issued_at DESC, seq", ['issued']],
   // 发件箱（deliverOutbox → store.claimNext）：整句
-  ['发件箱：占一封', 'UPDATE outbox SET next_try_at=$2 WHERE id=' + pickAnySql(null, '$1', 'seq', ' FOR UPDATE SKIP LOCKED') + ' RETURNING id', ['nowIso', 'tenMinLaterIso']],
+  ['发件箱：占一封', 'UPDATE outbox SET next_try_at=$2 WHERE id=' + pickAnySql(null, '$1', 'seq', ' FOR UPDATE SKIP LOCKED') + ' RETURNING id, (SELECT w.next_try_at FROM outbox w WHERE w.id=outbox.id) AS was', ['nowIso', 'tenMinLaterIso']],
   ['发件箱：有没有过期的验证码和占位行', 'SELECT id FROM outbox WHERE ' + staleSql('$1') + ' ORDER BY created_at LIMIT 1', ['tenMinAgoIso']],
   ['发件箱：今天、明天到期的提醒还排着几封（一轮没发完时算来不来得及）', 'SELECT COUNT(*) AS n FROM outbox WHERE ' + dueSql, []],
   ['发件箱：过期的验证码和占位行不再发', 'WITH p AS (DELETE FROM outbox WHERE ' + staleSql('$1') + " AND kind='pad') UPDATE outbox SET status='dropped', next_try_at=NULL, body='', to_addr='', headers=NULL, last_error='验证码已过期' WHERE " + staleSql('$1') + " AND kind='code'", ['tenMinAgoIso']],

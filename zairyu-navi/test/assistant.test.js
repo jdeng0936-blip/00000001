@@ -387,6 +387,7 @@ test('提示词：第3轮修改（境内变更属 E、C 类写任务编号、待
   const stages = /const STAGES = \[([0-9, ]+)\]/.exec(fs.readFileSync(path.join(__dirname, '..', 'src', 'scheduler.js'), 'utf8'))[1].split(',').map(Number);
   assert.deepEqual(stages, [7, 1, 0], '提示词第17条写的是前7天、前1天和当天；改了 scheduler 的 STAGES 要同步改提示词');
   assert.match(sp, /期限前7天、前1天和当天各收到一封邮件/);
+  assert.match(sp, /每年的年末调整和住民税只在前7天发一封；确定申告的第一封从2月16日起发，3月13日以前才打开的补发这一封，之后是3月14日和15日/); assert.match(e.YEARLY.kakutei.txt, /2月16日起受理/);
 });
 
 test('助手的知识：要点一项一行，只有待核实的行带【待核实】开头，已核实的行不带', () => {

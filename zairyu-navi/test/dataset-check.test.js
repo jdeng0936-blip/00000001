@@ -108,7 +108,7 @@ test('合成数据（PostgreSQL，3,000 个账号）：tools/dataset-check.js �
     assert.equal(byName('rkey').claimsBeforeSourceRecorded, 0, '没有数据还没记下就先占了档的');
     const Y = byName('rkey').yearly; assert.deepEqual([Y.onceAtOtherStages, Y.afterDone, Y.afterMute, Y.mutesWithoutOptIn], [0, 0, 0, 0], '每年的几件：' + JSON.stringify(Y)); assert.ok(Y.mutes > 20, '有人点过“今年不用”：' + Y.mutes);
     assert.ok(byName('对得上').lastDayVsMedianOf7 > 0.6 && byName('对得上').lastDayVsMedianOf7 < 1.5, '最近一天来过的人数和前几天差不多');
-    assert.ok(byName('rkey').itemsDueIn7Days > 20, '挑的账号里有 0 到 7 天内到期的提醒：' + byName('rkey').itemsDueIn7Days);
+    assert.ok(byName('rkey').itemsInWindow > 20, '挑的账号里有 0 到 7 天内到期的提醒：' + byName('rkey').itemsInWindow);
     assert.ok(byName('ai_user_spend').expired.aiUserSpend > 0);
     // 再灌一份：除了自增的列（seq、id）和写进去的先后，每张表的内容一样
     const g2 = gen(url, b);

@@ -20,9 +20,11 @@ const stateOf = (u, t, now) => ({ profile: u.profile, done: u.done, plan: u.plan
 async function engineFor(store, u, now) { return createEngine(await engineState(store, u, now)); }
 
 // 一批账号（定时提醒按页处理，src/scheduler.js）：store.reminderStates 每张表一条语句读这一批，结果和逐个 engineState 的一样。
-// 返回和 ids 一样长的数组：{ user, engine() }（engine() 才建引擎：一个账号建不成只影响它自己），账号已经不在的是 null
+// 返回和 ids 一样长的数组：{ user, sends, engine() }（engine() 才建引擎：一个账号建不成只影响它自己），账号已经不在的是 null。
+// sends：提醒的账本里到期日在今天（日本时间）以后的几行 { rkey, due, stage, status }，定时提醒用它跳过已经占过的（不交给引擎）
 async function engineStates(store, ids, now) {
-  return (await store.reminderStates(ids)).map((r) => (r ? { user: r.user, engine: () => createEngine(stateOf(r.user, r, now)) } : null));
+  const today = new Date((now == null ? Date.now() : new Date(now).getTime()) + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  return (await store.reminderStates(ids, today)).map((r) => (r ? { user: r.user, sends: r.sends, engine: () => createEngine(stateOf(r.user, r, now)) } : null));
 }
 
 module.exports = { engineState, engineFor, engineStates };

@@ -1,7 +1,8 @@
 // 期限提醒邮件的定时任务。本文件只用 Node 自带的模块（数据库经 src/store.js）。
 // 做的事：找出同意收提醒的账号，用规则引擎（src/engine.js，日期一律是日本时间的日历日）算出各自的提醒，
-// 到期前 7 天、前 1 天、当天各发一封；同一位用户同一轮里到期的几件事合成一封。
-// 引擎标了 once 的（每年的年末调整、住民税）只发 7 天前那一封；确定申告的说明和“今年不用申告”的链接见 itemsOf、render。
+// 到期前 7 天、前 1 天、当天各发一封；同一位用户同一轮里到期的几件事合成一封（离期限还有 7 天以上的确定申告第一封单独一封，见 mailsOf）。
+// 引擎标了 once 的（每年的年末调整、住民税）只发 7 天前那一封；标了 first 的（确定申告）第一封不等到 7 天前，从那一天（2 月 16 日，受理开始）起就发，
+// 前一天、当天两封照旧，一共还是三封。确定申告的说明和“今年不用申告”的链接见 itemsOf、render。
 // 不会重复发：每条提醒的每一档先在 reminder_sends 表里占一行（主键是 账号、提醒、到期日、档），占到了才发；
 // 占位和排进发件箱在同一个事务里，所以重启、两轮同时跑、两个进程一起跑都只发一次。
 // 运行方式：npm start 时设 REMINDERS_ENABLED=1（进程里的定时器）；或者由 cron 跑 npm run remind（跑一轮就退出）。
@@ -26,11 +27,12 @@ const rkeyOf = (tag, txt) => crypto.createHash('sha256').update(tag + '|' + txt)
 // 日本时间的日历日，用 UTC 零点的毫秒数表示（和引擎里的算法一样，和服务器所在时区无关）
 const jstDayMs = (ms) => Math.floor((ms + 9 * 60 * 60 * 1000) / DAY) * DAY;
 const jstHour = (ms) => new Date(ms + 9 * 60 * 60 * 1000).getUTCHours();
-// 这几天该发哪一档：当天 0，前一天 1，还剩 2 到 7 天都算“7 天前”那一档（中途才打开提醒、或停机几天后恢复，补发一封而不是三封）
+// 这几天该发哪一档：当天 0，前一天 1，还剩 2 天以上都算“7 天前”那一档（中途才打开提醒、或停机几天后恢复，补发一封而不是三封）。
+// 确定申告 2 月 16 日起发的第一封在账本里也记成 7（意思是“第一封”）：在窗口里发布、滚动发布、退回旧版本时，新旧两边认的是同一档，不会发两封
 const stageOf = (daysLeft) => (daysLeft === 0 ? 0 : daysLeft === 1 ? 1 : 7);
 
-// 一个账号的引擎算出的、会发邮件的全部提醒（不看日期远近）：{ rkey, due, tag, txt, src, dl, once, topic, note }，按日期排好。once：只发 7 天前那一封；topic：用户可以说“今年不用”的那一件（现在只有 kakutei）。
-// 下面的 itemsOf 从这里取 0 到 7 天内的；tools/gen-dataset.js 也用它给合成账号算提醒记录（rkey 和定时任务算的一样）。
+// 一个账号的引擎算出的、会发邮件的全部提醒（不看日期远近）：{ rkey, due, tag, txt, src, dl, once, first, topic, note }，按日期排好。once：只发 7 天前那一封；first：第一封最早哪天发（YYYY-MM-DD，没有就是 7 天前）；topic：用户可以说“今年不用”的那一件（现在只有 kakutei）。
+// 下面的 itemsOf 从这里取眼下要发的；tools/gen-dataset.js 也用它给合成账号算提醒记录（rkey 和定时任务算的一样）。
 function mailableOf(eng) {
   const out = [], seen = new Set();
   for (const r of eng.reminders()) {
@@ -39,23 +41,25 @@ function mailableOf(eng) {
     if (seen.has(rkey + r.date)) continue; // 同一件事记了两次（例如同一天的两条相同事件）只算一条
     seen.add(rkey + r.date);
     // 邮件里用不分在留资格的说明和依据（规则里有 mail 的用 mail）；去重用的 rkey 仍按页面上的那句话算
-    out.push({ rkey, due: r.date, tag: r.tag, txt: r.mail || r.txt, src: (r.mail ? r.msrc || r.src : r.src) || null, dl: !!r.dl, once: !!r.once, topic: r.topic || null, note: r.note || '' });
+    out.push({ rkey, due: r.date, tag: r.tag, txt: r.mail || r.txt, src: (r.mail ? r.msrc || r.src : r.src) || null, dl: !!r.dl, once: !!r.once, first: r.first || null, topic: r.topic || null, note: r.note || '' });
   }
   return out; // 引擎已按日期排好
 }
-// 这个账号的引擎在 ms 这一刻 0 到 7 天内到期、要发邮件的提醒。
+// 这个账号的引擎在 ms 这一刻要发邮件的提醒：0 到 7 天内到期的，和带 first、已经到了那一天的（确定申告：2 月 16 日到 3 月 15 日，日本时间的日历日）。
 // once 的只在还剩 2 到 7 天时排（中途才打开提醒的也补这一封）；最后两天才打开的不再发，网页上照样看得到。
 // queued 为 true 是给已经排着的邮件看的（prepare）：once 的只有这一封，拖到前一天、当天才轮到也还发，仍算 7 天前那一档。
+// first：这一条是带 first 的第一封（邮件里写明后面还有哪两封）；early：而且离到期超过 7 天（自己单独一封，不写“快到期”，发信排在别的提醒后面，见 mailsOf 和 store-common 的 mailLane）。
 // 确定申告那一条带上 filing（引擎的 filingInfo：4-5 里已核实的一般条件和国税厅的页面），邮件里写给所有收到的人
 function itemsOf(eng, ms, queued) {
   const today = jstDayMs(ms), out = [];
   for (const r of mailableOf(eng)) {
     const daysLeft = Math.round((Date.parse(r.due + 'T00:00:00Z') - today) / DAY);
-    if (!(daysLeft >= 0 && daysLeft <= STAGES[0])) continue;
+    if (daysLeft < 0 || (r.first ? today < Date.parse(r.first + 'T00:00:00Z') : daysLeft > STAGES[0])) continue;
     const stage = r.once ? STAGES[0] : stageOf(daysLeft);
     if (r.once && !queued && stageOf(daysLeft) !== stage) continue;
     const it = { rkey: r.rkey, due: r.due, daysLeft, stage, txt: r.txt, src: r.src, dl: r.dl };
     if (r.once) it.once = true;
+    if (r.first && stage === STAGES[0]) { it.first = true; if (daysLeft > STAGES[0]) it.early = true; }
     if (r.note) it.note = r.note;
     // 每年的几件（4-5、“今年不用”管的）：排着的那封作废以后（标了完成）又取消的，这一档还能再排（store.claimReminder 的 again）
     if (r.once || r.topic) it.again = true;
@@ -65,6 +69,21 @@ function itemsOf(eng, ms, queued) {
   return out;
 }
 
+// 一个账号这一轮的几条分成几封：离期限还早的（early）自己单独一封，别的合成一封。
+// 旧版本的进程（滚动发布时和新的一起跑、退回旧版本以后）不认识 7 天以外的：单独的会整封丢掉、记成 dropped，之后还能再排；和别的事合在一起的话，它会去掉这一条照发，
+// 账本却记成发过，这个人就收不到第一封了。分开以后也不会互相拖累：说今天、明天的事的那封过了日子，照旧算来不及（mail.late）
+const mailsOf = (items) => [items.filter((it) => !it.early), items.filter((it) => it.early)].filter((l) => l.length);
+// 账本里已经占过的（store.reminderStates 和这一页的数据一起读的 sends）不用再开事务去占一次：每小时一轮，2 月 16 日到 3 月 15 日几乎每个账号都有一条在窗口里。
+// 只用来少做没用的事：占没占到仍然只看事务里的 claimReminder（读完以后被别人占了的、作废了的，都由它和下一轮来定）。
+// 作废了又能再排的（again）不算占过；更早的档（skipped）是和这一档在同一个事务里记的，这一档占过就不用看
+const unclaimed = (items, sends) => {
+  const done = new Map(sends.map((s) => [s.rkey + s.due + '|' + s.stage, s.status]));
+  return items.filter((it) => { const st = done.get(it.rkey + it.due + '|' + it.stage); return st == null || (it.again && st === 'dropped'); });
+};
+// 只有第一封、再没有别的邮件来补，或者离下一封还有好几周的：发信商坏了、平常的重试都用完了也不放弃，到这一刻为止每 12 小时再试（mailer.js 交给 store.markFailed）。
+// once 的到当天 24 点（日本时间），带 first 的到这一档最后一天的 24 点（3 月 13 日；14 日有下一封）
+const keepOf = (it) => Date.parse(it.due + 'T24:00:00+09:00') - (it.once ? 0 : LAST_LEFT[it.stage] * DAY);
+
 // opts：{ store, appUrl（字符串或返回字符串的函数）, clock（毫秒时间）, now（固定的“今天”，测试用）, batch（一页几个账号，默认 500）, concurrency（同时排几封，默认 4） }
 function createScheduler(opts) {
   const store = opts.store;
@@ -72,7 +91,7 @@ function createScheduler(opts) {
   const appUrl = () => String(typeof opts.appUrl === 'function' ? opts.appUrl() : opts.appUrl || 'http://localhost:8787').replace(/\/+$/, '');
   const nowMs = (at) => (at != null ? new Date(at).getTime() : opts.now != null ? new Date(opts.now).getTime() : clock());
 
-  // 这个账号眼下 0 到 7 天内到期的提醒。办完的任务、删掉的事件、改过的日期，引擎算出来就已经没有了。
+  // 这个账号眼下要发的提醒（itemsOf）。办完的任务、删掉的事件、改过的日期，引擎算出来就已经没有了。
   async function dueItems(u, ms, queued) { return itemsOf(await engineFor(store, u, ms), ms, queued); }
   // 确定申告的“我今年不用申告”链接：用同一个退订令牌，另带到期日的年份（只管那一次，src/server.js 的 /api/tax-skip）
   const render = (items, target) => {
@@ -89,8 +108,8 @@ function createScheduler(opts) {
 
   // 跑一轮。at：把“现在”定在某个时刻（测试、补跑用），不传就用时钟。
   // 按账号编号一页一页地取开着提醒的账号（store.remindablePage），一页的数据每张表一条语句读出来（state.engineStates → store.reminderStates），
-  // 在内存里算各自的提醒；有要发的才排信，几个账号同时排（每个是一个短事务）。一页读不出来（例如库断了一下）时这一页退回逐个账号读。
-  // 返回 { users 看了几个账号, mails 排了几封, items 这几封里一共几条, errors 几个账号处理出错 }；有页退回逐个读时另有 fallbackPages（几页）
+  // 在内存里算各自的提醒，去掉账本里已经占过的（unclaimed）；还有要发的才排信，几个账号同时排（每个是一个短事务）。一页读不出来（例如库断了一下）时这一页退回逐个账号读。
+  // 返回 { users 看了几个账号, mails 排了几封（一个账号可能两封，见 mailsOf）, items 这几封里一共几条, errors 几个账号处理出错 }；有页退回逐个读时另有 fallbackPages（几页）
   async function runOnce(at) {
     const ms = nowMs(at), res = { users: 0, mails: 0, items: 0, errors: 0 };
     const mailFor = (fresh, target) => { const m = render(fresh, target); return { subject: m.subject, body: m.text, headers: m.headers }; };
@@ -117,14 +136,14 @@ function createScheduler(opts) {
       for (let k = 0; k < ids.length; k++) {
         res.users++;
         try {
-          let eng;
-          if (states) { if (!states[k]) continue; eng = states[k].engine(); } else {
+          let eng, sends = [];
+          if (states) { if (!states[k]) continue; eng = states[k].engine(); sends = states[k].sends; } else {
             const u = await store.getUser(ids[k]);
             if (!u) continue;
             eng = await engineFor(store, u, ms);
           }
-          const items = itemsOf(eng, ms);
-          if (items.length) todo.push([ids[k], items]);
+          const items = unclaimed(itemsOf(eng, ms), sends);
+          for (const l of mailsOf(items)) todo.push([ids[k], l]);
         } catch (e) { fail(res, e); }
       }
       let next = 0;
@@ -134,7 +153,7 @@ function createScheduler(opts) {
   }
 
   // 发之前再看一眼（deliverOutbox 的 prepare）。排队期间（包括失败后等重试的那段时间）用户可能已经办完、改了日期、删了事件、退订、换了邮箱：
-  // 还没过期、还在提醒里的那几条按当下的天数重写正文；一条都不剩，或者不该再发，就返回 null（不发）。
+  // 还没过期、还在提醒里的那几条按当下的天数重写正文（没写进去的那几条里有排得太久、过了日子的，另带 missed，发出以后算进 mail.late）；一条都不剩，或者不该再发，就返回 null（不发）。
   // 一条都不剩、只是因为排得太久过了日子（按现在的资料，在它还该发的最后那一天算是要发的）：返回 { late: true, last }，和“办完了、不需要了”分开记，
   // 不然高峰日发得太慢、有人收不到时没有人知道。last：里面有当天到期的那一档，以后也不会再有邮件说这件事了。
   async function prepare(row, at) {
@@ -147,12 +166,19 @@ function createScheduler(opts) {
     const want = new Map(mine.map((r) => [r.rkey + r.due, r.stage]));
     const items = (await dueItems(u, ms, true)).filter((it) => want.get(it.rkey + it.due) === it.stage);
     if (items.length) {
-      const m = render(items, target), once = items.filter((it) => it.once).map((it) => it.due).sort().pop();
-      // 只有这一封的：发信商坏了、平常的重试都用完了也不放弃，到当天 24 点（日本时间）为止每 12 小时再试（mailer.js 交给 store.markFailed）
-      return once ? Object.assign(m, { keepUntil: Date.parse(once + 'T24:00:00+09:00') }) : m;
+      // left：这一封里没有写的几条（办完了、改了日期、到了下一档）。发出去、放弃的时候不跟着记成发过（store.detachReminders；4-5 标了完成又取消的，才能再排上一封）。
+      // 不在这里就动账本：没发成、再试之前又取消了完成的，还写回这一封
+      const left = mine.filter((r) => !items.some((it) => it.rkey === r.rkey && it.due === r.due)), keep = items.filter((it) => it.once || it.first).map(keepOf);
+      const m = Object.assign(render(items, target), { left, missed: await lateOf(u, left, today) });
+      // 每次再试之前都重看一遍：同一封里别的事过了自己那一档就不写了，不会跟着拖到以后才说
+      return keep.length ? Object.assign(m, { keepUntil: Math.max(...keep) }) : m;
     }
+    return lateOf(u, mine, today);
+  }
+  // 账本里的这几行，有没有只是因为排得太久过了日子的：有就返回 { late: true, last }，没有返回 null
+  async function lateOf(u, rows, today) {
     let late = false, last = false;
-    for (const r of mine) {
+    for (const r of rows) {
       const due = Date.parse(r.due + 'T00:00:00Z'), lastDay = due - LAST_LEFT[r.stage] * DAY; // 这一档最后一个还该发的日历日
       if (!(today > lastDay)) continue;
       const it = (await dueItems(u, lastDay + 3 * 60 * 60 * 1000)).find((x) => x.rkey === r.rkey && x.due === r.due); // 那天日本时间中午
@@ -190,7 +216,7 @@ function startReminderTimer(cfg, run, deps) {
   return { tick, stop() { stopped = true; handles.forEach((h) => ct(h)); } };
 }
 
-module.exports = { createScheduler, startReminderTimer, STAGES, jstHour, itemsOf, mailableOf, rkeyOf, stageOf, jstDayMs };
+module.exports = { createScheduler, startReminderTimer, STAGES, jstHour, itemsOf, mailsOf, mailableOf, rkeyOf, stageOf, jstDayMs };
 
 // npm run remind：跑一轮，把到时间的邮件发掉，然后退出。给 cron 用；和正在运行的服务器用同一个数据库文件也不会重复发。
 if (require.main === module) {

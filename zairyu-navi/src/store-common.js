@@ -14,7 +14,7 @@ const EMPTY_PROFILE = { status: 'none', entry: '', addr: '', exp: '', ins: false
 
 // 验证码错几次作废、每个账号最多留几个找回登录、邮件发送失败后隔多久重试（分钟）
 const MAX_ATTEMPTS = 5, MAX_SESSIONS = 10, BACKOFF_MIN = [1, 5, 30, 120, 720];
-// 发送失败第 tries 次以后隔多少毫秒再试；null 是不再试（记为 failed）。keepUntil（毫秒，可以没有）：没有下一封来补的邮件（只发一封的年末调整、住民税）
+// 发送失败第 tries 次以后隔多少毫秒再试；null 是不再试（记为 failed）。keepUntil（毫秒，可以没有）：没有下一封来补的邮件（只发一封的年末调整、住民税）、离下一封还有几周的邮件（确定申告的第一封）
 // 上面几次都用完以后按最后一档（12 小时）接着试，下一次会晚于 keepUntil 的才不再试
 const retryMs = (tries, nowMs, keepUntil) => {
   const wait = BACKOFF_MIN[Math.min(tries, BACKOFF_MIN.length) - 1] * 60 * 1000;
@@ -244,13 +244,23 @@ const IN_TX_MSG = (k) => 'store.' + k + '：事务回调里不能调用对外的
 //   0 urgent    验证码、账号安全的通知（新设备登录、邮箱更换和解除、已经绑定过、服务商令牌重新发放）、发给已换掉的邮箱的最后一封，
 //               和验证码的占位行（pad）。占位行和它代替的验证码一样对待，外面的人不能从先后、快慢看出一个邮箱绑没绑定过
 //   1 provider  服务商的（入驻申请的收到、审核结果、账单、新咨询通知）
-//   2 到 7      期限提醒：今天到期、明天到期、2 到 7 天以内，每一档里真正的期限（dl）在“该留意的日子”前面。一封里有几件事的按最急的那一件
+//   2 到 7      期限提醒：今天到期、明天到期、2 到 7 天以内，每一档里真正的期限（dl）在“该留意的日子”前面。一封里有几件事的按最急的那一件。
+//               离到期超过 7 天的（确定申告 2 月 16 日起的第一封）在最后一档，而且排在这一档里说 7 天以内的事的后面（mailLane）
 // prio 空着时按 kind 算（PRIO_SQL）：这一列之前写的行、滚动发布时旧进程写的行都是空的，照样排得上；旧的提醒不知道是哪一档，算在最急的一档，宁早不晚。
 // 验证码和占位行不写 prio（都按 kind 算成 0），新旧进程写的一样。
 const PRIO = { urgent: 0, provider: 1, reminder: 2 };
 const PRIO_LAST = 7;
 // 一件提醒的先后：stage 是 0（当天）、1（前一天）、7（2 到 7 天），dl 是不是真正的期限
 const reminderPrio = (stage, dl) => PRIO.reminder + (stage === 0 ? 0 : stage === 1 ? 2 : 4) + (dl ? 0 : 1);
+// 一封提醒的先后（queueReminderMail 用）：{ prio, aheadMs }。items：[{ stage, dl, early }]，early 是离到期超过 7 天的第一封（src/scheduler.js 的 itemsOf）。
+// 早说几周的那一封不能排在说 7 天以内的事的前面，也不为它加一档（旧版本的进程只看到 7，退回旧版本时那几封会一直排着）：放在最后一档，
+// 同一档里别的邮件（2 到 7 天以内该留意的日子）的 next_try_at 写成 AHEAD_MS 以前。占一封时同一档按 next_try_at 排，所以它们先发；早说的最多排 26 天，早不过它们。
+// 发失败过、被限流过的按新的重试时间重新排（和别的档一样）；占下了没发、还回去的回到原来的位置（claimNext 的 was、releaseMail 的 at）
+const AHEAD_MS = 30 * DAY;
+const mailLane = (items) => {
+  const prio = Math.min(...items.map((it) => reminderPrio(it.stage, it.dl && !it.early)));
+  return { prio, aheadMs: prio === PRIO_LAST && items.some((it) => !it.early) ? AHEAD_MS : 0 };
+};
 // 两种存储建索引和查询用同一个式子（PostgreSQL 的在 src/pg/009_outbox_lanes.sql，已经执行过的迁移不能改：这里要改就另写一号迁移重建索引）
 const PRIO_SQL = "COALESCE(prio, CASE WHEN kind IN ('pnotice','billing') THEN 1 WHEN kind='reminder' THEN 2 ELSE 0 END)";
 // 还要发的行：发出、丢弃、放弃以后 next_try_at 都清空，所以“next_try_at 不空”就是在排队。索引只收这些行，查的时候也不写 status='queued'
@@ -313,7 +323,7 @@ const throttleNext = (g, us, w) => {
 };
 
 module.exports = {
-  PRIO, PRIO_LAST, PRIO_SQL, NOT_DONE_SQL, pickSql, pickAnySql, staleSql, dueSql, reminderPrio, GATE, throttlePauseMs, gateStep, throttleNext,
+  PRIO, PRIO_LAST, PRIO_SQL, NOT_DONE_SQL, pickSql, pickAnySql, staleSql, dueSql, reminderPrio, mailLane, GATE, throttlePauseMs, gateStep, throttleNext,
   EMPTY_PROFILE, MAX_ATTEMPTS, MAX_SESSIONS, BACKOFF_MIN, retryMs, LEDGER_MAX, DAY, KB_GAP_DAYS, KB_GAP_KEEP_FROM, CODE_TTL_MS, PROOF_TTL_MS, UNAUTH_PURPOSES,
   addDays, jstToday, RETENTION, monthsBefore, RATE_MINUTE_MS, minuteOf, rateFromMinute, rateWaitOf, RATE_KEY_MAX_VALUES, rateKeyOf, assertRateKey, rateHashExprs, rateHashWhere, RETENTION_TABLES, RETENTION_PICKS, retentionCuts, lastKeyOf, isRoundStart, safeCode, isoOf, hash, newToken, same, jsonOr,
   row, lrow, eprow, errow, reviewKeyOf, arow, irow, prow, pmeta, drow, rrow, draftSummary, aiUsageRow, ledgerVals, chatTimes, trimChat, listingOf,

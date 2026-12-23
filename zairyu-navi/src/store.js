@@ -42,18 +42,18 @@
 //
 // ==== 还在用的 SQLite 专用写法（写 store-pg 时逐条改；docs/TODO.md 第 20 条有同一份清单；扫本文件、src/store/sqlite/ 下的文件和 tools/backup.js） ====
 // SQLITE-LIST-BEGIN
-// - INSERT OR IGNORE（6 处）：src/store/sqlite/billing.js:20 src/store/sqlite/billing.js:60 src/store/sqlite/billing.js:75 src/store/sqlite/mail.js:9 src/store/sqlite/mail.js:70 src/store/sqlite/mail.js:101
+// - INSERT OR IGNORE（6 处）：src/store/sqlite/billing.js:20 src/store/sqlite/billing.js:60 src/store/sqlite/billing.js:75 src/store/sqlite/mail.js:9 src/store/sqlite/mail.js:72 src/store/sqlite/mail.js:108
 // - INSERT OR REPLACE（1 处）：src/store/sqlite/plan.js:38
-// - rowid（19 处）：src/store/sqlite/billing.js:58 src/store/sqlite/billing.js:63 src/store/sqlite/forms.js:25 src/store/sqlite/forms.js:28 src/store/sqlite/forms.js:67 src/store/sqlite/mail.js:53
-//     src/store/sqlite/mail.js:57 src/store/sqlite/mail.js:164 src/store/sqlite/mail.js:258 src/store/sqlite/maintenance.js:17 src/store/sqlite/providers.js:50 src/store/sqlite/providers.js:54
+// - rowid（19 处）：src/store/sqlite/billing.js:58 src/store/sqlite/billing.js:63 src/store/sqlite/forms.js:25 src/store/sqlite/forms.js:28 src/store/sqlite/forms.js:67 src/store/sqlite/mail.js:54
+//     src/store/sqlite/mail.js:58 src/store/sqlite/mail.js:171 src/store/sqlite/mail.js:267 src/store/sqlite/maintenance.js:17 src/store/sqlite/providers.js:50 src/store/sqlite/providers.js:54
 //     src/store/sqlite/providers.js:86 src/store/sqlite/providers.js:92 src/store/sqlite/users.js:109 src/store/sqlite/users.js:128
 // - AUTOINCREMENT（2 处）：src/store/sqlite/schema.js:24 src/store/sqlite/schema.js:35
 // - .changes（47 处）：src/store.js:118 src/store/sqlite/billing.js:22 src/store/sqlite/billing.js:44 src/store/sqlite/billing.js:45 src/store/sqlite/billing.js:49 src/store/sqlite/billing.js:50
 //     src/store/sqlite/billing.js:60 src/store/sqlite/billing.js:75 src/store/sqlite/chat.js:31 src/store/sqlite/chat.js:71 src/store/sqlite/chat.js:87 src/store/sqlite/email.js:86
 //     src/store/sqlite/email.js:92 src/store/sqlite/exams.js:28 src/store/sqlite/exams.js:32 src/store/sqlite/exams.js:47 src/store/sqlite/exams.js:51 src/store/sqlite/exams.js:52
 //     src/store/sqlite/forms.js:43 src/store/sqlite/forms.js:48 src/store/sqlite/forms.js:64 src/store/sqlite/forms.js:97 src/store/sqlite/forms.js:108 src/store/sqlite/forms.js:114
-//     src/store/sqlite/inquiries.js:52 src/store/sqlite/mail.js:18 src/store/sqlite/mail.js:70 src/store/sqlite/mail.js:71 src/store/sqlite/mail.js:101 src/store/sqlite/mail.js:102
-//     src/store/sqlite/mail.js:169 src/store/sqlite/mail.js:176 src/store/sqlite/plan.js:27 src/store/sqlite/plan.js:30 src/store/sqlite/plan.js:40 src/store/sqlite/plan.js:75
+//     src/store/sqlite/inquiries.js:52 src/store/sqlite/mail.js:18 src/store/sqlite/mail.js:72 src/store/sqlite/mail.js:73 src/store/sqlite/mail.js:108 src/store/sqlite/mail.js:109
+//     src/store/sqlite/mail.js:176 src/store/sqlite/mail.js:183 src/store/sqlite/plan.js:27 src/store/sqlite/plan.js:30 src/store/sqlite/plan.js:40 src/store/sqlite/plan.js:75
 //     src/store/sqlite/plan.js:76 src/store/sqlite/providers.js:99 src/store/sqlite/providers.js:100 src/store/sqlite/providers.js:104 src/store/sqlite/providers.js:105 src/store/sqlite/providers.js:115
 //     src/store/sqlite/providers.js:117 src/store/sqlite/providers.js:167 src/store/sqlite/users.js:35 src/store/sqlite/users.js:47 src/store/sqlite/users.js:137
 // - BEGIN IMMEDIATE / COMMIT / ROLLBACK（11 处）：src/store.js:140 src/store.js:142 src/store.js:144 src/store.js:159 src/store.js:160 src/store/sqlite/schema.js:129

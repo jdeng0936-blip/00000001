@@ -10,7 +10,7 @@
 //   3. 提醒邮件和提醒记录只属于开着提醒的账号、在开提醒之后、退信之前；验证码和通知只发给绑了邮箱的账号、退信之后不再发。
 //      邮件的状态和后来的事对得上：绑上邮箱、找回登录用的验证码是发出去了的（没有失败的验证码之后马上绑上或找回）；验证码发出或放弃后正文和地址已清掉；
 //      有回复的咨询不是 sent、viewed。
-//   4. 提醒记录的 rkey 和定时任务算的一样：挑的账号按库里的数据建引擎（store.reminderStates，和定时提醒同一条路），算“现在”0 到 7 天内到期的每一条，
+//   4. 提醒记录的 rkey 和定时任务算的一样：挑的账号按库里的数据建引擎（store.reminderStates，和定时提醒同一条路），算“现在”该占档的每一条（0 到 7 天内到期的，和 2 月 16 日起的确定申告），
 //      看提醒记录里有没有这一档（报百分比；不低于 95%、没有的都是最近一小时才开提醒的，算过）；没有的就是在“现在”再跑一轮会排的（报几封、几条）。
 //      每年的几件：年末调整、住民税只占 7 天前那一档；4-5 标了完成、点了“我今年不用申告”以后，那一次不再占档。
 //      另核对每一条占了档的提醒记录：只用那一轮以前记下的事件、缴费、考试计划建引擎，算得出这一条（不该有“数据还没记下就先占了档”的）。
@@ -183,7 +183,7 @@ async function check(c, o) {
         }
       }
     }
-    rk = { sampledUsers: ids.length, itemsDueIn7Days: want.length, matched: want.length - miss.length, matchPct: want.length ? +((want.length - miss.length) / want.length * 100).toFixed(2) : 100,
+    rk = { sampledUsers: ids.length, itemsInWindow: want.length, matched: want.length - miss.length, matchPct: want.length ? +((want.length - miss.length) / want.length * 100).toFixed(2) : 100,
       wouldQueueNow: { mails: new Set(miss.map((m) => m[0])).size, items: miss.length, notExplainedByLastHour: unexplained }, todaysRunsSinceJst0000: { mails: Number(firstRun.mails), items: Number(firstRun.items) },
       claimsChecked: checked, claimsBeforeSourceRecorded: early, examples: earlyEx };
     // 每年的几件：年末调整、住民税只有 7 天前那一档；4-5 标了完成（只比到日子：标的那天之后）、点了“今年不用”以后，那一次没有再占档；“今年不用”只给开着提醒的人
@@ -198,8 +198,8 @@ async function check(c, o) {
       mutes: await num('SELECT COUNT(*) FROM reminder_mutes')
     };
   } finally { await store.close(); }
-  add('提醒记录的 rkey 和定时任务算的一样（挑的账号“现在”0 到 7 天内到期的，有这一档记录的比例）；占了档的那一轮以前算得出这一条',
-    rk.itemsDueIn7Days > 0 && rk.matchPct >= 95 && rk.wouldQueueNow.notExplainedByLastHour === 0 && rk.claimsChecked > 0 && rk.claimsBeforeSourceRecorded === 0 &&
+  add('提醒记录的 rkey 和定时任务算的一样（挑的账号“现在”该占档的：0 到 7 天内到期的，和 2 月 16 日起的确定申告；有这一档记录的比例）；占了档的那一轮以前算得出这一条',
+    rk.itemsInWindow > 0 && rk.matchPct >= 95 && rk.wouldQueueNow.notExplainedByLastHour === 0 && rk.claimsChecked > 0 && rk.claimsBeforeSourceRecorded === 0 &&
     !rk.yearly.onceAtOtherStages && !rk.yearly.afterDone && !rk.yearly.afterMute && !rk.yearly.mutesWithoutOptIn, rk);
 
   // 5. 重度用户
