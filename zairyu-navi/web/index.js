@@ -169,7 +169,7 @@ var setDoneOn=function(){};
 function dueCell(r){return r.due?r.dueText:r.state==="ref"?"遇到时才办，没有固定期限":(r.note||"无法定期限")}
 function renderDetail(){
   var n=nodeOf(SEL),r=viewOf(SEL),d=$("detail");d.textContent="";if(!n||!r)return;
-  var dh=el("h2",null,n.t);dh.tabIndex=-1;d.appendChild(dh);
+  var dh=el("h2",null,n.t);dh.tabIndex=-1;dh.setAttribute("data-k","detail-h");d.appendChild(dh);
   var hb=el("button","ghost mob","收起");hb.type="button";hb.id="detail-x";hb.setAttribute("aria-label","收起“"+n.t+"”的说明");hb.onclick=hideDetail;d.appendChild(hb);
   // 复核标记：待复核时写明原因；复核过的显示是谁、哪天（不链接到服务商名单）
   if(n.review){var rv=el("p","review-line");rv.appendChild(el("span","badge review",n.review.text));if(n.review.explain)rv.appendChild(el("small",null,n.review.explain));d.appendChild(rv)}

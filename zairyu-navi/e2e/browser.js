@@ -1690,6 +1690,7 @@ async function step(name, fn) {
     // “看怎么办”：焦点移到任务详情的标题；“办完了”之后焦点还在详情里的按钮上，服务器上记下了
     await tabTo('#next button.act'); await x.keyboard.press('Enter');
     assert.equal(await x.evaluate(() => document.activeElement === document.querySelector('#detail h2')), true, '焦点应当移到任务详情的标题');
+    await x.evaluate(() => renderRoute()); assert.equal(await focused(), 'detail-h', '正好这时重画，焦点也留在标题上');
     const nextId = await x.evaluate(() => VIEW.next);
     await tabTo('[data-k="done-toggle"]'); await x.keyboard.press('Enter');
     await x.waitForFunction((id) => DONE[id] && !document.querySelector('#sync-state:not([hidden])'), nextId, { timeout: 5000 });
