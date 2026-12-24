@@ -17,6 +17,7 @@ const { createBilling, billingConfig, prepareFor, CHECK_METHODS, FREE, NO_REG_NO
 const { createNotifier, notifyConfig } = require('./notifier');
 const aicost = require('./aicost');
 const { fakeLlmConfig, fakeLlm } = require('./fake-llm');
+const { subLlmConfig, subLlm } = require('./sub-llm');
 const { maintain, jobsConfig, retentionText } = require('./jobs');
 const forms = require('./forms');
 const compare = require('./compare');
@@ -219,6 +220,13 @@ const STATIC_CACHE = 'no-cache';
 // 浏览器的 Accept-Encoding 里有 gzip（q 不为 0）时发压缩的（首页的 index.js 约 80KB，压缩后约 29KB）。大于 STATIC_MEM_MAX 的文件照旧按流发、不压缩。
 const STATIC_MEM_MAX = 2 * 1024 * 1024;
 const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.json', '.svg']);
+// 网页的脚本和样式发出去之前去掉“整行都是注释”的行（源文件不动；换成空行，浏览器报错的行号不变）。首页压缩后少约 8KB。
+// 只认一整行：// 开头的行，和 CSS 里一行写完的 /* … */。网页的脚本不用反引号的多行文字（test/ops.test.js 查），所以不会误删。
+function leanWeb(ext, body) {
+  if (ext === '.js') return Buffer.from(body.toString('utf8').replace(/^[ \t]*\/\/.*$/gm, ''));
+  if (ext === '.css') return Buffer.from(body.toString('utf8').replace(/^[ \t]*\/\*(?:(?!\*\/).)*\*\/[ \t]*$/gm, ''));
+  return body;
+}
 function acceptsGzip(h) {
   return String(h || '').split(',').some((part) => {
     const [name, ...params] = part.trim().toLowerCase().split(';').map((x) => x.trim());
@@ -1483,7 +1491,7 @@ function createApp(opts) {
         if (st.size <= STATIC_MEM_MAX) {
           let c = staticFiles.get(f);
           if (!c || c.etag !== etag) {
-            const body = fs.readFileSync(f);
+            const body = leanWeb(ext, fs.readFileSync(f));
             c = { etag, body, gz: COMPRESSIBLE.has(ext) && body.length >= 1024 ? zlib.gzipSync(body, { level: 9 }) : null };
             staticFiles.set(f, c);
           }
@@ -1618,7 +1626,7 @@ function createApp(opts) {
   return { server, store, sender, deliver, deliverIdle, settle, shutdown, isDraining: () => draining, purge: () => store.purgeExpired(), maintain: (o) => maintain(store, o), termsVersion, scheduler, remind: (at) => scheduler.runOnce(at), billing, notifier, providerTick, ready };
 }
 
-module.exports = { createApp, validateProfilePatch, TERMS_VERSION, PROVIDER_TERMS_VERSION, reminderConfig, adminTokens, opsConfig, routeOf, truncateIp, EMAIL_LIMITS, WRITE_LIMITS, SECURITY_HEADERS, limIpOf, chatDailyMaxOf };
+module.exports = { createApp, leanWeb, validateProfilePatch, TERMS_VERSION, PROVIDER_TERMS_VERSION, reminderConfig, adminTokens, opsConfig, routeOf, truncateIp, EMAIL_LIMITS, WRITE_LIMITS, SECURITY_HEADERS, limIpOf, chatDailyMaxOf };
 
 if (require.main === module) {
   const port = +process.env.PORT || 8787;
@@ -1644,10 +1652,13 @@ if (require.main === module) {
   let fake;
   try { fake = fakeLlmConfig(process.env); } catch (e) { console.error('助手的设置不对，没有启动：' + e.message); process.exit(1); }
   if (fake) console.error('提示：压测用的假模型（LOADTEST_FAKE_LLM=1，每句等 ' + fake.delayMs + ' 毫秒）：助手不调用真实的模型');
+  // 本机试用：助手用订阅里的 Claude（ASSISTANT_SUBSCRIPTION=1，src/sub-llm.js）。部署环境不能开；打开时只听 127.0.0.1（LISTEN_HOST：只听这个地址，npm run local 用）
+  let sub;
+  try { sub = subLlmConfig(process.env); } catch (e) { console.error('助手的设置不对，没有启动：' + e.message); process.exit(1); }
   // 库文件（有邮箱等个人信息）只给运行服务器的用户读写
   process.umask(0o077);
-  app = createApp({ dbFile: process.env.DB_FILE || path.join(__dirname, '..', 'zairyu.db'), sender, mail: mc, appUrl: rem.appUrl, billing: bc, notify: nc, log: ops.logRequests ? (o) => process.stdout.write(JSON.stringify(o) + '\n') : null, keepAliveTimeoutMs: ops.keepAliveTimeoutMs, proxyRequestId: ops.proxyRequestId, llm: fake ? fakeLlm(fake.delayMs) : undefined });
-  app.server.listen(port, () => console.log('在留导航 后端已启动： http://localhost:' + port + ' （数据库：' + (app.store.backend === 'pg' ? 'PostgreSQL' : 'SQLite') + '；邮件：' + sender.name + '；提醒邮件：' + (rem.enabled ? '每 ' + rem.intervalMin + ' 分钟检查一次，日本时间 ' + rem.hour + ' 点以后发' : '定时任务没开') + (app.store.backend === 'pg' ? (jobs.inWeb ? '；定时任务：pg-boss，本进程也领任务' : '；定时任务：pg-boss，由 npm run jobs 领任务（JOBS_IN_WEB=0）') : (jobs.inWeb ? '' : '；定时任务在单独的进程里跑（JOBS_IN_WEB=0）')) + '）'));
+  app = createApp({ dbFile: process.env.DB_FILE || path.join(__dirname, '..', 'zairyu.db'), sender, mail: mc, appUrl: rem.appUrl, billing: bc, notify: nc, log: ops.logRequests ? (o) => process.stdout.write(JSON.stringify(o) + '\n') : null, keepAliveTimeoutMs: ops.keepAliveTimeoutMs, proxyRequestId: ops.proxyRequestId, llm: fake ? fakeLlm(fake.delayMs) : sub ? subLlm(sub) : undefined });
+  app.server.listen(port, sub ? '127.0.0.1' : process.env.LISTEN_HOST || undefined, () => console.log('在留导航 后端已启动： http://localhost:' + port + ' （数据库：' + (app.store.backend === 'pg' ? 'PostgreSQL' : 'SQLite') + '；邮件：' + sender.name + '；提醒邮件：' + (rem.enabled ? '每 ' + rem.intervalMin + ' 分钟检查一次，日本时间 ' + rem.hour + ' 点以后发' : '定时任务没开') + (app.store.backend === 'pg' ? (jobs.inWeb ? '；定时任务：pg-boss，本进程也领任务' : '；定时任务：pg-boss，由 npm run jobs 领任务（JOBS_IN_WEB=0）') : (jobs.inWeb ? '' : '；定时任务在单独的进程里跑（JOBS_IN_WEB=0）')) + '）'));
   // 每分钟（JOBS_IN_WEB=1，默认）：重试没发出去的邮件，清理过期的验证码和限流记录，按保存期限分批删除
   // 服务商：新咨询通知每分钟看一次，展示费（开账单、付款提醒、过了宽限期不再展示）每小时一轮；日志只有数量和错误说明
   // JOBS_IN_WEB=0：这些都不在网页进程里跑，由 cron 每分钟跑 npm run jobs（见 docs/ops.md）

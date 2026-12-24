@@ -615,3 +615,20 @@ test('部署文件：CA 文件挂进 app 和 worker、和 env.example 的 sslroo
   assert.doesNotMatch(y, /run: npm ci\s*$/m, 'npm ci 都带 --ignore-scripts');
   for (const m of y.match(/uses: [^\s]+/g)) assert.match(m, /@[0-9a-f]{40}$/, '第三方 action 固定到提交号：' + m);
 });
+
+test('网页脚本和样式发出去之前去掉整行注释：代码一字不差、行号不变、脚本还能解析；字符串里的 // 不动', () => {
+  const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), dir = path.join(__dirname, '..', 'web');
+  const { leanWeb } = require('../src/server');
+  let saved = 0;
+  for (const f of fs.readdirSync(dir).filter((x) => /\.(js|css)$/.test(x))) {
+    const src = fs.readFileSync(path.join(dir, f), 'utf8'), out = leanWeb(path.extname(f), Buffer.from(src)).toString('utf8'), a = src.split('\n'), b = out.split('\n');
+    assert.equal(a.length, b.length, f + ' 行数不变');
+    a.forEach((l, i) => { if (l === b[i]) return; assert.equal(b[i], ''); assert.match(l, /^\s*(\/\/|\/\*.*\*\/\s*$)/, f + ':' + (i + 1)); });
+    if (f.endsWith('.js')) { assert.ok(!src.includes('`'), f + ' 用了反引号：多行文字里 // 开头的行会被当成注释去掉'); new vm.Script(out, { filename: f }); }
+    saved += src.length - out.length;
+  }
+  assert.ok(saved > 5000);
+  assert.equal(leanWeb('.js', Buffer.from('var u="https://a.jp"; // 说明\n  // 整行\nx()')).toString(), 'var u="https://a.jp"; // 说明\n\nx()');
+  assert.equal(leanWeb('.css', Buffer.from('/* a */ b{c:d}\n/* e */\nf{g:h}')).toString(), '/* a */ b{c:d}\n\nf{g:h}');
+  assert.equal(leanWeb('.html', Buffer.from('// x')).toString(), '// x');
+});

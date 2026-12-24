@@ -12,6 +12,18 @@
 npm ci            # 严格按 package-lock.json 装；升级依赖要跑全部测试（含 npm run test:pg）并有人审
 ```
 
+### 在自己的电脑上试用（助手用订阅，不用 API key）
+
+```
+npm ci                    # 第一次
+npm run local             # 打开 http://localhost:8787 ；终端里会显示管理后台的地址和令牌
+npm run local -- --reset  # 清空试用数据重新开始
+```
+
+- 助手调用这台电脑上已经登录的 `claude` 命令（Claude Code）回答，占用订阅的额度（`src/sub-llm.js`）。没装或没登录时其他功能照常，助手不开，终端里写明怎么办。
+- 工具、规则、确认这些都和正式的一样，但调用工具的方式不同，所以是近似结果，不能代替 `npm run eval`。只给自己试用；对外提供服务用 `ANTHROPIC_API_KEY`（设了 `DEPLOY_ENV` 时开不了）。
+- 只听 127.0.0.1，手机和别的电脑打不开。邮件不真的发出，验证码等内容直接显示在终端里。数据在 `local.db`，令牌在 `local-admin.token`，都不进 git。
+
 没设 `DATABASE_URL` 时用 Node 自带的 SQLite（库文件是 `DB_FILE`），开发、`npm test` 和单机部署都是这样；设了就用 PostgreSQL（见下面“数据库”）。
 
 ```

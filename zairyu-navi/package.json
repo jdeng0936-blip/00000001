@@ -8,6 +8,7 @@
   },
   "scripts": {
     "start": "node src/server.js",
+    "local": "node tools/local.js",
     "test": "node --test test/*.test.js",
     "e2e": "node e2e/run.js",
     "e2e:pg": "node tools/pg-dev.js run -- node e2e/run.js",

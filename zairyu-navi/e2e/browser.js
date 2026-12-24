@@ -472,6 +472,12 @@ async function step(name, fn) {
     assert.match(await gx.innerText('#next'), /还有\d+天/);
     const order = await gx.evaluate(() => { const a = document.getElementById('next').getBoundingClientRect().top, b = document.getElementById('gap-box').getBoundingClientRect().top; return a < b; });
     assert.ok(order, '下一步在“离目标还差什么”上面');
+    // 换到闯关页停在页面顶上；打开的任务就是下一步；电脑上七关都看得见；状态标签不拉成长条
+    const lay = await gx.evaluate(() => { const rt = document.getElementById('stages'), tg = document.querySelector('#gaps .tag'); return { y: scrollY, detail: document.querySelector('#detail h2').textContent, cut: rt.scrollWidth - rt.clientWidth, tag: tg.offsetWidth / tg.parentNode.offsetWidth }; });
+    assert.equal(lay.y, 0, '换页后在顶上'); assert.match(lay.detail, /住民登记/); assert.ok(lay.cut <= 1, '七关横排被切掉 ' + lay.cut + 'px'); assert.ok(lay.tag < 0.3, '状态标签被拉长');
+    // 用户自己点的任务，哪怕正好是之前自动选的那一件，也不跳回“下一步”
+    const mine = await gx.evaluate(() => { AUTO = '4-4'; document.querySelector('[data-k="node-4-4"]').click(); const a = SEL; renderRoute(); const b = SEL; SEL = null; renderRoute(); return [a, b, SEL === VIEW.next]; });
+    assert.deepEqual(mine, ['4-4', '4-4', true]);
     assert.equal(await gx.isVisible('#gap-start'), false, '答完了就不再提示回答');
   });
 

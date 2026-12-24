@@ -7,7 +7,7 @@ Array.prototype.forEach.call(document.querySelectorAll("form[data-nosubmit]"),fu
 var EMPTY={status:"none",entry:"",addr:"",exp:"",ins:false,age:true,lic:false,pr:false,arrive:"",work:"",married:"",hsp:"0",jp:"",pay:true,trips:[],setup:"",lifeGoal:"",goalYears:"",spouseKind:"",kids:"",parents:"",job:"",cond:{},condOn:"",city:"",jumin:"",ledgerOn:"",priorities:[]};
 // 本机缓存：概况、进度、“我的资料”，以及上次和服务器对上的内容 base（多台设备同时修改时合并用，见 /merge.js）
 var KEY="zairyu-demo-v3";
-var P=clone(EMPTY), DONE={}, DOCS=[], BASE=null, SEL=null, DSEL=null, SNOOZE=null;
+var P=clone(EMPTY), DONE={}, DOCS=[], BASE=null, SEL=null, AUTO=null, DSEL=null, SNOOZE=null;
 // 服务器给的数据：节点资料、路线（PLAN.view）、提醒、判断、永驻体检、同城示例、环节和服务商类别的对照、事件种类、选方案
 var NODES=[], PLAN=null, VIEW=null, REM=[], ADV=[], PRC=null, CITYD=null, LINKS=[], CATS=[], EVTYPES=[], OPTS=null, ROAD=null;
 // 选方案：当前主题和用户选过的条件（各主题共用，例如电话卡的用量也用在第一年的预算里）
@@ -84,11 +84,14 @@ function complete(id,on){
 }
 // 重画时焦点留在原来的按钮上（见 keepFocus）
 function renderRoute(){keepFocus(drawRoute)}
+// 用户自己选的任务：不再跟着“下一步”走
+function pick(id){SEL=id;AUTO=null;renderRoute()}
 function drawRoute(){
-  var nx=$("next"),route=$("route"),hb=$("h-badges");
+  var nx=$("next"),route=$("stages"),hb=$("h-badges");
   if(!VIEW||!NODES.length){$("h-title").textContent="正在读取你的路线…";nx.textContent="";route.textContent="";hb.textContent="";$("detail").textContent="";return}
   var V=VIEW;
-  if(!SEL||!viewOf(SEL)||!nodeOf(SEL))SEL=V.next||V.nodes[0].id;
+  // 用户没自己选过任务时，跟着“下一步”走（填完情况后不再停在旅游签）
+  if(!SEL||SEL===AUTO||!viewOf(SEL)||!nodeOf(SEL))SEL=AUTO=V.next||V.nodes[0].id;
   $("h-lv").textContent=V.level;$("h-title").textContent=V.titles[Math.min(V.level-1,V.titles.length-1)];
   var pct=V.max?Math.round(V.xp/V.max*100):0;$("h-bar").style.width=pct+"%";$("h-xp").setAttribute("aria-valuenow",String(pct));$("h-xp").setAttribute("aria-valuetext","经验 "+V.xp+" / "+V.max);
   $("h-nums").textContent="经验 "+V.xp+" / "+V.max+"　已完成 "+V.done+" / "+V.total+" 个任务";
@@ -105,16 +108,16 @@ function drawRoute(){
     L.appendChild(el("small",null,calm));nx.appendChild(L);
     if(SNOOZE&&SNOOZE===V.today){var z=el("button","ghost","今天休息中，点这里继续");z.type="button";z.onclick=function(){SNOOZE=null;renderRoute()};nx.appendChild(z)}
     else{var z2=el("button","ghost","今天先不办");z2.type="button";z2.onclick=function(){SNOOZE=V.today;toast("好，今天先休息，明天再提醒你。");renderRoute()};nx.appendChild(z2)}
-    var b=el("button","act gold","看怎么办");b.type="button";b.onclick=function(){SEL=nq.id;renderRoute();focusDetail()};nx.appendChild(b);
+    var b=el("button","act gold","看怎么办");b.type="button";b.onclick=function(){pick(nq.id);focusDetail()};nx.appendChild(b);
   }else{nx.appendChild(el("h2",null,"当前没有待办任务"))}
   drawGaps(V);
   route.textContent="";
   function nodeBtn(r,box){
-    var b=el("button","node "+r.state+(r.due&&r.state==="todo"?" due":""));b.type="button";b.setAttribute("aria-pressed",r.id===SEL?"true":"false");b.setAttribute("data-k","node-"+r.id);b.setAttribute("aria-controls","detail");
+    var b=el("button","node "+r.state+(r.due&&r.dueDays<31&&r.state==="todo"?" due":""));b.type="button";b.setAttribute("aria-pressed",r.id===SEL?"true":"false");b.setAttribute("data-k","node-"+r.id);b.setAttribute("aria-controls","detail");
     b.appendChild(el("span",null,(r.state==="done"?"✓ ":"")+r.title));
     var sub=r.due&&r.state==="todo"?r.dueText:(r.note||(r.state==="todo"?"待办":r.state==="ref"?"遇到时看":""));if(sub)b.appendChild(el("small",null,sub));
     if(r.state==="todo")b.appendChild(el("span","xpv","+"+r.xp+" 经验"));
-    b.onclick=function(){SEL=r.id;renderRoute();if(narrow())focusDetail()};box.appendChild(b);
+    b.onclick=function(){pick(r.id);if(narrow())focusDetail()};box.appendChild(b);
   }
   V.stages.forEach(function(name,i){
     var ns=V.nodes.filter(function(n){return n.stage===i}),app=ns.filter(function(n){return n.state!=="na"&&!n.ref}),dn=app.filter(function(n){return n.state==="done"}).length;
@@ -363,10 +366,11 @@ function renderAll(){renderLinks();renderCity();renderRoute();renderAdvice();ren
 var loadRoad=function(){};
 // 从路线图、离目标还差什么点某个任务：选中它，切到闯关页，焦点和画面移到任务详情
 var WANT_DETAIL=false;
-function openNode(id){SEL=id;renderRoute();if((location.hash||"#route")==="#route")setTimeout(focusDetail,0);else WANT_DETAIL=true}
+function openNode(id){pick(id);if((location.hash||"#route")==="#route")setTimeout(focusDetail,0);else WANT_DETAIL=true}
 // 永驻体检、时间线、出国记录和对照结果只针对永住：别的打算不显示；还没选、没想好的显示并写明
 function prPanels(){var g=P.lifeGoal||(P.pr?"pr":""),on=g===""||g==="pr"||g==="undecided";["pr-check","pr-tl","pr-more"].forEach(function(id){var x=$(id);if(x)x.hidden=!on});var n=$("pr-only");if(n)n.hidden=!on||g==="pr"}
 function renderGoal(){prPanels();if(window.ZStart)ZStart.drawGoal(ROAD,{ask:function(){quickInquiry("5-1","gyosei")}})}
+var SV="";
 function show(){
   // 永驻体检并进了“目标”页：旧的 #pr-check 打开目标页并滚到永驻体检
   var v=(location.hash||"#route").slice(1),anchor=null,qi=v.indexOf("?"),q=qi>=0?v.slice(qi+1):"";if(qi>=0)v=v.slice(0,qi);if(v==="pr-check"){v="goal";anchor="pr-check"}
@@ -377,6 +381,8 @@ function show(){
   Array.prototype.forEach.call(document.querySelectorAll("#nav a"),function(a){if(a.getAttribute("href")==="#"+v)a.setAttribute("aria-current","page");else a.removeAttribute("aria-current")});
   if(v==="start"&&window.ZStart)ZStart.draw();
   if(v==="goal")loadRoad();
+  // 换页时回到页面顶上
+  if(SV&&SV!==v&&!anchor&&!WANT_DETAIL)scrollTo(0,0);SV=v;
   if(v==="route"&&WANT_DETAIL){WANT_DETAIL=false;setTimeout(focusDetail,0)}else WANT_DETAIL=false;
   prPanels();
   if(v==="ledger")withLedger(function(){ZLedger.load()});
@@ -936,7 +942,7 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
   function start(u){
     started=true;bootN=0;install();accountUi();$("ask-state").textContent="";
     // 缴费记录（web/ledger.js）：接口、保存队列、打开某个任务的说明
-    LGH={api:api,uid:function(){return acct?acct.id:null},why:why,flush:flush,refresh:function(){return refresh()},pull:function(){return api("GET","/users/"+acct.id).then(function(u){return dirty()?refresh():adopt(u)})},openNode:function(id){SEL=id;renderRoute();setTimeout(focusDetail,0)}};if(window.ZLedger)ZLedger.init(LGH);
+    LGH={api:api,uid:function(){return acct?acct.id:null},why:why,flush:flush,refresh:function(){return refresh()},pull:function(){return api("GET","/users/"+acct.id).then(function(u){return dirty()?refresh():adopt(u)})},openNode:openNode};if(window.ZLedger)ZLedger.init(LGH);
     SRV={get:function(p){return api("GET","/users/"+acct.id+p)},why:why};
     // 上次的修改没存上：以本机的内容为准发给服务器（服务器的比 base 新时回 409，逐项合并后再存）
     var resend=dirty()&&owned();

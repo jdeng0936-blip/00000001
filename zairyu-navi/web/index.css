@@ -32,7 +32,7 @@ nav a[aria-current="page"]{background:var(--accent);border-color:var(--accent);c
 .view.on{display:flex}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;min-width:0}
 h2{font-size:16px;margin:0 0 10px;font-weight:700}
-.lead{margin:0 0 10px;color:var(--mute);max-width:65ch;font-size:14px}
+.lead{margin:0 0 10px;color:var(--mute);max-width:48em;font-size:14px}
 form.q{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:flex-end}
 label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mute)}
 label.check{flex-direction:row;align-items:center;gap:6px;color:var(--ink);font-size:14px;min-height:24px}
@@ -57,11 +57,12 @@ details[open] summary{margin-bottom:12px}
 .next{border-left:6px solid var(--gold);display:flex;flex-wrap:wrap;gap:10px 20px;align-items:center;justify-content:space-between}
 .next h2{font-size:20px;margin:2px 0}
 .next .k{font-size:12px;color:var(--gold);font-weight:700}
+.next>div{flex:1 1 260px}
 .facts{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--mute)}
 .facts b{color:var(--ink);font-weight:500}
 /* 关卡 */
 .route{display:flex;gap:12px;overflow-x:auto;padding-bottom:6px}
-.stage{flex:1 0 172px;min-width:0;display:flex;flex-direction:column;gap:8px}
+.stage{flex:1 0 146px;min-width:0;display:flex;flex-direction:column;gap:8px}
 .stage h3{font-size:13px;margin:0;color:var(--mute);font-weight:500;display:flex;justify-content:space-between;gap:6px;align-items:baseline}
 .stage h3 b{color:var(--ink);font-weight:700;font-size:14px}
 .stage.clear h3 b{color:var(--gold)}
@@ -80,7 +81,7 @@ details[open] summary{margin-bottom:12px}
 .node[aria-pressed="true"]{box-shadow:0 0 0 2px var(--accent)}
 /* 详情 */
 #detail h2{font-size:20px}
-.sum{max-width:65ch;margin:0 0 12px}
+.sum{max-width:48em;margin:0 0 12px}
 .two{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px}
 .box{border:1px solid var(--line);border-radius:8px;padding:10px 12px}
 .box h3{margin:0 0 6px;font-size:13px;color:var(--mute);font-weight:500}
@@ -90,7 +91,7 @@ table{border-collapse:collapse;width:100%}
 th,td{text-align:left;vertical-align:top;padding:7px 8px;border-top:1px solid var(--line)}
 th{font-weight:500;color:var(--mute);white-space:nowrap}
 #detail th{width:9em}
-.tag{display:inline-block;font-size:12px;border-radius:4px;padding:0 6px;margin-left:6px;background:var(--gold-soft);color:var(--gold);white-space:nowrap}
+.tag{display:inline-block;align-self:flex-start;font-size:12px;border-radius:4px;padding:0 6px;margin-left:6px;background:var(--gold-soft);color:var(--gold);white-space:nowrap}
 .tag.ok{background:var(--done-soft);color:var(--done)}
 .tag.bad{background:var(--bad-soft);color:var(--bad)}
 .tag.info{background:var(--accent-soft);color:var(--accent)}
@@ -253,3 +254,8 @@ a.rem-src{display:flex;font-size:12px}
   .gl-nodes li a,.gl-cmp td a{min-height:44px}
 }
 #pl-list>p,#pl-list>.panel{grid-column:1/-1}
+#f-prio{flex:1 0 100%;flex-flow:wrap;gap:0 16px}
+#ex-body{display:grid;gap:16px}#ex-body>*{min-width:0}
+label,select{max-width:100%}
+.cards+div{margin-top:10px}
+#f-prio label{min-width:6em}
