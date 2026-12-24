@@ -224,7 +224,7 @@ module.exports = function mailArea(c) {
       await o.tx(async (t) => {
         // 只改还在排队的：占的时间过了、另一个进程已经接手发出去（sent）的，这边晚到的失败不把它改回排队（不会多发一遍）
         const r = await t._one('SELECT tries, kind, status FROM outbox WHERE id=$1 FOR UPDATE', [id]); if (!r || r.status !== 'queued') return;
-        const tries = r.tries + 1, wait = retryMs(tries, clock(), opt && opt.keepUntil), giveUp = wait == null;
+        const tries = r.tries + 1, wait = retryMs(tries, clock(), opt), giveUp = wait == null;
         await t._q('UPDATE outbox SET status=$1, tries=$2, next_try_at=$3, last_error=$4 WHERE id=$5', [giveUp ? 'failed' : 'queued', tries, giveUp ? null : isoOf(clock() + wait), String(err).slice(0, 300), id]);
         if (giveUp && opt && opt.left) await t.detachReminders(id, opt.left);
         if (giveUp) await t._q("UPDATE reminder_sends SET status='failed' WHERE outbox_id=$1", [id]);

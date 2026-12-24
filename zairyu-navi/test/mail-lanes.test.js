@@ -37,7 +37,7 @@ async function world(fn) {
   };
   try { await fn(w); } finally { await w.store.close(); }
 }
-const reminder = (stage, dl) => ({ prio: reminderPrio(stage, dl) });
+const reminder = (daysLeft, dl) => ({ prio: reminderPrio(daysLeft, dl) });
 // 真实发信那样的假 sender（dev: false：会经过闸）
 const fake = (send) => ({ name: 'fake', dev: false, timeoutMs: 1000, send });
 const throttle = (ms) => Object.assign(new Error('邮件接口返回 429（太快了）'), { throttled: true, retryAfterMs: ms == null ? null : ms });
@@ -49,7 +49,7 @@ test('先后：提醒按“今天、明天、2 到 7 天”，每一档里真正
   await world(async (w) => {
     const u = await w.store.createUser('v');
     await w.store.bindEmail(u.id, 'li@example.com', 'v'); await w.store.setRemindOptIn(u.id, true);
-    const it = (rkey, stage, dl) => ({ rkey, due: '2026-10-2' + stage, stage, dl });
+    const it = (rkey, stage, dl) => ({ rkey, due: '2026-10-2' + stage, stage, daysLeft: stage, dl });
     const mail = () => ({ subject: 's', body: 'b' });
     await w.store.queueReminderMail(u.id, [it('a', 7, false)], [7, 1, 0], mail);
     await w.store.queueReminderMail(u.id, [it('b', 7, false), it('c', 1, true), it('d', 0, false)], [7, 1, 0], mail);
@@ -435,7 +435,7 @@ async function people(w, n, item) {
 }
 test('等时刻、等暂停的时候退订、关提醒、删号：手上那几封不再发，一封都不多', async () => {
   await world(async (w) => {
-    const ids = await people(w, 8, { rkey: 'k', due: '2026-10-26', stage: 1, dl: true });
+    const ids = await people(w, 8, { rkey: 'k', due: '2026-10-26', stage: 1, daysLeft: 1, dl: true });
     const token = (await w.store.remindTarget(ids[1])).unsubToken, sent = []; let n = 0, done = false;
     const sender = fake(async (m) => { if (++n === 1) throw throttle(25000); sent.push(m.subject); });
     const sleep = async (ms) => { while (!w.logs.length) await yieldNow(); /* 第一封有了结果才拨时钟 */ if (!done) { done = true; await w.store.unsubscribeByToken(token); await w.store.setRemindOptIn(ids[2], false); await w.store.deleteUser(ids[3]); } await w.sleep(ms); };

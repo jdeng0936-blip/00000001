@@ -217,18 +217,18 @@ const cnDate = (ymd) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd); retur
 const leftText = (n, dl, mark) => (n === 0 ? '今天' : n === 1 ? '明天' : '还有 ' + n + ' 天') + (dl && (mark || n <= 1) ? '到期' : '');
 // 依据里的链接只接受 https 开头、没有空白的地址（和网页上的规则一样）
 const okUrl = (u) => typeof u === 'string' && /^https:\/\/\S+$/.test(u);
-// 确定申告那一条下面的说明（2026-12-23 负责人决定：第一封发给所有人，写清哪些情况要申告；同一天又定第一封在 2 月 16 日发）。只照抄 4-5 里已核实的一般条件（引擎的 filingInfo），
+// 确定申告那一条下面的说明（2026-12-23 负责人决定：第一封发给所有人，写清哪些情况要申告；同一天又定三封在 2 月 16 日、3 月 8 日、3 月 15 日发）。只照抄 4-5 里已核实的一般条件（引擎的 filingInfo），
 // 不说收件人要不要申告；没有核实的行不带，一行都没有时只留国税厅的页面。skipUrl：不用登录的“我今年不用申告”（src/server.js 的 /api/tax-skip）。
-// first：第一封，写明后面还有哪两封、怎么就不再发（src/scheduler.js 的 itemsOf；前一天、当天那两封不带）
+// later：后面还有哪几封（YYYY-MM-DD，src/scheduler.js 的 itemsOf），写明是哪天、怎么就不再发；最后一封没有
 function filingLines(x) {
   const y = +x.due.slice(0, 4) - 1, f = x.filing, l = ['   说的是 ' + y + ' 年 1 月到 12 月的收入（' + y + ' 年分）。你要不要申告，我们不判断。'];
   if (f.rows.length) l.push('   下面是资料里的一般条件，说的是领工资的人；只列了常见的几种，全部情形看国税厅的页面：', ...f.rows.map((r) => '   ・' + r.key + '：' + r.text));
   l.push('   自己做生意、领年金等情况，条件不一样。拿不准的，请问税务署或税理士。');
   const src = f.src.filter((s) => okUrl(s.url));
   if (src.length) l.push('   依据：', ...src.flatMap((s) => ['   ' + s.title, '   ' + s.url]));
-  if (x.first) {
-    const md = (ms) => { const d = new Date(ms); return (d.getUTCMonth() + 1) + '月' + d.getUTCDate() + '日'; }, due = Date.parse(x.due + 'T00:00:00Z');
-    l.push('', '   这件事后面还有两封邮件，' + md(due - 24 * 60 * 60 * 1000) + '和' + md(due) + '各一封。选了“我今年不用申告”，或者办完以后在应用里把任务“年末调整和确定申告”标成已完成的，就不再发。');
+  if (x.later) {
+    const md = x.later.map((d) => cnDate(d).replace(/^\d+年/, ''));
+    l.push('', '   这件事后面还有' + (md.length > 1 ? '两封邮件，' + md.join('和') + '各一封' : '一封邮件，' + md[0] + '发') + '。选了“我今年不用申告”，或者办完以后在应用里把任务“年末调整和确定申告”标成已完成的，就不再发。');
   }
   if (x.skipUrl) l.push('', '   我今年不用申告，别再提醒这件事（不用登录，打开后还要点一次确认；只管 ' + y + ' 年分这一次，可以改回来，别的提醒不受影响）：', '   ' + x.skipUrl);
   return l;
@@ -245,7 +245,9 @@ function doneText(items) {
 function reminderMail(items, appUrl, unsubUrl) {
   const n = items.length, soon = Math.min.apply(null, items.map((x) => x.daysLeft)), early = items.every((x) => x.early), allDl = items.every((x) => x.dl && !x.early);
   // 这一封里全是快到的期限才说“到期”；混着别的日子、或者离期限还早的（early）就说“要留意”。标题里从来不写是哪件事
-  const subject = '【在留导航】有 ' + n + ' 件事' + (!allDl ? '要留意' : soon === 0 ? '今天到期' : soon === 1 ? '明天到期' : '快到期限');
+  // 几件不是同一天到期的（3 月 8 日和今天到期的事合在一封里的确定申告还有 7 天），不能说成全都今天、明天到期：只说最早的那件
+  const when = soon === 0 ? '今天到期' : soon === 1 ? '明天到期' : '快到期限', mixed = soon <= 1 && items.some((x) => x.daysLeft !== soon);
+  const subject = '【在留导航】有 ' + n + ' 件事' + (!allDl ? '要留意' : mixed ? '快到期限，最早的' + when : when);
   const blocks = items.map((x, i) => {
     const lines = [(i + 1) + '. ' + cnDate(x.due) + '（' + leftText(x.daysLeft, x.dl, !early && !allDl) + '）', '   ' + x.txt];
     const s = x.src;
@@ -331,7 +333,7 @@ const scrub = (e) => String(e && e.message ? e.message : e).replace(/[^\s<>"(),;
 // 只有发信本身（sender.send）和 prepare 出错才算这一封试过一次。读写库出错：这一封放回去、这一轮结束、错误抛出去，和占不到一样；已经发出去、只是记不下来的，
 // 多记两次，还不行就留着（占的时间过了会重发，“至少发一次”）。
 // 还要停很久的话这一轮就结束（结果里有 paused，没有 more，不会马上再来一轮），下一分钟再看；排了 24 小时还在被限流的邮件按普通的失败算，不会永远转下去。
-// opts.prepare(row)：发之前再看一眼（提醒邮件用；可以返回 Promise）。返回 null 表示不该发了，这封记为 dropped；返回 { subject, text, headers } 则按它发（另带 keepUntil 的：重试都用完了也不放弃，到那一刻为止每 12 小时再试）；
+// opts.prepare(row)：发之前再看一眼（提醒邮件用；可以返回 Promise）。返回 null 表示不该发了，这封记为 dropped；返回 { subject, text, headers } 则按它发（另带 keepUntil 的：重试都用完了也不放弃，到那一刻为止每 12 小时再试，最后半天越试越密）；
 // missed（{ late, last } 或 null）：照发，但有几条排得太久、过了日子没写进去，发出以后和下面的 late 一样算一封。
 // 返回 { late: true, last } 表示本来该发、排得太久过了日子（last：以后也没有别的一档了）：也记为 dropped，另外算在结果的 late 里，一轮写一行 mail.late（docs/ops.md 12.10）。
 // opts.concurrency、opts.ratePerSec：见 mailConfig；不给就是一封一封地发、不限速（测试和本地开发）。
@@ -345,7 +347,7 @@ const PAUSE_WAIT_MS = 30 * 1000; // 停得比这个短就在这一轮里等
 const RECHECK_MS = 1000; // prepare 之后等得比这个久，发之前再做一次
 const jstDay = (ms) => Math.floor((ms + 9 * 60 * 60 * 1000) / (24 * 60 * 60 * 1000));
 const THROTTLE_GIVE_UP_MS = 24 * 60 * 60 * 1000;
-// 对方不收这个地址的（错误带 rejected），keepUntil 最多算到排进来 3 天：地址真的坏了，2 月 16 日那封不会一直试到 3 月 13 日；对方一时认错的，坏一两天也还等得到
+// 对方不收这个地址的（错误带 rejected），keepUntil 最多算到排进来 3 天：地址真的坏了，2 月 16 日那封不会一直试到 3 月 7 日；对方一时认错的，坏一两天也还等得到
 const REJECT_KEEP_MS = 3 * 24 * 60 * 60 * 1000;
 // 提醒的 prepare 自己出错（读库超时、断线）：和发信商无关，这时也不知道 keepUntil。平常的重试已经用完的不因此放弃，照样每 12 小时再试；最多到排进来 30 天，过了日子的 prepare 自己会丢掉
 const PREPARE_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
@@ -392,7 +394,7 @@ async function deliverOutbox(store, sender, opts) {
     let g = null, m = null, at = 0, accepted = false, saved = row, keepUntil = 0, left = null, missed = null;
     // 手上这一封是停完以后去试的、又没有真的去试：让下一封去试
     const giveBack = async () => { const t = g && g.probe ? g.token : 0; g = null; if (t) await store.mailProbeDone(false, t); };
-    const fail = async (e, keep) => { done.delete(row.id); await store.markFailed(row.id, scrub(e), { keepUntil: keep == null ? keepUntil : keep, left }); r.failed++; }; // done：到了重试的时间，在同一轮里就可以再试
+    const fail = async (e, keep) => { done.delete(row.id); await store.markFailed(row.id, scrub(e), { keepUntil: keep == null ? keepUntil : keep, rejected: !!(e && e.rejected), left }); r.failed++; }; // done：到了重试的时间，在同一轮里就可以再试
     const age = (ms) => Date.parse(row.createdAt) + ms, countLate = (x) => { if (x) { extra.late++; if (x.last) extra.last++; } };
     const drop = async (why) => { await store.dropMail(row.id, why); r.dropped++; return false; };
     // 按眼下的情况准备好要发的 m。返回 false 表示不发了（已经记好）

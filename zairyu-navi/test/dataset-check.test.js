@@ -65,6 +65,11 @@ test('合成数据的提醒记录：按“每小时一轮、日本时间 9 点�
   const one = Object.assign(it('2026-12-15'), { once: true });
   assert.deepEqual(reminderRuns([one], Date.parse('2026-01-01T00:00:00Z'), now, 0).map((r) => [new Date(r.at).toISOString(), r.claims[0].stage]), [['2026-12-08T00:00:00.000Z', 7]]);
   assert.deepEqual(reminderRuns([one], Date.parse('2026-12-12T05:20:00Z'), now, 0).map((r) => r.claims[0].stage), [7]); assert.deepEqual(reminderRuns([one], Date.parse('2026-12-14T05:20:00Z'), now, 0), []);
+  // 确定申告的三档：2 月 16 日、3 月 8 日、3 月 15 日（和定时任务用同一个 windowsOf）；3 月 10 日才开的从第二档起。先后用的 daysLeft 是真的还剩几天
+  const tax = { rkey: 't', due: '2027-03-15', tag: '每年', first: '2027-02-16', second: '2027-03-08' }, taxRuns = (on) => reminderRuns([tax], Date.parse(on), nowOf('2027-03-15T03:00'), 0).map((r) => { const c = r.claims[0]; return [new Date(r.at).toISOString().slice(5, 13), c.stage, c.daysLeft, c.early, c.skipped.join('')]; });
+  assert.deepEqual(taxRuns('2027-01-01T00:00:00Z'), [['02-16T00', 7, 27, true, ''], ['03-08T00', 1, 7, false, ''], ['03-15T00', 0, 0, false, '']]);
+  assert.deepEqual(taxRuns('2027-03-10T05:20:00Z'), [['03-10T06', 1, 5, false, '7'], ['03-15T00', 0, 0, false, '']]);
+  assert.deepEqual(withPastYears([tax]).map((x) => [x.due, x.first, x.second].join(' ')), ['2027-03-15 2027-02-16 2027-03-08', '2026-03-15 2026-02-16 2026-03-08', '2025-03-15 2025-02-16 2025-03-08']);
   // 标了完成、点了“今年不用”（until）以后不再占
   assert.deepEqual(reminderRuns([Object.assign(it('2026-12-15'), { until: Date.parse('2026-12-10T00:00:00Z') })], Date.parse('2026-01-01T00:00:00Z'), now, 0).map((r) => r.claims[0].stage), [7]);
   // markFrom：引擎在 s 以前算不出这一条时 from 记成 s；只看会占档的、到期日附近的时刻

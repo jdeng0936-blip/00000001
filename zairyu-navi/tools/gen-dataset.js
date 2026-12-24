@@ -39,7 +39,7 @@
 //   一封“有新设备登录”的通知；另有 20% 要过一次验证码没有用（只有这种和通知会随机记成失败）。最近 24 小时（加 10 分钟）里的验证码另有 email_challenges 的一行（用过的记着用的时刻；purgeExpired 删过期一天以后的）。
 // 提醒邮件和提醒发送记录（reminder_sends）：只给开着提醒、没退信的账号，用 src/scheduler.js 的 mailableOf 按这个账号现在的数据算出提醒（rkey 和定时任务算的一样）；
 //   “每年”的几件（年末调整、确定申告、住民税）往前一年、两年也算一次（文字不带年份，rkey 一样）；年末调整和住民税只占 7 天前那一档（引擎的 once）；
-//   确定申告的第一封（也记成 7 这一档）从 2 月 16 日起占（引擎的 first）。以前几年的也这样造（那时第一封还是 3 月 8 日，只是让表里有各个年份的行）。
+//   确定申告的三封是 2 月 16 日、3 月 8 日、3 月 15 日（记成 7、1、0；src/scheduler.js 的 windowsOf）。以前几年的也这样造（那时还是别的日子，只是让表里有各个年份的行）。
 //   4-5 标了完成的，从标的那一刻起，那一次的年末调整和确定申告不再占档（3月16日到9月标的算刚过去的那一次，完成日期记 3月15日，和引擎的 doneDate 一样）；收到确定申告邮件的人里有 --mute 说的那么多，收到以后 3 天内点了
 //   “我今年不用申告”（reminder_mutes 一行、留痕一行），之后那一次不再占档。以前几年的也这样造（那时还没有这个按钮，只是让表里有各个年份的行）。
 // 按“每小时一轮、日本时间 9 点以后才跑”的稳态补出
@@ -170,26 +170,23 @@ function firstRunAt(t) {
   const h = new Date(t + 9 * HOUR).getUTCHours();
   return h < 9 ? jstDay(t) : h < 23 ? Math.ceil(t / HOUR) * HOUR : jstDay(t) + DAY;
 }
-// 一条提醒的第一档从哪天起占（日历日的毫秒数）：带 first 的是那一天，别的是到期前 7 天
-const startOf = (it) => (it.first ? Date.parse(it.first + 'T00:00:00Z') : Date.parse(it.due + 'T00:00:00Z') - 7 * DAY);
+// 一条提醒的第一档从哪天起占（日历日的毫秒数；每一档的日子和定时任务用同一个 windowsOf）
+const startOf = (it) => sched().windowsOf(it)[0].from;
 // 一个开着提醒的账号以前每一轮占过的档（见开头“提醒邮件和提醒发送记录”）。list 的每一条可以带 from（这一条最早什么时候算得出来，毫秒）；
-// 这一条从 optInAt 和 from 两者中晚的那一刻以后的第一轮起才占档；带 until 的（标了完成、点了“今年不用”的毫秒）从那一刻起不再占；once 的只占 7 天前那一档；带 first 的（确定申告）第一档从那一天起，别的从 7 天前起。返回 [{ at（那一轮的时刻）, claims: [{ rkey, due, stage, skipped: [档…] }] }]，按时刻排好
+// 这一条从 optInAt 和 from 两者中晚的那一刻以后的第一轮起才占档；带 until 的（标了完成、点了“今年不用”的毫秒）从那一刻起不再占。返回 [{ at（那一轮的时刻）, claims: [{ rkey, due, stage, daysLeft, skipped: [档…] }] }]，按时刻排好
 function reminderRuns(list, optInAt, nowMs, spreadMs) {
-  const { stageOf } = sched();
+  const { windowsOf, STAGES } = sched();
   const runs = new Map();
   const put = (at, c) => { if (at + spreadMs >= nowMs) return; if (!runs.has(at)) runs.set(at, []); runs.get(at).push(c); };
   for (const it of list) {
-    const firstAt = firstRunAt(it.from > optInAt ? it.from : optInAt), firstDay = jstDay(firstAt);
-    const d = Date.parse(it.due + 'T00:00:00Z');
-    const x0 = Math.max(startOf(it), firstDay);
-    if (x0 > d) continue;
-    const s0 = stageOf(Math.round((d - x0) / DAY));
-    if (it.once && s0 !== 7) continue;
-    const claim = (at, c) => { if (it.until == null || at + spreadMs < it.until) put(at, c); };
-    claim(x0 === firstDay ? firstAt : x0, { rkey: it.rkey, due: it.due, dl: it.dl, stage: s0, early: d - x0 > 7 * DAY, skipped: [7, 1, 0].filter((s) => s > s0) });
-    if (it.once) continue;
-    if (s0 === 7) claim(d - DAY, { rkey: it.rkey, due: it.due, dl: it.dl, stage: 1, skipped: [] });
-    if (s0 !== 0) claim(d, { rkey: it.rkey, due: it.due, dl: it.dl, stage: 0, skipped: [] });
+    const firstAt = firstRunAt(it.from > optInAt ? it.from : optInAt), firstDay = jstDay(firstAt), due = Date.parse(it.due + 'T00:00:00Z');
+    let first = true; // 占到的第一档：更早的档一起记成 skipped
+    for (const w of windowsOf(it)) {
+      if (w.to < firstDay) continue;
+      const day = Math.max(w.from, firstDay), at = day === firstDay ? firstAt : day, daysLeft = Math.round((due - day) / DAY);
+      if (it.until == null || at + spreadMs < it.until) put(at, { rkey: it.rkey, due: it.due, dl: it.dl, stage: w.stage, daysLeft, early: daysLeft > 7, skipped: first ? STAGES.filter((s) => s > w.stage) : [] });
+      first = false;
+    }
   }
   return [...runs.entries()].sort((a, b) => a[0] - b[0]).map(([at, claims]) => ({ at: at + spreadMs, claims }));
 }
@@ -198,7 +195,7 @@ function withPastYears(list) {
   const out = list.slice(), seen = new Set(list.map((x) => x.rkey + x.due));
   for (const x of list) {
     if (x.tag !== '每年') continue;
-    for (const k of [1, 2]) { const due = (+x.due.slice(0, 4) - k) + x.due.slice(4); if (!seen.has(x.rkey + due)) { seen.add(x.rkey + due); out.push(Object.assign({}, x, { due, past: true }, x.first ? { first: (+x.first.slice(0, 4) - k) + x.first.slice(4) } : {})); } }
+    for (const k of [1, 2]) { const due = (+x.due.slice(0, 4) - k) + x.due.slice(4); if (!seen.has(x.rkey + due)) { seen.add(x.rkey + due); out.push(Object.assign({}, x, { due, past: true }, x.first ? { first: (+x.first.slice(0, 4) - k) + x.first.slice(4), second: (+x.second.slice(0, 4) - k) + x.second.slice(4) } : {})); } }
   }
   return out;
 }

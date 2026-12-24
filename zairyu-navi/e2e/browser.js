@@ -1104,7 +1104,7 @@ async function step(name, fn) {
     await p.reload(); await apiReady(p); await go('#reminders');
     await p.waitForSelector('#rm-mail-on', { timeout: 5000 });
     assert.equal(await p.isChecked('#rm-mail-on'), false, '默认是关的');
-    assert.match(await p.innerText('#rm-mail'), /期限前 7 天、前 1 天和当天各发一封（.*确定申告的第一封从 2 月 16 日起发）/);
+    assert.match(await p.innerText('#rm-mail'), /期限前 7 天、前 1 天和当天各发一封（.*确定申告从 2 月 16 日、3 月 8 日起各发一封，3 月 15 日当天再发一封）/);
     assert.match(await p.innerText('#rm-mail-state'), /还没有打开。绑定的邮箱是 e\*\*\*@example\.com/);
     assert.equal(await p.locator('#au-push-row, #au-mail, #au-cal').count(), 0, '没有演示用的“授权”和“邮件提醒”的勾');
     assert.equal((await json(E, { headers: h })).remindOptIn, false);
@@ -1174,7 +1174,7 @@ async function step(name, fn) {
       await app.store.bindEmail(u.id, 'tax@example.com', 'v', null, null); await app.store.setRemindOptIn(u.id, true);
       assert.equal((await app.remind()).mails, 0, '2 月 15 日（日本时间）还不发'); t = Date.parse('2027-02-16T03:00:00Z'); await app.remind(); await app.deliver();
       const mail = (await app.store.listOutbox({ to: 'tax@example.com' })).filter((m) => m.kind === 'reminder').pop();
-      assert.equal(mail.subject, '【在留导航】有 1 件事要留意'); assert.match(mail.body, /3月15日（还有 27 天）/); assert.match(mail.body, /3月14日和3月15日各一封/);
+      assert.equal(mail.subject, '【在留导航】有 1 件事要留意'); assert.match(mail.body, /3月15日（还有 27 天）/); assert.match(mail.body, /后面还有两封邮件，3月8日和3月15日各一封/);
       assert.match(mail.body, /可以申告退税的情形（不是必须）/); const link = /https?:\/\/\S+\/api\/tax-skip\?t=[\w-]+&y=2027/.exec(mail.body); assert.ok(link, '带“我今年不用申告”的链接');
       const muted = async () => (await app.store.listReminderMutes(u.id)).length;
       const m1 = await tc.newPage(); m1.on('pageerror', (e) => errs.push(e.message));

@@ -249,10 +249,10 @@ module.exports = function mailArea(c) {
     updateMail(id, m) { db.prepare("UPDATE outbox SET subject=?, body=?, headers=? WHERE id=? AND status='queued'").run(m.subject, m.body, m.headers ? JSON.stringify(m.headers) : null, id); },
     // 发送失败：1 分钟、5 分钟、30 分钟、2 小时、12 小时后各重试一次，第 5 次重试还失败就记为 failed，不再发
     // 只改还在排队的（status='queued'）：占的时间过了、另一个进程已经接手发出去（sent）或放弃了的，这边晚到的失败不再把它改回排队，不会多发一遍
-    // opt.keepUntil（毫秒）：没有下一封来补的（只发一封的年末调整、住民税）、离下一封还有几周的（确定申告的第一封，到 3 月 13 日为止）重试用完了也不放弃，每 12 小时再试，下一次会过了那一刻的才记为 failed（store-common 的 retryMs）
+    // opt.keepUntil（毫秒）：没有下一封来补的（只发一封的年末调整、住民税）、离下一封还有几天到几周的（确定申告的第一封到 3 月 7 日、第二封到 3 月 14 日为止）重试用完了也不放弃，每 12 小时再试，最后半天越试越密，一直试到那一刻之前 2 小时以内才记为 failed；opt.rejected：对方不收这个地址，最后半天不加试（store-common 的 retryMs）
     markFailed(id, err, opt) {
       const r = db.prepare('SELECT tries, kind, status FROM outbox WHERE id=?').get(id); if (!r || r.status !== 'queued') return;
-      const tries = r.tries + 1, wait = retryMs(tries, clock(), opt && opt.keepUntil), giveUp = wait == null;
+      const tries = r.tries + 1, wait = retryMs(tries, clock(), opt), giveUp = wait == null;
       db.prepare('UPDATE outbox SET status=?, tries=?, next_try_at=?, last_error=? WHERE id=?').run(giveUp ? 'failed' : 'queued', tries, giveUp ? null : isoOf(clock() + wait), String(err).slice(0, 300), id);
       if (giveUp && opt && opt.left) this.detachReminders(id, opt.left);
       if (giveUp) db.prepare("UPDATE reminder_sends SET status='failed' WHERE outbox_id=?").run(id);
@@ -268,7 +268,7 @@ module.exports = function mailArea(c) {
         .filter((r) => (!f.status || r.status === f.status) && (!f.to || r.to === f.to)).map((r) => Object.assign(r, { headers: r.headers ? JSON.parse(r.headers) : null }));
     },
     // 一个账号这一轮的期限提醒邮件（一个事务，scheduler.runOnce 用）：再确认一次还开着提醒（刚退订的不发）；每条占下自己的一档，
-    // 更早的档记成 skipped（以后也不补发）；新占到的合成一封排进发件箱。items：[{ rkey, due, stage, dl, early, … }]（这一封的先后按最急的那一条，mailLane）；stages：全部的档（[7, 1, 0]）；
+    // 更早的档记成 skipped（以后也不补发）；新占到的合成一封排进发件箱。items：[{ rkey, due, stage, daysLeft, dl, early, … }]（这一封的先后按最急的那一条，mailLane）；stages：全部的档（[7, 1, 0]）；
     // mailFor(新占到的几条, { email, unsubToken }) 返回 { subject, body, headers }。返回排进去的条数（0 表示没排）
     queueReminderMail(userId, items, stages, mailFor) {
       return this.tx(() => {

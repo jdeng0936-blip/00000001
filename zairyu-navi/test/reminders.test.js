@@ -480,7 +480,11 @@ test('提醒邮件的文字：不含会被敏感号码过滤拦下的写法；�
     { due: '2026-12-10', daysLeft: 1, txt: '别的事', dl: true, src: { law: 'x', title: 'y', url: 'http://insecure.example/' } }
   ];
   const m = TEXTS.reminder(items, APP, APP + '/api/unsubscribe?t=abcDEF_-123');
-  assert.equal(m.subject, '【在留导航】有 3 件事今天到期');
+  assert.equal(m.subject, '【在留导航】有 3 件事快到期限，最早的今天到期', '不是同一天到期的，不说成全都今天到期');
+  // 标题：都是同一天的照旧；有早有晚的只说最早的那件；最早的也还有 2 天以上的照旧；混着“该留意的日子”的照旧
+  const subj = (...l) => TEXTS.reminder(l.map(([daysLeft, dl]) => ({ due: '2026-12-09', daysLeft, txt: 't', src: null, dl: dl !== false })), APP, 'u').subject.replace('【在留导航】', '');
+  assert.deepEqual([subj([0], [0]), subj([1], [1]), subj([0], [1]), subj([1], [7]), subj([2], [7]), subj([0], [7, false])],
+    ['有 2 件事今天到期', '有 2 件事明天到期', '有 2 件事快到期限，最早的今天到期', '有 2 件事快到期限，最早的明天到期', '有 2 件事快到期限', '有 2 件事要留意']);
   assert.ok(m.text.includes('https://www.moj.go.jp/a.html') && m.text.includes('https://www.moj.go.jp/b.html'));
   assert.ok(!m.text.includes('javascript:') && !m.text.includes('insecure.example') && !m.text.includes('另一页'));
   // 链接以外的文字过一遍敏感号码过滤（日期、天数、条文号都不应当被当成号码）

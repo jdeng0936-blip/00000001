@@ -14,11 +14,15 @@ const EMPTY_PROFILE = { status: 'none', entry: '', addr: '', exp: '', ins: false
 
 // 验证码错几次作废、每个账号最多留几个找回登录、邮件发送失败后隔多久重试（分钟）
 const MAX_ATTEMPTS = 5, MAX_SESSIONS = 10, BACKOFF_MIN = [1, 5, 30, 120, 720];
-// 发送失败第 tries 次以后隔多少毫秒再试；null 是不再试（记为 failed）。keepUntil（毫秒，可以没有）：没有下一封来补的邮件（只发一封的年末调整、住民税）、离下一封还有几周的邮件（确定申告的第一封）
-// 上面几次都用完以后按最后一档（12 小时）接着试，下一次会晚于 keepUntil 的才不再试
-const retryMs = (tries, nowMs, keepUntil) => {
-  const wait = BACKOFF_MIN[Math.min(tries, BACKOFF_MIN.length) - 1] * 60 * 1000;
-  return tries <= BACKOFF_MIN.length || (keepUntil && nowMs + wait < keepUntil) ? wait : null;
+// 发送失败第 tries 次以后隔多少毫秒再试；null 是不再试（记为 failed）。opt.keepUntil（毫秒，可以没有）：没有下一封来补的邮件（只发一封的年末调整、住民税）、离下一封还有几天到几周的邮件（确定申告的第一封、第二封）
+// 上面几次都用完以后按最后一档（12 小时）接着试；再隔这么久就晚于 keepUntil 了的，改成隔剩下时间的一半（不到 1 小时就算了），所以最后一次总在 keepUntil 之前 2 小时以内：发信商最后一天下午才好的也赶得上。
+// opt.rejected（对方不收这个地址）：不加这几次，免得对着坏地址多试
+const RETRY_LAST_MS = 60 * 60 * 1000;
+const retryMs = (tries, nowMs, opt) => {
+  const wait = BACKOFF_MIN[Math.min(tries, BACKOFF_MIN.length) - 1] * 60 * 1000, left = ((opt && opt.keepUntil) || 0) - nowMs;
+  if (wait < left) return wait;
+  if (left / 2 >= RETRY_LAST_MS && !opt.rejected) return Math.floor(left / 2);
+  return tries <= BACKOFF_MIN.length ? wait : null;
 };
 // 每个账号最多存几期缴费记录（3 种 × 5 年多的每月一期还有余）
 const LEDGER_MAX = 800;
@@ -245,20 +249,21 @@ const IN_TX_MSG = (k) => 'store.' + k + '：事务回调里不能调用对外的
 //               和验证码的占位行（pad）。占位行和它代替的验证码一样对待，外面的人不能从先后、快慢看出一个邮箱绑没绑定过
 //   1 provider  服务商的（入驻申请的收到、审核结果、账单、新咨询通知）
 //   2 到 7      期限提醒：今天到期、明天到期、2 到 7 天以内，每一档里真正的期限（dl）在“该留意的日子”前面。一封里有几件事的按最急的那一件。
+//               看的是排的时候还剩几天，不看账本里的档：确定申告 3 月 8 日的第二封账本里记 1，离到期还有 7 天，不能和真的“明天到期”的排在一起
 //               离到期超过 7 天的（确定申告 2 月 16 日起的第一封）在最后一档，而且排在这一档里说 7 天以内的事的后面（mailLane）
 // prio 空着时按 kind 算（PRIO_SQL）：这一列之前写的行、滚动发布时旧进程写的行都是空的，照样排得上；旧的提醒不知道是哪一档，算在最急的一档，宁早不晚。
 // 验证码和占位行不写 prio（都按 kind 算成 0），新旧进程写的一样。
 const PRIO = { urgent: 0, provider: 1, reminder: 2 };
 const PRIO_LAST = 7;
-// 一件提醒的先后：stage 是 0（当天）、1（前一天）、7（2 到 7 天），dl 是不是真正的期限
-const reminderPrio = (stage, dl) => PRIO.reminder + (stage === 0 ? 0 : stage === 1 ? 2 : 4) + (dl ? 0 : 1);
-// 一封提醒的先后（queueReminderMail 用）：{ prio, aheadMs }。items：[{ stage, dl, early }]，early 是离到期超过 7 天的第一封（src/scheduler.js 的 itemsOf）。
+// 一件提醒的先后：daysLeft 是还剩几天（0 当天，1 前一天，2 以上都算 2 到 7 天），dl 是不是真正的期限
+const reminderPrio = (daysLeft, dl) => PRIO.reminder + (daysLeft === 0 ? 0 : daysLeft === 1 ? 2 : 4) + (dl ? 0 : 1);
+// 一封提醒的先后（queueReminderMail 用）：{ prio, aheadMs }。items：[{ daysLeft, dl, early }]，early 是离到期超过 7 天的第一封（src/scheduler.js 的 itemsOf）。
 // 早说几周的那一封不能排在说 7 天以内的事的前面，也不为它加一档（旧版本的进程只看到 7，退回旧版本时那几封会一直排着）：放在最后一档，
 // 同一档里别的邮件（2 到 7 天以内该留意的日子）的 next_try_at 写成 AHEAD_MS 以前。占一封时同一档按 next_try_at 排，所以它们先发；早说的最多排 26 天，早不过它们。
 // 发失败过、被限流过的按新的重试时间重新排（和别的档一样）；占下了没发、还回去的回到原来的位置（claimNext 的 was、releaseMail 的 at）
 const AHEAD_MS = 30 * DAY;
 const mailLane = (items) => {
-  const prio = Math.min(...items.map((it) => reminderPrio(it.stage, it.dl && !it.early)));
+  const prio = Math.min(...items.map((it) => reminderPrio(it.daysLeft, it.dl && !it.early)));
   return { prio, aheadMs: prio === PRIO_LAST && items.some((it) => !it.early) ? AHEAD_MS : 0 };
 };
 // 两种存储建索引和查询用同一个式子（PostgreSQL 的在 src/pg/009_outbox_lanes.sql，已经执行过的迁移不能改：这里要改就另写一号迁移重建索引）

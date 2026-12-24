@@ -638,7 +638,7 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
       function(e){EM.err="邮箱和登录设备的情况没有读出来："+why(e);renderAcct()});
   }
   // 邮件提醒的开关：“账号和邮箱”和“提醒”页各一个，是同一个设置
-  var REMIND_WHEN="期限前 7 天、前 1 天和当天各发一封（每年的年末调整和住民税只在 7 天前发一封，确定申告的第一封从 2 月 16 日起发）";
+  var REMIND_WHEN="期限前 7 天、前 1 天和当天各发一封（每年的年末调整和住民税只在 7 天前发一封，确定申告从 2 月 16 日、3 月 8 日起各发一封，3 月 15 日当天再发一封）";
   var REMIND_TEXT="邮件提醒："+REMIND_WHEN+"到绑定的邮箱，邮件里写明是哪件事、哪一天，有官方页面的会带上链接，每封都带退订的链接。默认关闭；随时可以在这里关掉，也可以点邮件里的退订链接（不用登录）";
   function remindToggle(id){
     var lb=el("label","check"),cb=el("input");cb.type="checkbox";cb.id=id;lb.setAttribute("for",id);cb.checked=!!(EM.state&&EM.state.remindOptIn);

@@ -1,8 +1,8 @@
 // 期限提醒邮件的定时任务。本文件只用 Node 自带的模块（数据库经 src/store.js）。
 // 做的事：找出同意收提醒的账号，用规则引擎（src/engine.js，日期一律是日本时间的日历日）算出各自的提醒，
-// 到期前 7 天、前 1 天、当天各发一封；同一位用户同一轮里到期的几件事合成一封（离期限还有 7 天以上的确定申告第一封单独一封，见 mailsOf）。
-// 引擎标了 once 的（每年的年末调整、住民税）只发 7 天前那一封；标了 first 的（确定申告）第一封不等到 7 天前，从那一天（2 月 16 日，受理开始）起就发，
-// 前一天、当天两封照旧，一共还是三封。确定申告的说明和“今年不用申告”的链接见 itemsOf、render。
+// 到期前 7 天、前 1 天、当天各发一封；同一位用户同一轮里到期的几件事合成一封（确定申告的第一封离期限还有 7 天以上，单独一封，见 mailsOf）。
+// 引擎标了 once 的（每年的年末调整、住民税）只发 7 天前那一封；标了 first、second 的（确定申告）也是三封，日子不一样：
+// 2 月 16 日（受理开始）、3 月 8 日、3 月 15 日（到期那天），前一天没有（windowsOf）。确定申告的说明和“今年不用申告”的链接见 itemsOf、render。
 // 不会重复发：每条提醒的每一档先在 reminder_sends 表里占一行（主键是 账号、提醒、到期日、档），占到了才发；
 // 占位和排进发件箱在同一个事务里，所以重启、两轮同时跑、两个进程一起跑都只发一次。
 // 运行方式：npm start 时设 REMINDERS_ENABLED=1（进程里的定时器）；或者由 cron 跑 npm run remind（跑一轮就退出）。
@@ -11,8 +11,7 @@ const path = require('node:path');
 const { engineFor, engineStates } = require('./state');
 const { TEXTS, deliverOutbox } = require('./mailer');
 
-const STAGES = [7, 1, 0]; // 到期前几天各发一封
-const LAST_LEFT = { 7: 2, 1: 1, 0: 0 }; // 每一档最晚还剩几天时还发（stageOf）；once 的没有下一封来接着说，排着的那一封当天也还发（prepare）
+const STAGES = [7, 1, 0]; // 账本里的三档：平常是到期前几天；确定申告是第一封、第二封、最后一封（windowsOf）
 const DAY = 24 * 60 * 60 * 1000;
 // 只提醒有确定日期的事：法定期限、在留、事件、银行、每年的税务日期。其中真正的期限由引擎标出（dl），
 // 其余（在留更新的几个准备节点、入境满 6 个月去银行、住民税缴款单、年末调整）是该留意的日子，邮件里不写“到期”。
@@ -27,11 +26,18 @@ const rkeyOf = (tag, txt) => crypto.createHash('sha256').update(tag + '|' + txt)
 // 日本时间的日历日，用 UTC 零点的毫秒数表示（和引擎里的算法一样，和服务器所在时区无关）
 const jstDayMs = (ms) => Math.floor((ms + 9 * 60 * 60 * 1000) / DAY) * DAY;
 const jstHour = (ms) => new Date(ms + 9 * 60 * 60 * 1000).getUTCHours();
-// 这几天该发哪一档：当天 0，前一天 1，还剩 2 天以上都算“7 天前”那一档（中途才打开提醒、或停机几天后恢复，补发一封而不是三封）。
-// 确定申告 2 月 16 日起发的第一封在账本里也记成 7（意思是“第一封”）：在窗口里发布、滚动发布、退回旧版本时，新旧两边认的是同一档，不会发两封
-const stageOf = (daysLeft) => (daysLeft === 0 ? 0 : daysLeft === 1 ? 1 : 7);
+const dayMs = (ymd) => Date.parse(ymd + 'T00:00:00Z'), ymdOf = (ms) => new Date(ms).toISOString().slice(0, 10);
+// 一条提醒的每一档从哪天到哪天发（日历日的毫秒数，两头都算；从早到晚排）。一天只属于一档：中途才打开提醒、或停机几天后恢复，补发当下的那一档，一封而不是三封。
+// 平常的：到期前 7 天到前 2 天、前 1 天、当天；once 的只有第一档。r：{ due, once, first, second }（mailableOf 的一条；账本里的一行只有 due，当成平常的）。
+// 确定申告：2 月 16 日到 3 月 7 日、3 月 8 日到 14 日、3 月 15 日。第二封在账本里记成 1（意思是“第二封”，不是前一天）：不用迁移，退回旧版本时 3 月 14 日也不会再发一封
+function windowsOf(r) {
+  const due = dayMs(r.due), w = (stage, from, to) => ({ stage, from, to });
+  if (r.first) return [w(7, dayMs(r.first), dayMs(r.second) - DAY), w(1, dayMs(r.second), due - DAY), w(0, due, due)];
+  const l = [w(7, due - 7 * DAY, due - 2 * DAY), w(1, due - DAY, due - DAY), w(0, due, due)];
+  return r.once ? l.slice(0, 1) : l;
+}
 
-// 一个账号的引擎算出的、会发邮件的全部提醒（不看日期远近）：{ rkey, due, tag, txt, src, dl, once, first, topic, note }，按日期排好。once：只发 7 天前那一封；first：第一封最早哪天发（YYYY-MM-DD，没有就是 7 天前）；topic：用户可以说“今年不用”的那一件（现在只有 kakutei）。
+// 一个账号的引擎算出的、会发邮件的全部提醒（不看日期远近）：{ rkey, due, tag, txt, src, dl, once, first, second, topic, note }，按日期排好。once：只发 7 天前那一封；first、second：第一封、第二封最早哪天发（YYYY-MM-DD，没有就是 7 天前、1 天前）；topic：用户可以说“今年不用”的那一件（现在只有 kakutei）。
 // 下面的 itemsOf 从这里取眼下要发的；tools/gen-dataset.js 也用它给合成账号算提醒记录（rkey 和定时任务算的一样）。
 function mailableOf(eng) {
   const out = [], seen = new Set();
@@ -41,25 +47,24 @@ function mailableOf(eng) {
     if (seen.has(rkey + r.date)) continue; // 同一件事记了两次（例如同一天的两条相同事件）只算一条
     seen.add(rkey + r.date);
     // 邮件里用不分在留资格的说明和依据（规则里有 mail 的用 mail）；去重用的 rkey 仍按页面上的那句话算
-    out.push({ rkey, due: r.date, tag: r.tag, txt: r.mail || r.txt, src: (r.mail ? r.msrc || r.src : r.src) || null, dl: !!r.dl, once: !!r.once, first: r.first || null, topic: r.topic || null, note: r.note || '' });
+    out.push({ rkey, due: r.date, tag: r.tag, txt: r.mail || r.txt, src: (r.mail ? r.msrc || r.src : r.src) || null, dl: !!r.dl, once: !!r.once, first: r.first || null, second: r.second || null, topic: r.topic || null, note: r.note || '' });
   }
   return out; // 引擎已按日期排好
 }
-// 这个账号的引擎在 ms 这一刻要发邮件的提醒：0 到 7 天内到期的，和带 first、已经到了那一天的（确定申告：2 月 16 日到 3 月 15 日，日本时间的日历日）。
+// 这个账号的引擎在 ms 这一刻要发邮件的提醒：今天落在哪一档的那几天里（windowsOf，日本时间的日历日）就是哪一档，都不在的没有。
 // once 的只在还剩 2 到 7 天时排（中途才打开提醒的也补这一封）；最后两天才打开的不再发，网页上照样看得到。
 // queued 为 true 是给已经排着的邮件看的（prepare）：once 的只有这一封，拖到前一天、当天才轮到也还发，仍算 7 天前那一档。
-// first：这一条是带 first 的第一封（邮件里写明后面还有哪两封）；early：而且离到期超过 7 天（自己单独一封，不写“快到期”，发信排在别的提醒后面，见 mailsOf 和 store-common 的 mailLane）。
+// later：确定申告后面还有哪几封（YYYY-MM-DD，邮件里写明；最后一封没有）；early：离到期超过 7 天（只有确定申告的第一封：自己单独一封，不写“快到期”，发信排在别的提醒后面，见 mailsOf 和 store-common 的 mailLane）。
 // 确定申告那一条带上 filing（引擎的 filingInfo：4-5 里已核实的一般条件和国税厅的页面），邮件里写给所有收到的人
 function itemsOf(eng, ms, queued) {
   const today = jstDayMs(ms), out = [];
   for (const r of mailableOf(eng)) {
-    const daysLeft = Math.round((Date.parse(r.due + 'T00:00:00Z') - today) / DAY);
-    if (daysLeft < 0 || (r.first ? today < Date.parse(r.first + 'T00:00:00Z') : daysLeft > STAGES[0])) continue;
-    const stage = r.once ? STAGES[0] : stageOf(daysLeft);
-    if (r.once && !queued && stageOf(daysLeft) !== stage) continue;
-    const it = { rkey: r.rkey, due: r.due, daysLeft, stage, txt: r.txt, src: r.src, dl: r.dl };
+    const due = dayMs(r.due), all = windowsOf(r), w = all.find((x) => today >= x.from && today <= (r.once && queued ? due : x.to));
+    if (!w) continue;
+    const daysLeft = Math.round((due - today) / DAY), it = { rkey: r.rkey, due: r.due, daysLeft, stage: w.stage, txt: r.txt, src: r.src, dl: r.dl };
     if (r.once) it.once = true;
-    if (r.first && stage === STAGES[0]) { it.first = true; if (daysLeft > STAGES[0]) it.early = true; }
+    if (daysLeft > STAGES[0]) it.early = true;
+    if (r.first && w.stage) it.later = all.filter((x) => x.from > today).map((x) => ymdOf(x.from));
     if (r.note) it.note = r.note;
     // 每年的几件（4-5、“今年不用”管的）：排着的那封作废以后（标了完成）又取消的，这一档还能再排（store.claimReminder 的 again）
     if (r.once || r.topic) it.again = true;
@@ -80,9 +85,9 @@ const unclaimed = (items, sends) => {
   const done = new Map(sends.map((s) => [s.rkey + s.due + '|' + s.stage, s.status]));
   return items.filter((it) => { const st = done.get(it.rkey + it.due + '|' + it.stage); return st == null || (it.again && st === 'dropped'); });
 };
-// 只有第一封、再没有别的邮件来补，或者离下一封还有好几周的：发信商坏了、平常的重试都用完了也不放弃，到这一刻为止每 12 小时再试（mailer.js 交给 store.markFailed）。
-// once 的到当天 24 点（日本时间），带 first 的到这一档最后一天的 24 点（3 月 13 日；14 日有下一封）
-const keepOf = (it) => Date.parse(it.due + 'T24:00:00+09:00') - (it.once ? 0 : LAST_LEFT[it.stage] * DAY);
+// 再没有别的邮件来补，或者离下一封还有几天到几周的：发信商坏了、平常的重试都用完了也不放弃，到这一刻为止每 12 小时再试，最后半天越试越密（mailer.js 交给 store.markFailed，隔多久见 store-common 的 retryMs）。
+// once 的到当天 24 点（日本时间）；确定申告的第一封、第二封到下一封的那天 0 点（3 月 8 日、3 月 15 日）
+const keepOf = (it) => (it.once ? Date.parse(it.due + 'T24:00:00+09:00') : Date.parse(it.later[0] + 'T00:00:00+09:00'));
 
 // opts：{ store, appUrl（字符串或返回字符串的函数）, clock（毫秒时间）, now（固定的“今天”，测试用）, batch（一页几个账号，默认 500）, concurrency（同时排几封，默认 4） }
 function createScheduler(opts) {
@@ -162,24 +167,26 @@ function createScheduler(opts) {
     const u = target && target.email === row.to ? await store.getUser(row.userId) : null;
     if (!u) return null;
     // 只留“还是当初那一档”的：拖到下一档的日子才轮到重试的，由下一档自己的那封邮件来说（once 的没有下一档，到当天为止都还是这一封）
-    const mine = await store.remindersOfMail(row.id), ms = nowMs(at), today = jstDayMs(ms);
+    const mine = await store.remindersOfMail(row.id), ms = nowMs(at), today = jstDayMs(ms), eng = await engineFor(store, u, ms);
     const want = new Map(mine.map((r) => [r.rkey + r.due, r.stage]));
-    const items = (await dueItems(u, ms, true)).filter((it) => want.get(it.rkey + it.due) === it.stage);
+    const items = itemsOf(eng, ms, true).filter((it) => want.get(it.rkey + it.due) === it.stage);
     if (items.length) {
       // left：这一封里没有写的几条（办完了、改了日期、到了下一档）。发出去、放弃的时候不跟着记成发过（store.detachReminders；4-5 标了完成又取消的，才能再排上一封）。
       // 不在这里就动账本：没发成、再试之前又取消了完成的，还写回这一封
-      const left = mine.filter((r) => !items.some((it) => it.rkey === r.rkey && it.due === r.due)), keep = items.filter((it) => it.once || it.first).map(keepOf);
-      const m = Object.assign(render(items, target), { left, missed: await lateOf(u, left, today) });
+      const left = mine.filter((r) => !items.some((it) => it.rkey === r.rkey && it.due === r.due)), keep = items.filter((it) => it.once || it.later).map(keepOf);
+      const m = Object.assign(render(items, target), { left, missed: await lateOf(u, eng, left, today) });
       // 每次再试之前都重看一遍：同一封里别的事过了自己那一档就不写了，不会跟着拖到以后才说
       return keep.length ? Object.assign(m, { keepUntil: Math.max(...keep) }) : m;
     }
-    return lateOf(u, mine, today);
+    return lateOf(u, eng, mine, today);
   }
-  // 账本里的这几行，有没有只是因为排得太久过了日子的：有就返回 { late: true, last }，没有返回 null
-  async function lateOf(u, rows, today) {
+  // 账本里的这几行，有没有只是因为排得太久过了日子的：有就返回 { late: true, last }，没有返回 null。
+  // 账本里只有到期日和档，确定申告每一档到哪天为止要看引擎眼下算出的那一条（eng）；过了到期日算不出来的，按平常的日子算也已经过了，结果一样
+  async function lateOf(u, eng, rows, today) {
+    const tax = rows.length ? mailableOf(eng).filter((x) => x.first) : [];
     let late = false, last = false;
     for (const r of rows) {
-      const due = Date.parse(r.due + 'T00:00:00Z'), lastDay = due - LAST_LEFT[r.stage] * DAY; // 这一档最后一个还该发的日历日
+      const due = dayMs(r.due), lastDay = windowsOf(tax.find((x) => x.rkey === r.rkey && x.due === r.due) || { due: r.due }).find((w) => w.stage === r.stage).to; // 这一档最后一个还该发的日历日
       if (!(today > lastDay)) continue;
       const it = (await dueItems(u, lastDay + 3 * 60 * 60 * 1000)).find((x) => x.rkey === r.rkey && x.due === r.due); // 那天日本时间中午
       if (!it || (it.once && !(today > due))) continue; // once 的过了当天才算来不及
@@ -216,7 +223,7 @@ function startReminderTimer(cfg, run, deps) {
   return { tick, stop() { stopped = true; handles.forEach((h) => ct(h)); } };
 }
 
-module.exports = { createScheduler, startReminderTimer, STAGES, jstHour, itemsOf, mailsOf, mailableOf, rkeyOf, stageOf, jstDayMs };
+module.exports = { createScheduler, startReminderTimer, STAGES, jstHour, itemsOf, mailsOf, mailableOf, windowsOf, rkeyOf, jstDayMs };
 
 // npm run remind：跑一轮，把到时间的邮件发掉，然后退出。给 cron 用；和正在运行的服务器用同一个数据库文件也不会重复发。
 if (require.main === module) {

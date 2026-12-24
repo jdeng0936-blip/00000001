@@ -119,9 +119,9 @@ async function check(c, o) {
   // 找回登录的设备：之前几分钟里要有一封发出去了的验证码
   const recoverBad = await num(`SELECT COUNT(*) FROM sessions s WHERE s.via = 'recover' AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.user_id = s.user_id AND o.kind = 'code' AND o.status = 'sent'
       AND o.created_at <= s.created_at AND o.created_at >= to_char((s.created_at::timestamptz - interval '5 minutes') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))`);
-  // 提醒邮件的先后（outbox.prio）和账本里那几条最急的一档对得上（009 号迁移以前造的库是空的，不看）
-  const prioBad = await num(`SELECT COUNT(*) FROM (SELECT o.prio, MIN(s.stage) AS stage FROM outbox o JOIN reminder_sends s ON s.outbox_id = o.id WHERE o.kind = 'reminder' AND o.prio IS NOT NULL GROUP BY o.id, o.prio) x
-    WHERE (x.prio - 2) / 2 <> CASE x.stage WHEN 0 THEN 0 WHEN 1 THEN 1 ELSE 2 END OR x.prio NOT BETWEEN 2 AND 7`);
+  // 提醒邮件的先后（outbox.prio）和排的那天最急的一条还剩几天对得上（store-common 的 mailLane；不看账本里的档：确定申告 3 月 8 日的第二封记的是 1）。009 号迁移以前造的库是空的，不看
+  const prioBad = await num(`SELECT COUNT(*) FROM (SELECT o.prio, MIN(s.due::date - ${jst('o.created_at')}::date) AS days FROM outbox o JOIN reminder_sends s ON s.outbox_id = o.id WHERE o.kind = 'reminder' AND o.prio IS NOT NULL GROUP BY o.id, o.prio) x
+    WHERE (x.prio - 2) / 2 <> CASE x.days WHEN 0 THEN 0 WHEN 1 THEN 1 ELSE 2 END OR x.prio NOT BETWEEN 2 AND 7`);
   const inqBad = await num("SELECT COUNT(*) FROM inquiries i WHERE i.status IN ('sent','viewed') AND EXISTS (SELECT 1 FROM replies r WHERE r.inquiry_id = i.id)");
   const nz = (r) => Object.entries(r).filter(([k]) => k !== 'n').reduce((a, [, v]) => a + Number(v), 0);
   add('提醒邮件只给开着提醒的账号（开之后、退信之前），验证码和通知只给绑了邮箱的；用过的验证码是发出去了的，发出后清掉；有回复的咨询不是 sent、viewed',

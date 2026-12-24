@@ -134,7 +134,7 @@ var DONELOG=[];
 var MUTES=[];
 // 每年都有的几件。文字里没有年份，定时提醒按“文字 + 到期日”认是哪一年的哪一件（src/scheduler.js 的 rkeyOf），所以改这里的字等于换了一条提醒（当天可能多发一封）。
 // once：邮件只发 7 天前那一封（2026-12-23 负责人决定，docs/handoff/owner-inputs.md）；topic：可以由用户说“今年不用”的；note：邮件里这一条下面另加的一句（住民税标完成 4-4 也停不了，邮件末尾的“标了以后不再提醒”对它不成立）
-// 确定申告另有 first（reminders() 里按那一年算）：第一封邮件最早哪天发，是受理开始的 2 月 16 日，不是 7 天前（2026-12-23 负责人决定）；写成日期而不是天数，因为闰年差一天。
+// 确定申告另有 first、second（reminders() 里按那一年算）：第一封、第二封邮件最早哪天发，是受理开始的 2 月 16 日和到期前一周的 3 月 8 日，不是 7 天前、1 天前（2026-12-23 负责人决定）；最后一封在到期那天。写成日期而不是天数，因为闰年差一天。
 // 确定申告的 mail：邮件里用的说法（txt 是去重的 rkey，不能改）。txt 的“纳税期限同日”在 2 月 16 日收到的邮件里会被看成当天要纳税，所以邮件里写出纳税的日子（4-5 的资料：纳税期限3月15日）
 var YEARLY={
   jumin:{txt:"住民税：6月前后收到缴款单，按期缴纳并保存收据",x:{once:1,note:"这是每年一次的提示，邮件每年只发这一封；在应用里把任务标完成不影响它，下一年还会提醒。"}},
@@ -172,8 +172,8 @@ function evDue(ev){
 function reminders(){
   var R=compute(),L=[],t=today(),Y=t.getUTCFullYear(),M=t.getUTCMonth(),card=P.status!=="none"&&P.status!=="short";
   // x：{dl:1 是真正的期限（其余是该留意、该开始准备的日子）, mail, msrc 提醒邮件里用的不分在留资格的说明和依据}
-  // once 邮件只发 7 天前那一封（只看这个标记，不看 dl：在留更新的准备、考试、去银行的照旧三档）；topic、first 见 YEARLY
-  function add(d,txt,tag,src,x){if(d&&!isNaN(d.getTime())){var it={d:d,date:iso(d),txt:txt,tag:tag||"",src:src||null,dl:!!(x&&x.dl),mail:(x&&x.mail)||null,msrc:(x&&x.msrc)||null};if(x&&x.once)it.once=true;if(x&&x.topic)it.topic=x.topic;if(x&&x.note)it.note=x.note;if(x&&x.first)it.first=x.first;L.push(it)}}
+  // once 邮件只发 7 天前那一封（只看这个标记，不看 dl：在留更新的准备、考试、去银行的照旧三档）；topic、first、second 见 YEARLY
+  function add(d,txt,tag,src,x){if(d&&!isNaN(d.getTime())){var it={d:d,date:iso(d),txt:txt,tag:tag||"",src:src||null,dl:!!(x&&x.dl),mail:(x&&x.mail)||null,msrc:(x&&x.msrc)||null};if(x&&x.once)it.once=true;if(x&&x.topic)it.topic=x.topic;if(x&&x.note)it.note=x.note;if(x&&x.first){it.first=x.first;it.second=x.second}L.push(it)}}
   function evs(){EVENTS.forEach(function(ev){evDue(ev).forEach(function(x){add(x.d,x.txt,"事件",x.src,{dl:1,mail:x.mail,msrc:x.msrc})})})}
   if(!card){add(t,"先完成第0关：选定路线并申请在留资格认定证明书","路线");evs();examReminders(add);L.sort(function(a,b){return a.d-b.d});return L}
   if(R["1-1"].state==="todo")add(R["1-1"].due,"住民登记：定下住所后14天内到区役所办理","法定期限",null,{dl:1});
@@ -192,7 +192,7 @@ function reminders(){
   if(dc!==taxCycle(nov))add(nov,YEARLY.nencho.txt,"每年",null,YEARLY.nencho.x);
   if(M>=10&&dc!==taxCycle(t))add(t,"现在是年末调整的时期：公司发来的申告书请按期交回，12月的工资里会结算全年所得税","每年");
   var kk=ymd(Y,2,15);if(kk<t)kk=ymd(Y+1,2,15);
-  if(dc!==taxCycle(kk)&&!isMuted("kakutei",kk))add(kk,YEARLY.kakutei.txt,"每年",null,Object.assign({first:iso(ymd(kk.getUTCFullYear(),1,16))},YEARLY.kakutei.x));
+  if(dc!==taxCycle(kk)&&!isMuted("kakutei",kk))add(kk,YEARLY.kakutei.txt,"每年",null,Object.assign({first:iso(ymd(kk.getUTCFullYear(),1,16)),second:iso(ymd(kk.getUTCFullYear(),2,8))},YEARLY.kakutei.x));
   if(goalOf()==="pr"&&P.status!=="pr")add(t,"永驻目标：缴费后在“缴费记录”里记下日期和收据放在哪里","习惯");
   if(AUTH.mail){add(addDays(t,9),"示例：邮箱里识别到国民健康保险料纳付通知，纳期限已提取"+(AUTH.cal?"，已写入日历":""),"邮箱示例");add(addDays(t,3),"示例：运营商账单邮件，本月金额已记入，待你确认是否换套餐","邮箱示例")}
   PLT.forEach(function(x){if(PL.subs[x[0]])add(t,"已订阅“"+x[1]+"”的方案变动提醒：正式版每天联网复核，价格或条件变化时推送","方案")});
