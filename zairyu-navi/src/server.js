@@ -1418,7 +1418,9 @@ function createApp(opts) {
           // pending：等用户确认的改动（对话里出现过服务商写的文字之后，助手改数据要用户在页面上点确认，确认时调 POST /chat/confirm）
           // formDraft：这一轮碰过的文书准备草稿 { draftId, formId }（页面上给“打开文书准备”的卡片）；hidden：回答里出现了稿的全文，已换成固定文字
           // notice：换成便宜模型时的一句说明（网页端显示在回答下面）
-          return Object.assign({ text: r.text, category: r.category, notice: dec.downgraded ? aicost.DOWNGRADE_NOTICE : null, toolCalls: r.toolCalls.map((t) => Object.assign({ name: t.name, ok: t.ok }, t.pending ? { pending: true } : {}, t.hidden ? { hidden: true } : {})), draft: r.draft, pending: r.pending || [] },
+          return Object.assign({ text: r.text, category: r.category, notice: dec.downgraded ? aicost.DOWNGRADE_NOTICE : null, toolCalls: r.toolCalls.map((t) => Object.assign({ name: t.name, ok: t.ok }, t.pending ? { pending: true } : {}, t.hidden ? { hidden: true } : {},
+            // 刚标记完成的是哪个任务：页面上“刚记下的”链接直接打开它（那里能取消）
+            t.name === 'mark_done' && t.ok && !t.pending ? { id: t.input.id } : {})), draft: r.draft, pending: r.pending || [] },
             formsOn ? { formDraft: r.formDraft || null, hidden: !!r.hidden } : {});
         } finally {
           // 放开租约（预留一起去掉）。放不掉（库连不上）也不影响这次的答复：租约到时间自己作废

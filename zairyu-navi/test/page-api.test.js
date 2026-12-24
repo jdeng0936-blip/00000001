@@ -39,7 +39,7 @@ test('网页用的接口：全部节点、环节对照、事件种类、带汇�
     assert.equal(links.find((l) => l.nodeId === '1-1').title, '住民登记');
     assert.deepEqual((await s.call('GET', '/api/event-types')).body.map((t) => t.type), ['job_change', 'move', 'divorce', 'birth']);
     const o = (await s.call('GET', '/api/options/phone?usage=3')).body;
-    assert.equal(o.rate.value, 4.2142); assert.equal(o.rate.on, '2026年11月24日');
+    assert.equal(o.rate.value, 4.1447); assert.equal(o.rate.on, '2026年12月24日');
     assert.ok(o.options.every((x) => /^\d{4}-\d{2}-\d{2}$/.test(x.checkedOn)), '每套方案带核对日期');
   } finally { s.stop(); }
 });

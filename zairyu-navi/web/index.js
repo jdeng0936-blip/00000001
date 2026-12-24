@@ -38,6 +38,7 @@ function keepFocus(fn){var a=document.activeElement,k=a&&a.getAttribute?a.getAtt
 // 对话框（同意、条款更新）：背后的页面设为 inert（读屏软件和 Tab 键都进不去），Tab 和 Shift+Tab 在对话框里循环，
 // 打开时焦点放到 first 上；返回的函数关掉对话框、恢复背后的页面，焦点回到打开之前的地方
 function openModal(w,first){
+  navMore(false);
   var back=Array.prototype.filter.call(document.body.children,function(x){return x!==w&&x.tagName!=="SCRIPT"&&x.id!=="sr-status"&&x.id!=="toast"&&!x.hasAttribute("inert")});
   back.forEach(function(x){x.setAttribute("inert","")});
   var prev=document.activeElement;
@@ -79,10 +80,14 @@ function complete(id,on){
       }else if(un.length)msg+="，解锁："+un.join("、");
       toast(msg);
     }
-    SEL=VIEW.next||id;
-    // 手机上办完一件就收起说明、回到顶上，看到进度和新的下一步
-    if(on&&narrow()&&$("v-route").classList.contains("on")){showDetail(false);renderRoute();scrollTo(0,0);var go=$("next").querySelector("button.act");if(go)go.focus({preventScroll:true});return}
+    // 存上之前（网络慢）用户已经去看别的任务了：不动他正在看的
+    if(SEL!==id){renderRoute();return}
+    SEL=AUTO=VIEW.next||id;
+    // 手机上办完一件就收起说明；人还在这里的（没打开助手、菜单，没去别的页、没在填别的）回到顶上，看进度和新的下一步
+    var ae=document.activeElement,here=(!ae||ae===document.body||$("detail").contains(ae))&&$("v-route").classList.contains("on")&&!$("drawer").classList.contains("on")&&!$("nav").classList.contains("more");
+    if(on&&narrow())showDetail(false);
     renderRoute();
+    if(on&&narrow()&&here){scrollTo(0,0);var go=$("next").querySelector("button.act");if(go)go.focus({preventScroll:true})}
   });
 }
 // 重画时焦点留在原来的按钮上（见 keepFocus）
@@ -92,7 +97,8 @@ function pick(id){SEL=id;AUTO=null;showDetail(true);renderRoute()}
 // 手机上任务的说明平时收着（首页只留进度和下一步），选了任务才在“下一步”下面打开；电脑上一直显示（样式里按宽度分）
 function showDetail(on){$("v-route").classList.toggle("picked",on)}
 // 收起说明：焦点回到刚才点的任务；任务列表也收着时回到“看怎么办”
-function hideDetail(){showDetail(false);var b=document.querySelector('[data-k="node-'+SEL+'"]');if(!b||b.closest("details:not([open])"))b=$("next").querySelector("button.act");if(b){b.focus({preventScroll:true});b.scrollIntoView({block:"center"})}}
+// 收起以后“正在看的任务”就是首页上的下一步，不再是收起的那一件（助手按这个理解“这个我办完了”）；它所在的关照旧开着
+function hideDetail(){var id=SEL,r0=viewOf(id);showDetail(false);if(r0&&$("all").open&&!(r0.stage in STO))STO[r0.stage]=true;SEL=null;renderRoute();var b=document.querySelector('[data-k="node-'+id+'"]');if(!b||b.closest("details:not([open])"))b=$("next").querySelector("button.act");if(b){b.focus({preventScroll:true});b.scrollIntoView({block:"center"})}}
 // 手机上每一关可以单独收起；用户点开、收起过的记在 STO 里，重画时照旧
 var STO={};
 function drawRoute(){
@@ -113,7 +119,7 @@ function drawRoute(){
   var nq=V.next?nodeOf(V.next):null,r=V.next?viewOf(V.next):null;
   if(nq&&r){var L=el("div");L.appendChild(el("div","k","下一步"));L.appendChild(el("h2",null,nq.t));
     var f=el("div","facts");[["期限",r.due?r.dueText:"无法定期限"],["费用",nq.cost],["用时",nq.time]].forEach(function(x){var s=el("span");s.appendChild(el("b",null,x[0]+"　"));s.appendChild(document.createTextNode(x[1]));f.appendChild(s)});L.appendChild(f);
-    var calm="";if(r.due){var dn2=r.dueDays;calm=dn2<0?"已经过了期限 "+(-dn2)+" 天。先别慌，尽快去补办，越早越好；会不会有不利影响可以问助手。":dn2<=3?"还有 "+dn2+" 天，时间紧但来得及，按下面的步骤带齐东西去一次就能办完。":"还有 "+dn2+" 天，来得及。"}else calm="这件事没有法定期限，挑一个方便的日子办。";
+    var calm="";if(r.due){var dn2=r.dueDays;calm=dn2<0?"已经过了期限 "+(-dn2)+" 天。先别慌，尽快去补办，越早越好；会不会有不利影响可以问助手。":dn2<=3?"还有 "+dn2+" 天，时间紧但来得及。点“看怎么办”，按步骤带齐东西，去一次就能办完。":"还有 "+dn2+" 天，来得及。"}else calm="这件事没有法定期限，挑一个方便的日子办。";
     L.appendChild(el("small",null,calm));nx.appendChild(L);
     if(SNOOZE&&SNOOZE===V.today){var z=el("button","ghost","今天休息中，点这里继续");z.type="button";z.onclick=function(){SNOOZE=null;renderRoute()};nx.appendChild(z)}
     else{var z2=el("button","ghost","今天先不办");z2.type="button";z2.onclick=function(){SNOOZE=V.today;toast("好，今天先休息，明天再提醒你。");renderRoute()};nx.appendChild(z2)}
@@ -133,8 +139,8 @@ function drawRoute(){
     // 遇到时看的一关：没有进度条和通关，节点收在“遇到时看”里（选中其中一项时展开）
     if(CS.indexOf(i)<0){
       var rc=el("div","stage ref"),rh=el("h3");rh.appendChild(el("b",null,"第"+i+"关 "+name));rh.appendChild(el("span",null,"遇到时看"));rc.appendChild(rh);
-      var shown=ns.filter(function(n){return n.state!=="na"}),dt=el("details","refs");dt.open=shown.some(function(n){return n.id===SEL});
-      dt.appendChild(el("summary",null,"遇到时看（"+shown.length+" 项，不算进度）"));shown.forEach(function(r){nodeBtn(r,dt)});rc.appendChild(dt);route.appendChild(rc);return;
+      var shown=ns.filter(function(n){return n.state!=="na"}),dt=el("details","refs");dt.open=narrow()&&i in STO?STO[i]:shown.some(function(n){return n.id===SEL});
+      var ds=el("summary",null,"遇到时看（"+shown.length+" 项，不算进度）");ds.onclick=function(){STO[i]=!dt.open};dt.appendChild(ds);shown.forEach(function(r){nodeBtn(r,dt)});rc.appendChild(dt);route.appendChild(rc);return;
     }
     var nar=narrow(),col=el(nar?"details":"div","stage"+(V.clear[i]?" clear":"")),h=el("h3");
     if(nar){var here=ns.some(function(n){return n.id===SEL});col.open=i in STO?STO[i]:here}h.appendChild(el("b",null,"第"+i+"关 "+name));h.appendChild(el("span",null,app.length?dn+"/"+app.length:"不适用"));if(nar){var sm=el("summary");sm.setAttribute("data-k","stage-"+i);sm.appendChild(h);sm.onclick=function(){STO[i]=!col.open};col.appendChild(sm)}else col.appendChild(h);
@@ -261,7 +267,7 @@ var ask=function(){$("ask-state").textContent="连不上服务器，助手暂时
 function chips(){var n=nodeOf(SEL),box=$("chips");box.textContent="";
   [(n?"“"+n.t+"”怎么办？要多少钱？":"住民登记怎么办？"),"这个我办完了","我现在最该办什么？","帮我准备去窗口用的日语"].forEach(function(q){var b=el("button",null,q);b.type="button";b.onclick=function(){ask(q)};box.appendChild(b)})}
 var ASK_PH=$("ask-t").placeholder;
-function openDrawer(){$("drawer").classList.add("on");$("fab").hidden=true;$("fab").setAttribute("aria-expanded","true");$("ask-t").placeholder=ASK_PH;chips();$("ask-t").focus()}
+function openDrawer(){navMore(false);$("drawer").classList.add("on");$("fab").hidden=true;$("fab").setAttribute("aria-expanded","true");$("ask-t").placeholder=ASK_PH;chips();$("ask-t").focus()}
 // “用一句话告诉助手”：例句只放进提示文字，不填进输入框（不替用户说）
 function askExample(ex){openDrawer();var t=$("ask-t");if(!t.value)t.placeholder="照这样说你自己的："+ex}
 // 收起后焦点回到“问助手”按钮
@@ -385,13 +391,18 @@ function prPanels(){var g=P.lifeGoal||(P.pr?"pr":""),on=g===""||g==="pr"||g==="u
 function renderGoal(){prPanels();if(window.ZStart)ZStart.drawGoal(ROAD,{ask:function(){quickInquiry("5-1","gyosei")}})}
 var SV="";
 // 手机底部的导航：“更多”打开其余的页面；选了一页、点别处、按 Esc 都收起
-function navMore(on,back){var b=$("nav-more");b.setAttribute("aria-expanded",on?"true":"false");$("nav").classList.toggle("more",on);if(on){var a=$("nav-sub").querySelector("a:not([hidden])");if(a)a.focus()}else if(back)b.focus()}
+// 收起时焦点还在菜单里（或已经掉到页面开头）的，放回“更多”
+function navMore(on){var n=$("nav"),was=n.classList.contains("more"),b=$("nav-more"),f=document.activeElement;if(was===on)return;
+  b.setAttribute("aria-expanded",on?"true":"false");n.classList.toggle("more",on);
+  if(on)$("nav-sub").querySelector("a:not([hidden])").focus();else if(!f||f===document.body||$("nav-sub").contains(f))b.focus({preventScroll:true})}
 $("nav-more").onclick=function(){navMore(!$("nav").classList.contains("more"))};
 $("nav-sub").onclick=function(){navMore(false)};
-// 再点一次现在这一页：回到顶上
-$("nav").addEventListener("click",function(e){var a=e.target.closest("a");if(a&&a.hash===(location.hash||"#route"))scrollTo({top:0,behavior:smooth()})});
-$("nav").addEventListener("keydown",function(e){if(e.key==="Escape"&&this.classList.contains("more")){e.preventDefault();navMore(false,true)}});
-document.addEventListener("click",function(e){if($("nav").classList.contains("more")&&!$("nav").contains(e.target)){e.preventDefault();e.stopPropagation();navMore(false)}},true);
+// 菜单打开时后面变暗的一层是 #nav 的 ::before：点到它就是点到 #nav 自己。
+// 再点一次现在这一页：回到顶上（“我的情况和账号”是滚到那一块）
+$("nav").addEventListener("click",function(e){if(e.target===this)navMore(false);var a=e.target.closest("a");if(!a||a.hash!==(location.hash||"#route"))return;if(a.hash==="#me")show();else scrollTo({top:0,behavior:smooth()})});
+document.addEventListener("keydown",function(e){if(e.key==="Escape"&&$("nav").classList.contains("more")){e.preventDefault();navMore(false)}});
+// Tab 走出底部导航：菜单收起（等焦点落定再收，不抢焦点）
+$("nav").addEventListener("focusout",function(e){var t=e.relatedTarget;if(t&&!this.contains(t))setTimeout(function(){navMore(false)},0)});
 function show(){
   // 永驻体检并进了“目标”页：旧的 #pr-check 打开目标页并滚到永驻体检
   var v=(location.hash||"#route").slice(1),anchor=null,qi=v.indexOf("?"),q=qi>=0?v.slice(qi+1):"";if(qi>=0)v=v.slice(0,qi);if(v==="pr-check"){v="goal";anchor="pr-check"}
@@ -454,8 +465,12 @@ $("dv-del").onclick=function(){DOCS=DOCS.filter(function(x){return x.id!==DSEL})
 $("fab").onclick=openDrawer;$("d-close").onclick=closeDrawer;
 window.addEventListener("hashchange",show);
 // “离目标还差什么”等几块：电脑上展开，手机上收成一行；窗口跨过分界时重排
-function folds(){Array.prototype.forEach.call(document.querySelectorAll(".fold"),function(d){d.open=!narrow()})}
-folds();if(window.matchMedia){var mq=window.matchMedia("(max-width:640px)");if(mq.addEventListener)mq.addEventListener("change",function(){folds();renderRoute()})}
+// 手机横过来再转回去：点开过的照旧开着。任务说明在手机上挪到“下一步”后面（看到的、读屏和 Tab 走的顺序一致），电脑上在任务列表后面
+var WIDE=null;
+function folds(){var w=!narrow(),d=$("detail");if(w===WIDE)return;
+  Array.prototype.forEach.call(document.querySelectorAll(".fold"),function(x){if(w){x.was=WIDE===false&&x.open;x.open=true}else x.open=!!x.was});
+  WIDE=w;(w?$("all").parentNode:$("next")).insertAdjacentElement("afterend",d);navMore(false)}
+folds();if(window.matchMedia){var mq=window.matchMedia("(max-width:640px)");if(mq.addEventListener)mq.addEventListener("change",function(){keepFocus(function(){folds();drawRoute()})})}
 load();bind();renderAll();show();pushMsg("a",HELLO);
 // ---- 接后端：数据存到服务器，路线、提醒、助手和对接都走服务器的接口 ----
 (function(){
@@ -865,8 +880,8 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
     if(r.formDraft&&typeof r.formDraft.draftId==="string"&&window.FORMS&&FORMS.on()){var id=r.formDraft.draftId;row.appendChild(actBtn("打开文书准备",function(){closeDrawer();FORMS.open(id).catch(function(e){toast(why(e))})}))}
     if(r.category==="D"||r.category==="E")row.appendChild(actBtn("找行政书士",function(){closeDrawer();$("pv-cat").value="gyosei";PVNODE=null;location.hash="#providers";loadProv().catch(function(e){toast(why(e))})}));
     // 助手直接记下的（不用确认的那些）：说一声记在哪里，点“改”去改
-    var W={update_profile:["我的情况","#route"],mark_done:["任务进度","#route"],add_trip:["出国记录","#goal"],add_event:["提醒里的期限","#reminders"],record_payment:["缴费记录","#ledger"],save_exam_plan:["考试计划","#exams"],record_exam_result:["考试成绩","#exams"]},seen={};
-    (r.toolCalls||[]).forEach(function(t){var w=W[t.name];if(!w||!t.ok||t.pending||seen[t.name])return;seen[t.name]=1;var a=el("a",null,"刚记下的："+w[0]+"（改）");a.href=w[1];a.onclick=function(){closeDrawer();if(t.name==="update_profile")$("prof").open=true};row.appendChild(a)});
+    var W={update_profile:["我的情况","#me"],mark_done:["任务进度","#route"],add_trip:["出国记录","#goal"],add_event:["提醒里的期限","#reminders"],record_payment:["缴费记录","#ledger"],save_exam_plan:["考试计划","#exams"],record_exam_result:["考试成绩","#exams"]},seen={};
+    (r.toolCalls||[]).forEach(function(t){var w=W[t.name];var k=t.name+(t.id||""),nd=t.id&&nodeOf(t.id);if(!w||!t.ok||t.pending||seen[k])return;seen[k]=1;var a=el("a",null,"刚记下的："+w[0]+(nd?"“"+nd.t+"”":"")+"（改）");a.href=w[1];a.onclick=function(){closeDrawer();if(nd)openNode(t.id);else if(a.hash===location.hash)show()};row.appendChild(a)});
     if(row.childNodes.length){$("chat").appendChild(row);$("chat").scrollTop=$("chat").scrollHeight}
   }
   function actBtn(t,fn){var b=el("button","ghost",t);b.type="button";b.onclick=fn;return b}

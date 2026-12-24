@@ -1,10 +1,10 @@
 {
  "_说明": "选方案（get_options、GET /api/options/:topic、网页的“选方案”）用的数据。每一项带核对日期 checkedOn、下次复核日期 nextReviewOn 和来源 src（[标题, 地址]），st 是依据的种类。排序和取舍的规则在 src/engine.js；改了这里的价格或条件要同时改 checkedOn，复核过没变化的只改 checkedOn 和 nextReviewOn。test/options-data.test.js 在 nextReviewOn 已过时失败（按 OPTIONS_REVIEW_ON 指定的日期，默认今天）。",
  "rate": {
-  "value": 4.2142,
-  "on": "2026年11月24日",
-  "checkedOn": "2026-11-24",
-  "nextReviewOn": "2026-12-24",
+  "value": 4.1447,
+  "on": "2026年12月24日",
+  "checkedOn": "2026-12-24",
+  "nextReviewOn": "2027-01-24",
   "src": [
    "中国外汇交易中心：人民币汇率中间价",
    "https://www.chinamoney.com.cn/chinese/bkccpr/"

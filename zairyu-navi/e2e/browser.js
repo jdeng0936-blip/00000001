@@ -113,7 +113,7 @@ async function step(name, fn) {
     await p.waitForFunction(() => document.querySelectorAll('#pl-list .card').length > 3, null, { timeout: 5000 });
     const first = await p.innerText('#pl-list .card');
     assert.match(first, /核对日期：\d{4}年\d{1,2}月\d{1,2}日/, '方案卡片上有核对日期');
-    assert.match(await p.innerText('#pl-note'), /人民币按2026年11月24日的人民币汇率中间价折算/);
+    assert.match(await p.innerText('#pl-note'), /人民币按2026年12月24日的人民币汇率中间价折算/);
     const srv = await json(`/api/users/${acct.id}/options/phone?usage=max`, { headers: h });
     await p.selectOption('#pq-u', 'max');
     await p.waitForFunction((n) => document.querySelector('#pl-list .card h3').textContent === n, srv.options[0].name, { timeout: 5000 });
@@ -1577,8 +1577,9 @@ async function step(name, fn) {
     assert.deepEqual(problems, [], '无障碍和手机布局的问题：\n' + problems.join('\n'));
   });
 
-  await step('手机的底部导航和首页：首页只展开进度和下一步；说明在下一步下面打开、能收起；“更多”能开能关；办完一件后回到顶上；宽度变了重排', async () => {
-    const c = await b.newContext({ viewport: { width: 360, height: 740 } }); const x = await c.newPage(); x.on('pageerror', (e) => errs.push(e.message));
+  await step('手机的底部导航和首页：首页只展开进度和下一步；说明在下一步下面打开、能收起；“更多”能开能关；办完一件后回到顶上，网络慢时不打断正在做的事；宽度变了重排；助手记下的能直接打开', async () => {
+    // 减少动态效果：不用平滑滚动，免得滚到一半就点下一处
+    const c = await b.newContext({ viewport: { width: 360, height: 740 }, reducedMotion: 'reduce' }); const x = await c.newPage(); x.on('pageerror', (e) => errs.push(e.message));
     await x.goto(base + '/'); await x.waitForSelector('#consent-ok', { timeout: 5000 }); await x.click('#consent-ok'); await apiReady(x); await skipStart(x);
     await x.waitForSelector('#next button.act', { timeout: 5000 });
     const focus = () => x.evaluate(() => document.activeElement.id || document.activeElement.textContent.slice(0, 20)), y = () => x.evaluate(() => scrollY);
@@ -1614,9 +1615,41 @@ async function step(name, fn) {
     await x.evaluate(() => { P.status = 'work'; P.entry = P.addr = VIEW.today; save(); bind(); }); await x.waitForFunction(() => VIEW.next === '1-1', null, { timeout: 5000 });
     await x.click('#next button.act'); await x.click('#detail [data-k="done-toggle"]'); await x.waitForFunction(() => VIEW.done === 1 && !document.getElementById('v-route').classList.contains('picked'), null, { timeout: 5000 });
     assert.equal(await y(), 0); assert.doesNotMatch(await x.innerText('#next h2'), /住民登记/);
-    // 变宽（横过来、电脑上拉大窗口）：几块都展开，说明一直在
-    await x.setViewportSize({ width: 1000, height: 740 }); await x.waitForFunction(() => document.getElementById('all').open && !document.querySelector('details.stage'), null, { timeout: 5000 });
+    // 横过来再转回去：点开过的照旧开着，菜单收起；任务说明在页面里的位置跟着看到的顺序走（Tab、读屏）
+    const inDom = () => x.evaluate(() => document.getElementById('detail').previousElementSibling.id || document.getElementById('detail').previousElementSibling.firstElementChild.id);
+    assert.equal(await inDom(), 'next');
+    await x.click('#nav-more');
+    await x.setViewportSize({ width: 1000, height: 740 }); await x.waitForFunction(() => document.getElementById('gap-box').querySelector('details').open && !document.querySelector('details.stage'), null, { timeout: 5000 });
+    assert.equal(await inDom(), 'all');
     assert.equal(await x.isVisible('#detail'), true); assert.equal(await x.isVisible('#nav-more'), false); assert.equal(await x.isVisible('#nav a[href="#goal"]'), true);
+    await x.setViewportSize({ width: 360, height: 740 }); await x.waitForFunction(() => document.querySelector('details.stage'), null, { timeout: 5000 });
+    assert.deepEqual(await x.evaluate(() => [...document.querySelectorAll('.fold')].map((d) => d.open)), [false, false, true], '只有自己点开过的“全部任务”还开着');
+    assert.equal(await x.isVisible('#nav-sub'), false); assert.equal(await inDom(), 'next');
+    // 菜单打开时：点“问助手”一次就打开；Tab 走出底部导航就收起
+    await x.click('#nav-more'); await x.click('#fab'); assert.equal(await x.isVisible('#ask-t'), true); assert.equal(await x.isVisible('#nav-sub'), false); await x.click('#d-close');
+    await x.click('#nav-more'); for (let n = 0; n < 12 && await x.evaluate(() => document.getElementById('nav').contains(document.activeElement)); n++) await x.keyboard.press('Tab');
+    await x.waitForFunction(() => !document.getElementById('nav').classList.contains('more'), null, { timeout: 5000 }); assert.notEqual(await focus(), 'nav-more', '不把焦点抢回来');
+    // 已经在“我的情况和账号”时往回滚，再点一次：还是到那一块，不是回到顶上
+    const me = async () => { await x.click('#nav-more'); await x.click('#nav-sub a[href="#me"]'); await x.waitForFunction(() => Math.abs(document.getElementById('prof').getBoundingClientRect().top) < 60, null, { timeout: 5000 }); };
+    await me(); await x.evaluate(() => { scrollTo(0, 0); document.getElementById('prof').open = false; }); await me(); assert.equal(await x.isVisible('#f-status'), true);
+    // 收起说明以后，助手以为用户在看的是首页上的下一步，不是收起的那一件
+    await x.click('#nav a[href="#route"]'); await x.waitForFunction(() => location.hash === '#route' && scrollY === 0, null, { timeout: 5000 });
+    await x.evaluate(() => { openNode('4-1'); }); await x.waitForFunction(() => /在留期/.test(document.querySelector('#detail h2').textContent) && document.activeElement.tagName === 'H2', null, { timeout: 5000 });
+    await x.click('#detail-x'); assert.equal(await x.evaluate(() => SEL === VIEW.next && document.getElementById('d-ctx').textContent.includes(nodeOf(VIEW.next).t)), true);
+    // 网络慢：点“办完了”之后已经在和助手说话、或在看别的任务，存上时不抢焦点、不滚、不收起正在看的
+    let slow = 0; await x.route('**/state', async (r) => { if (slow) await new Promise((k) => setTimeout(k, slow)); await r.continue(); });
+    const done = async () => { slow = 0; await x.click('#nav a[href="#route"]'); await x.evaluate(() => scrollTo(0, 0)); await x.click('#next button.act'); slow = 900; const n = await x.evaluate(() => VIEW.done); await x.click('#detail [data-k="done-toggle"]'); return () => x.waitForFunction((k) => VIEW.done === k + 1, n, { timeout: 5000 }); };
+    let saved = await done(); await x.click('#fab'); await x.keyboard.type('ab'); await saved(); await x.waitForTimeout(100); await x.keyboard.type('cd');
+    assert.equal(await x.inputValue('#ask-t'), 'abcd'); await x.fill('#ask-t', ''); await x.click('#d-close'); assert.equal(await x.isVisible('#detail'), false, '办完的那件的说明收起了');
+    saved = await done(); await x.evaluate(() => openNode('4-1')); await saved(); await x.waitForTimeout(100);
+    assert.match(await x.innerText('#detail h2'), /在留期/); assert.equal(await x.isVisible('#detail'), true);
+    saved = await done(); await x.click('#nav a[href="#reminders"]'); await saved(); await x.waitForTimeout(100); slow = 0;
+    await x.click('#nav a[href="#route"]'); assert.equal(await x.isVisible('#detail'), false, '回到首页时不会开着下一件的说明');
+    // 助手标了完成：“刚记下的”直接打开那个任务，能取消
+    await x.route('**/chat', (r) => r.fulfill({ json: { text: '记下了', category: 'A', toolCalls: [{ name: 'mark_done', ok: true, id: '1-1' }, { name: 'update_profile', ok: true }], pending: [] } }));
+    await x.click('#fab'); await x.fill('#ask-t', '办完了'); await x.keyboard.press('Enter'); await x.click('.msg-act a:has-text("任务进度“住民登记”")');
+    await x.waitForFunction(() => document.activeElement.textContent === '住民登记', null, { timeout: 5000 }); assert.equal(await x.innerText('#detail [data-k="done-toggle"]'), '取消完成');
+    await x.click('#fab'); await x.click('.msg-act a:has-text("我的情况")'); await x.waitForFunction(() => document.getElementById('prof').open && Math.abs(document.getElementById('prof').getBoundingClientRect().top) < 60, null, { timeout: 5000 });
     await c.close();
   });
 

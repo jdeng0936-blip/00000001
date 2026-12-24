@@ -19,6 +19,18 @@ async function start(opts) {
 }
 const say = (text) => ({ stop_reason: 'end_turn', content: [{ type: 'text', text }] });
 
+test('助手接口：标完成的那一次带任务编号（页面上“刚记下的”直接打开它）；没成功的、别的工具不带', async () => {
+  let n = 0;
+  const use = (id, name, input) => ({ type: 'tool_use', id, name, input });
+  const llm = async () => (++n === 1 ? { stop_reason: 'tool_use', content: [use('t1', 'mark_done', { id: '0-1' }), use('t2', 'mark_done', { id: '9-9' }), use('t3', 'get_plan', {})] } : say('【A】记下了。'));
+  const s = await start({ llm });
+  try {
+    const u = await s.newUser();
+    const r = await s.call('POST', `/api/users/${u.id}/chat`, { message: '旅游签办完了' }, u.token);
+    assert.deepEqual(r.body.toolCalls, [{ name: 'mark_done', ok: true, id: '0-1' }, { name: 'mark_done', ok: false }, { name: 'get_plan', ok: true }]);
+  } finally { await s.stop(); }
+});
+
 test('助手接口：create_inquiry 只返回草稿，服务商收不到；用户带 consent 调接口才发出去', async () => {
   let n = 0, pid;
   const llm = async () => { n++;
