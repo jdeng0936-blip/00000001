@@ -23,7 +23,7 @@ function fakeSpawn(outs, seen, o) {
       const file = args[args.indexOf('--system-prompt-file') + 1];
       seen.push({ bin, args, cwd: opt.cwd, env: opt.env, input: Buffer.concat(inp).toString('utf8'), system: fs.readFileSync(file, 'utf8'), mode: fs.statSync(file).mode & 0o777 });
       if (o && o.hang) return;
-      setTimeout(() => { const x = Buffer.from(outs.shift()); if (x.length) p.stdout.emit('data', x); p.emit('close', 0); }, 5);
+      setTimeout(() => { const x = Buffer.from(outs.shift()); if (x.length) p.stdout.emit('data', x); if (o && o.stderr) p.stderr.emit('data', Buffer.from(o.stderr)); p.emit('close', 0); }, 5);
     });
     if (o && o.error) setImmediate(() => p.emit('error', Object.assign(new Error('x'), { code: o.error })));
     return p;
@@ -81,7 +81,7 @@ test('对话里的 @文件路径 不会让 claude 命令去读本机的文件：
 test('只用订阅：API key、别家云的设置都不传给 claude 命令；命令太旧时把它的说明写进终端', async () => {
   assert.deepEqual(subEnv({ PATH: '/bin', HOME: '/h', ANTHROPIC_API_KEY: 'a', ANTHROPIC_AUTH_TOKEN: 'b', ANTHROPIC_BASE_URL: 'c', CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_USE_VERTEX: '1' }), { PATH: '/bin', HOME: '/h' });
   assert.match(claudeProblem(() => ({ status: 0, stdout: '{"loggedIn":true,"authMethod":"api_key"}' }), 'claude'), /不是订阅/);
-  const logs = [], old = (bin, args, opt) => { const p = fakeSpawn([''], [])(bin, args, opt); setImmediate(() => p.stderr.emit('data', Buffer.from("error: unknown option '--safe-mode'"))); return p; };
+  const logs = [], old = fakeSpawn([''], [], { stderr: "error: unknown option '--safe-mode'" });
   await assert.rejects(subLlm({ bin: 'claude' }, { spawn: old, log: (x) => logs.push(x) })({ model: 'm', messages: [] }), (e) => e.type === 'no_output' && e.status === 0);
   assert.match(logs[0], /unknown option.*claude update/);
 });
