@@ -1615,6 +1615,12 @@ async function step(name, fn) {
     await x.evaluate(() => { P.status = 'work'; P.entry = P.addr = VIEW.today; save(); bind(); }); await x.waitForFunction(() => VIEW.next === '1-1', null, { timeout: 5000 });
     await x.click('#next button.act'); await x.click('#detail [data-k="done-toggle"]'); await x.waitForFunction(() => VIEW.done === 1 && !document.getElementById('v-route').classList.contains('picked'), null, { timeout: 5000 });
     assert.equal(await y(), 0); assert.doesNotMatch(await x.innerText('#next h2'), /住民登记/);
+    // 办完 → 取消 → 再办完：取消后留在这一件上；再办完照样收起、回到顶上，焦点在“看怎么办”（重画也不掉），不会悄悄换成另一件的说明
+    await x.evaluate(() => openNode('1-1')); await x.waitForFunction(() => document.activeElement.textContent === '住民登记', null, { timeout: 5000 });
+    await x.click('#detail [data-k="done-toggle"]'); await x.waitForFunction(() => VIEW.done === 0, null, { timeout: 5000 }); await x.waitForTimeout(100);
+    assert.equal(await x.innerText('#detail h2'), '住民登记'); assert.match(await x.innerText('#detail [data-k="done-toggle"]'), /办完了/);
+    await x.click('#detail [data-k="done-toggle"]'); await x.waitForFunction(() => VIEW.done === 1 && !document.getElementById('v-route').classList.contains('picked'), null, { timeout: 5000 });
+    assert.equal(await y(), 0); await x.evaluate(() => renderRoute()); assert.equal(await focus(), '看怎么办');
     // 横过来再转回去：点开过的照旧开着，菜单收起；任务说明在页面里的位置跟着看到的顺序走（Tab、读屏）
     const inDom = () => x.evaluate(() => document.getElementById('detail').previousElementSibling.id || document.getElementById('detail').previousElementSibling.firstElementChild.id);
     assert.equal(await inDom(), 'next');

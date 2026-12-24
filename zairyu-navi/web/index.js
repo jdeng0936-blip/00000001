@@ -66,6 +66,8 @@ function save(){localSave();pushHook()}
 var afterSave=[]; // 存上之后（路线重新算好）要做的事，例如完成任务后的提示
 function complete(id,on){
   var before=VIEW;
+  // 正在看的就是这一件：存上之前不让它自动跳到下一件（那样会被当成用户自己去看别的了）
+  SEL=id;AUTO=null;
   if(on)DONE[id]=1;else delete DONE[id];save();renderRoute();
   afterSave.push(function(){
     if(!before||!VIEW)return;
@@ -80,14 +82,14 @@ function complete(id,on){
       }else if(un.length)msg+="，解锁："+un.join("、");
       toast(msg);
     }
-    // 存上之前（网络慢）用户已经去看别的任务了：不动他正在看的
-    if(SEL!==id){renderRoute();return}
+    // 取消完成：留在这一件上，看得到改回来了。存上之前（网络慢）用户已经去看别的任务了：不动他正在看的
+    if(!on||SEL!==id){renderRoute();return}
     SEL=AUTO=VIEW.next||id;
     // 手机上办完一件就收起说明；人还在这里的（没打开助手、菜单，没去别的页、没在填别的）回到顶上，看进度和新的下一步
     var ae=document.activeElement,here=(!ae||ae===document.body||$("detail").contains(ae))&&$("v-route").classList.contains("on")&&!$("drawer").classList.contains("on")&&!$("nav").classList.contains("more");
-    if(on&&narrow())showDetail(false);
+    if(narrow())showDetail(false);
     renderRoute();
-    if(on&&narrow()&&here){scrollTo(0,0);var go=$("next").querySelector("button.act");if(go)go.focus({preventScroll:true})}
+    if(narrow()&&here){scrollTo(0,0);var go=$("next").querySelector("button.act");if(go)go.focus({preventScroll:true})}
   });
 }
 // 重画时焦点留在原来的按钮上（见 keepFocus）
@@ -123,7 +125,7 @@ function drawRoute(){
     L.appendChild(el("small",null,calm));nx.appendChild(L);
     if(SNOOZE&&SNOOZE===V.today){var z=el("button","ghost","今天休息中，点这里继续");z.type="button";z.onclick=function(){SNOOZE=null;renderRoute()};nx.appendChild(z)}
     else{var z2=el("button","ghost","今天先不办");z2.type="button";z2.onclick=function(){SNOOZE=V.today;toast("好，今天先休息，明天再提醒你。");renderRoute()};nx.appendChild(z2)}
-    var b=el("button","act gold","看怎么办");b.type="button";b.onclick=function(){pick(nq.id);focusDetail()};nx.appendChild(b);
+    var b=el("button","act gold","看怎么办");b.type="button";b.setAttribute("data-k","next-go");b.onclick=function(){pick(nq.id);focusDetail()};nx.appendChild(b);
   }else{nx.appendChild(el("h2",null,"当前没有待办任务"))}
   drawGaps(V);
   route.textContent="";
