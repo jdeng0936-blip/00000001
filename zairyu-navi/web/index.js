@@ -54,7 +54,7 @@ function openModal(w,first){
 function narrow(){return !!(window.matchMedia&&window.matchMedia("(max-width:640px)").matches)}
 function smooth(){return window.matchMedia&&window.matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"}
 // 把焦点移到任务详情的标题并滚过去（手机上详情在关卡列表下面很远的地方）
-function focusDetail(){var h=$("detail").querySelector("h2");if(!h)return;h.focus({preventScroll:true});$("detail").scrollIntoView({behavior:smooth(),block:"start"})}
+function focusDetail(){showDetail(true);var h=$("detail").querySelector("h2");if(!h)return;h.focus({preventScroll:true});$("detail").scrollIntoView({behavior:smooth(),block:"start"})}
 function localSave(){try{localStorage.setItem(KEY,JSON.stringify({p:P,d:DONE,docs:DOCS,base:BASE}))}catch(e){}}
 function load(){try{var o=JSON.parse(localStorage.getItem(KEY));if(o&&o.p){P=Object.assign(clone(EMPTY),o.p);DONE=o.d||{};DOCS=o.docs||[];BASE=o.base||null}}catch(e){}}
 // 保存：先写本机，连着服务器时再发给服务器（下面接后端的部分把 push 换成真的发送）
@@ -79,13 +79,22 @@ function complete(id,on){
       }else if(un.length)msg+="，解锁："+un.join("、");
       toast(msg);
     }
-    SEL=VIEW.next||id;renderRoute();
+    SEL=VIEW.next||id;
+    // 手机上办完一件就收起说明、回到顶上，看到进度和新的下一步
+    if(on&&narrow()&&$("v-route").classList.contains("on")){showDetail(false);renderRoute();scrollTo(0,0);var go=$("next").querySelector("button.act");if(go)go.focus({preventScroll:true});return}
+    renderRoute();
   });
 }
 // 重画时焦点留在原来的按钮上（见 keepFocus）
 function renderRoute(){keepFocus(drawRoute)}
 // 用户自己选的任务：不再跟着“下一步”走
-function pick(id){SEL=id;AUTO=null;renderRoute()}
+function pick(id){SEL=id;AUTO=null;showDetail(true);renderRoute()}
+// 手机上任务的说明平时收着（首页只留进度和下一步），选了任务才在“下一步”下面打开；电脑上一直显示（样式里按宽度分）
+function showDetail(on){$("v-route").classList.toggle("picked",on)}
+// 收起说明：焦点回到刚才点的任务；任务列表也收着时回到“看怎么办”
+function hideDetail(){showDetail(false);var b=document.querySelector('[data-k="node-'+SEL+'"]');if(!b||b.closest("details:not([open])"))b=$("next").querySelector("button.act");if(b){b.focus({preventScroll:true});b.scrollIntoView({block:"center"})}}
+// 手机上每一关可以单独收起；用户点开、收起过的记在 STO 里，重画时照旧
+var STO={};
 function drawRoute(){
   var nx=$("next"),route=$("stages"),hb=$("h-badges");
   if(!VIEW||!NODES.length){$("h-title").textContent="正在读取你的路线…";nx.textContent="";route.textContent="";hb.textContent="";$("detail").textContent="";return}
@@ -127,17 +136,20 @@ function drawRoute(){
       var shown=ns.filter(function(n){return n.state!=="na"}),dt=el("details","refs");dt.open=shown.some(function(n){return n.id===SEL});
       dt.appendChild(el("summary",null,"遇到时看（"+shown.length+" 项，不算进度）"));shown.forEach(function(r){nodeBtn(r,dt)});rc.appendChild(dt);route.appendChild(rc);return;
     }
-    var col=el("div","stage"+(V.clear[i]?" clear":"")),h=el("h3");h.appendChild(el("b",null,"第"+i+"关 "+name));h.appendChild(el("span",null,app.length?dn+"/"+app.length:"不适用"));col.appendChild(h);
+    var nar=narrow(),col=el(nar?"details":"div","stage"+(V.clear[i]?" clear":"")),h=el("h3");
+    if(nar){var here=ns.some(function(n){return n.id===SEL});col.open=i in STO?STO[i]:here}h.appendChild(el("b",null,"第"+i+"关 "+name));h.appendChild(el("span",null,app.length?dn+"/"+app.length:"不适用"));if(nar){var sm=el("summary");sm.setAttribute("data-k","stage-"+i);sm.appendChild(h);sm.onclick=function(){STO[i]=!col.open};col.appendChild(sm)}else col.appendChild(h);
     var sb=el("div","sbar"),si=el("i");si.style.width=(app.length?Math.round(dn/app.length*100):0)+"%";sb.appendChild(si);col.appendChild(sb);
     ns.forEach(function(r){nodeBtn(r,col)});
     route.appendChild(col);
   });
+  $("all-n").textContent="已完成 "+V.done+" / "+V.total;
   renderDetail();
 }
 // 离目标还差什么：服务器算好的几项（资料写的、你记录的），状态只用文字标，不打勾
 function drawGaps(V){
   var ul=$("gaps");if(!ul)return;ul.textContent="";var G=V.goal||{gaps:[]};
   $("gap-start").hidden=G.setup==="done";
+  var gn=G.gaps.filter(function(x){return x.state!=="ok"}).length;$("gap-n").textContent=gn?"还有 "+gn+" 项":"";
   G.gaps.forEach(function(x){var li=el("li"),d=el("div");d.setAttribute("data-gap",x.key);
     var h=el("b",null,x.title+"　");d.appendChild(h);d.appendChild(el("span","tag"+(x.state==="ok"?" ok":x.state==="todo"?" info":""),x.state==="ok"?"已记录":x.state==="todo"?"待办":"还没记录"));
     d.appendChild(el("small","gap-data","资料写的："+x.data));d.appendChild(el("small","gap-mine",x.mine.replace(/^你记录的：/,"你记录的：")));li.appendChild(d);
@@ -152,6 +164,7 @@ function dueCell(r){return r.due?r.dueText:r.state==="ref"?"遇到时才办，�
 function renderDetail(){
   var n=nodeOf(SEL),r=viewOf(SEL),d=$("detail");d.textContent="";if(!n||!r)return;
   var dh=el("h2",null,n.t);dh.tabIndex=-1;d.appendChild(dh);
+  var hb=el("button","ghost mob","收起");hb.type="button";hb.id="detail-x";hb.setAttribute("aria-label","收起“"+n.t+"”的说明");hb.onclick=hideDetail;d.appendChild(hb);
   // 复核标记：待复核时写明原因；复核过的显示是谁、哪天（不链接到服务商名单）
   if(n.review){var rv=el("p","review-line");rv.appendChild(el("span","badge review",n.review.text));if(n.review.explain)rv.appendChild(el("small",null,n.review.explain));d.appendChild(rv)}
   d.appendChild(el("p","sum",n.sum));
@@ -371,18 +384,31 @@ function openNode(id){pick(id);if((location.hash||"#route")==="#route")setTimeou
 function prPanels(){var g=P.lifeGoal||(P.pr?"pr":""),on=g===""||g==="pr"||g==="undecided";["pr-check","pr-tl","pr-more"].forEach(function(id){var x=$(id);if(x)x.hidden=!on});var n=$("pr-only");if(n)n.hidden=!on||g==="pr"}
 function renderGoal(){prPanels();if(window.ZStart)ZStart.drawGoal(ROAD,{ask:function(){quickInquiry("5-1","gyosei")}})}
 var SV="";
+// 手机底部的导航：“更多”打开其余的页面；选了一页、点别处、按 Esc 都收起
+function navMore(on,back){var b=$("nav-more");b.setAttribute("aria-expanded",on?"true":"false");$("nav").classList.toggle("more",on);if(on){var a=$("nav-sub").querySelector("a:not([hidden])");if(a)a.focus()}else if(back)b.focus()}
+$("nav-more").onclick=function(){navMore(!$("nav").classList.contains("more"))};
+$("nav-sub").onclick=function(){navMore(false)};
+// 再点一次现在这一页：回到顶上
+$("nav").addEventListener("click",function(e){var a=e.target.closest("a");if(a&&a.hash===(location.hash||"#route"))scrollTo({top:0,behavior:smooth()})});
+$("nav").addEventListener("keydown",function(e){if(e.key==="Escape"&&this.classList.contains("more")){e.preventDefault();navMore(false,true)}});
+document.addEventListener("click",function(e){if($("nav").classList.contains("more")&&!$("nav").contains(e.target)){e.preventDefault();e.stopPropagation();navMore(false)}},true);
 function show(){
   // 永驻体检并进了“目标”页：旧的 #pr-check 打开目标页并滚到永驻体检
   var v=(location.hash||"#route").slice(1),anchor=null,qi=v.indexOf("?"),q=qi>=0?v.slice(qi+1):"";if(qi>=0)v=v.slice(0,qi);if(v==="pr-check"){v="goal";anchor="pr-check"}
+  // #me：闯关页最下面的“我的情况”和账号，打开并滚过去
+  if(v==="me"){v="route";anchor="prof";$("prof").open=true}
+  navMore(false);
   // #providers?cat=gyosei：比较卡片上的“找行政书士问个别情况”，预先选好类别
   var cm=/(?:^|&)cat=([a-z]+)/.exec(q);if(v==="providers"&&cm&&$("pv-cat")&&$("pv-cat").value!==cm[1]&&$("pv-cat").querySelector('option[value="'+cm[1]+'"]')){$("pv-cat").value=cm[1];$("pv-cat").dispatchEvent(new Event("change"))}
   if(!$("v-"+v)||(v==="forms"&&$("nav-forms").hidden))v="route";
   Array.prototype.forEach.call(document.querySelectorAll(".view"),function(x){x.classList.toggle("on",x.id==="v-"+v)});
   Array.prototype.forEach.call(document.querySelectorAll("#nav a"),function(a){if(a.getAttribute("href")==="#"+v)a.setAttribute("aria-current","page");else a.removeAttribute("aria-current")});
+  // 现在的页面在“更多”里时，“更多”也标出来
+  $("nav-more").classList.toggle("cur",!!$("nav-sub").querySelector("[aria-current]"));
   if(v==="start"&&window.ZStart)ZStart.draw();
   if(v==="goal")loadRoad();
   // 换页时回到页面顶上
-  if(SV&&SV!==v&&!anchor&&!WANT_DETAIL)scrollTo(0,0);SV=v;
+  if(SV&&SV!==v+(anchor||"")&&!anchor&&!WANT_DETAIL)scrollTo(0,0);SV=v+(anchor||"");
   if(v==="route"&&WANT_DETAIL){WANT_DETAIL=false;setTimeout(focusDetail,0)}else WANT_DETAIL=false;
   prPanels();
   if(v==="ledger")withLedger(function(){ZLedger.load()});
@@ -427,6 +453,9 @@ $("mk-route").onclick=routeSheet;$("dv-dl").onclick=downloadDoc;
 $("dv-del").onclick=function(){DOCS=DOCS.filter(function(x){return x.id!==DSEL});DSEL=DOCS[0]?DOCS[0].id:null;localSave();renderDocs()};
 $("fab").onclick=openDrawer;$("d-close").onclick=closeDrawer;
 window.addEventListener("hashchange",show);
+// “离目标还差什么”等几块：电脑上展开，手机上收成一行；窗口跨过分界时重排
+function folds(){Array.prototype.forEach.call(document.querySelectorAll(".fold"),function(d){d.open=!narrow()})}
+folds();if(window.matchMedia){var mq=window.matchMedia("(max-width:640px)");if(mq.addEventListener)mq.addEventListener("change",function(){folds();renderRoute()})}
 load();bind();renderAll();show();pushMsg("a",HELLO);
 // ---- 接后端：数据存到服务器，路线、提醒、助手和对接都走服务器的接口 ----
 (function(){

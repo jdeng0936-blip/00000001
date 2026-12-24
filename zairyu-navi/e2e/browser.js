@@ -701,6 +701,9 @@ async function step(name, fn) {
     assert.equal((await fetch(`${base}/api/users/${ea.id}/profile`, { method: 'PATCH', headers: eh, body: JSON.stringify(prof) })).status, 200);
     await ex.reload(); await apiReady(ex);
     // 首页“离目标还差什么”的日语一项链接到日语考试页
+    // 手机上这一块平时收着，先点开
+    await ex.waitForFunction(() => document.querySelector('[data-gap="jp"]'), null, { timeout: 5000 });
+    assert.equal(await ex.isVisible('[data-gap="jp"]'), false); await ex.click('#gap-box summary');
     await ex.waitForSelector('[data-gap="jp"]', { timeout: 5000 });
     assert.equal(await ex.locator('#gaps li:has([data-gap="jp"]) a[href="#exams"]').count(), 1, '日语一项链接到 #exams');
     assert.doesNotMatch(await ex.innerText('[data-gap="jp"]'), /JLPT N2 合格/);
@@ -807,7 +810,9 @@ async function step(name, fn) {
   const formsLib = require('../src/forms');
   await step('文书准备：导航里出现；开始整理一份表格，本人的栏逐栏保存，来自我的情况的栏要确认，敏感栏没有输入框；页面和下载的资料表都写明不是申请书', async () => {
     await p.reload(); await apiReady(p);
-    await p.waitForSelector('#nav-forms:not([hidden])', { timeout: 5000 });
+    // 手机上在底部导航的“更多”里
+    await p.waitForSelector('#nav-forms:not([hidden])', { timeout: 5000, state: 'attached' });
+    await p.click('#nav-more'); assert.equal(await p.isVisible('#nav-forms'), true); await p.click('#nav-more');
     assert.match(await p.innerText('#ask-note'), /官方文书只帮你整理资料和写备选稿/);
     await go('#forms');
     await p.waitForSelector('#fm-forms .fm-new', { timeout: 5000 });
@@ -1201,7 +1206,10 @@ async function step(name, fn) {
       await tx.click('#tax-skip'); await tx.waitForSelector('#tax-undo', { timeout: 5000 }); assert.equal(await muted(), 1); assert.doesNotMatch(await tx.innerText('#rem'), /确定申告截止/);
       await tx.click('#tax-undo'); await tx.waitForSelector('#tax-skip', { timeout: 5000 }); assert.equal(await muted(), 0);
       // 4-5：标完成之前写明两件都会停；标了以后提醒页说停到什么时候；下一次可以点“这一次也办完了”
-      const open45 = async () => { await tx.evaluate(() => { location.hash = '#route'; }); await tx.waitForSelector('[data-k="node-4-5"]', { timeout: 5000 }); await tx.click('[data-k="node-4-5"]'); };
+      const open45 = async () => { await tx.evaluate(() => { location.hash = '#route'; }); await tx.waitForSelector('#all-n:not(:empty)', { timeout: 5000 });
+        // 手机：点开“全部任务”和第4关（已经开着就不点）
+        for (const q of ['#all > summary', '[data-k="stage-4"]']) if (!(await tx.evaluate((x) => document.querySelector(x).parentNode.open, q))) await tx.click(q);
+        await tx.click('[data-k="node-4-5"]'); };
       await open45(); await tx.waitForFunction(() => /2026年分的年末调整和确定申告（2027年3月15日截止）两件都不再提醒/.test(document.getElementById('tax-warn').textContent) && !document.querySelector('[data-k="done-toggle"]').disabled, null, { timeout: 5000 });
       await tx.click('[data-k="done-toggle"]'); await tx.waitForFunction(() => /完成“/.test(document.getElementById('toast').textContent), null, { timeout: 5000 });
       await tx.evaluate(() => { location.hash = '#reminders'; }); await tx.waitForSelector('[data-tax="now"]', { timeout: 5000 }); assert.doesNotMatch(await tx.innerText('#rem'), /确定申告截止/);
@@ -1533,7 +1541,7 @@ async function step(name, fn) {
       for (const v of ['route', 'goal', 'goal-compare', 'goal-undecided', 'ledger', 'exams', 'plans', 'city', 'docs', 'reminders', 'providers']) {
         await x.evaluate((h) => { location.hash = h; }, '#' + v.replace('-undecided', '').replace('-compare', ''));
         // 闯关页：第 6 关“遇到时看”展开
-        if (v === 'route') { await x.evaluate(() => { document.getElementById('prof').open = true; document.querySelector('#detail details').open = true; document.getElementById('ys').open = true; document.querySelector('.stage.ref details').open = true; }); await x.waitForSelector('#em-addr', { timeout: 5000 }); await x.waitForFunction(() => document.querySelectorAll('#ys-list li').length > 0 && document.querySelectorAll('#gaps li').length > 0, null, { timeout: 5000 }); }
+        if (v === 'route') { await check('route-folded', true); await x.evaluate(() => { document.querySelectorAll('.fold, details.stage').forEach((d) => { d.open = true; }); showDetail(true); document.getElementById('prof').open = true; document.querySelector('#detail details').open = true; document.getElementById('ys').open = true; document.querySelector('.stage.ref details').open = true; }); await x.waitForSelector('#em-addr', { timeout: 5000 }); await x.waitForFunction(() => document.querySelectorAll('#ys-list li').length > 0 && document.querySelectorAll('#gaps li').length > 0, null, { timeout: 5000 }); }
         if (v === 'goal') { await x.waitForSelector('#gl-body .gl-path', { timeout: 5000 }); await x.waitForFunction(() => document.querySelectorAll('#tl-list li').length >= 2, null, { timeout: 5000 }); }
         // 缴费记录：设置的三个问题、每一期、添加一期和补记（预览出来、有确认的勾）都打开
         if (v === 'ledger') { await x.waitForSelector('#lg-setup-card', { timeout: 5000 }); await x.click('#lg-add summary'); await x.click('#lg-bf summary'); await x.check('#lg-b-on-yes'); await x.click('[data-k="lg-b-preview"]'); await x.waitForSelector('#lg-b-ok', { timeout: 5000 }); await x.evaluate(() => { document.querySelectorAll('.lg-past').forEach((d) => { d.open = true; }); }); }
@@ -1567,6 +1575,49 @@ async function step(name, fn) {
       await c.close();
     }
     assert.deepEqual(problems, [], '无障碍和手机布局的问题：\n' + problems.join('\n'));
+  });
+
+  await step('手机的底部导航和首页：首页只展开进度和下一步；说明在下一步下面打开、能收起；“更多”能开能关；办完一件后回到顶上；宽度变了重排', async () => {
+    const c = await b.newContext({ viewport: { width: 360, height: 740 } }); const x = await c.newPage(); x.on('pageerror', (e) => errs.push(e.message));
+    await x.goto(base + '/'); await x.waitForSelector('#consent-ok', { timeout: 5000 }); await x.click('#consent-ok'); await apiReady(x); await skipStart(x);
+    await x.waitForSelector('#next button.act', { timeout: 5000 });
+    const focus = () => x.evaluate(() => document.activeElement.id || document.activeElement.textContent.slice(0, 20)), y = () => x.evaluate(() => scrollY);
+    // 首页：说明、任务、判断都收着；整页不超过两屏
+    for (const q of ['#detail', '#stages', '#advice', '#gaps']) assert.equal(await x.isVisible(q) && await x.evaluate((s0) => !document.querySelector(s0).closest('details:not([open])'), q), false, q + ' 应当收着');
+    assert.equal(await x.isVisible('#gap-start'), true, '没答过开始的问题时，提示不能跟着收起来');
+    assert.ok(await x.evaluate(() => document.body.scrollHeight) < 740 * 2, '首页太长');
+    // 底部导航固定在屏幕底，五格都点得到，“问助手”不挡别的格子
+    await x.evaluate(() => scrollTo(0, 400));
+    const hit = await x.evaluate(() => [...document.querySelectorAll('#nav>a,#nav-more,#fab')].map((e) => { const q = e.getBoundingClientRect(), t = document.elementFromPoint(q.left + q.width / 2, q.top + q.height / 2); return (e.contains(t) && q.bottom <= innerHeight) ? 'ok' : e.textContent; }));
+    assert.deepEqual(hit, ['ok', 'ok', 'ok', 'ok', 'ok']);
+    // 看怎么办 → 说明在“下一步”下面；收起后焦点回到“看怎么办”
+    await x.evaluate(() => scrollTo(0, 0)); await x.click('#next button.act'); await x.waitForSelector('#detail h2', { timeout: 5000 });
+    assert.ok(await x.evaluate(() => document.getElementById('detail').offsetTop < document.getElementById('gap-box').offsetTop), '说明在其他几块上面');
+    await x.click('#detail-x'); assert.equal(await x.isVisible('#detail'), false); assert.equal(await focus(), '看怎么办');
+    // 任务列表：点任务打开说明；收起后回到那个任务
+    await x.click('#all > summary'); const k = await x.evaluate(() => [...document.querySelectorAll('details.stage[open] .node')].map((e) => e.getAttribute('data-k'))[0]);
+    await x.click('[data-k="' + k + '"]'); assert.equal(await x.isVisible('#detail'), true); await x.click('#detail-x');
+    assert.equal(await x.evaluate(() => document.activeElement.getAttribute('data-k')), k);
+    // 关卡点开后，重画也不收回去
+    await x.click('[data-k="stage-4"]'); await x.evaluate(() => renderRoute()); assert.equal(await x.evaluate(() => document.querySelector('[data-k="stage-4"]').parentNode.open), true);
+    // “更多”：打开时焦点进去，Esc 收起并回到按钮；点外面只收起、不点到下面的东西；选一页后收起并标出来
+    await x.click('#nav-more'); assert.equal(await x.getAttribute('#nav-more', 'aria-expanded'), 'true'); assert.equal(await focus(), '目标');
+    await x.keyboard.press('Escape'); assert.equal(await x.isVisible('#nav-sub'), false); assert.equal(await focus(), 'nav-more');
+    await x.evaluate(() => scrollTo(0, 0)); await x.click('#nav-more'); const bt = await x.locator('#next button.act').boundingBox();
+    await x.mouse.click(bt.x + 10, 5); assert.equal(await x.isVisible('#nav-sub'), false); assert.equal(await x.isVisible('#detail'), false);
+    await x.click('#nav-more'); await x.click('#nav-sub a[href="#goal"]'); await x.waitForFunction(() => location.hash === '#goal', null, { timeout: 5000 });
+    assert.equal(await x.isVisible('#nav-sub'), false); await x.waitForFunction(() => document.getElementById('nav-more').classList.contains('cur'), null, { timeout: 5000 });
+    // 我的情况和账号：直接打开并滚过去；再点“闯关”回到顶上
+    await x.click('#nav-more'); await x.click('#nav-sub a[href="#me"]'); await x.waitForFunction(() => document.getElementById('prof').open && scrollY > 100, null, { timeout: 5000 });
+    assert.equal(await x.isVisible('#f-status'), true); await x.click('#nav a[href="#route"]'); await x.waitForFunction(() => scrollY === 0, null, { timeout: 5000 });
+    // 办完一件：说明收起，回到顶上，显示新的下一步
+    await x.evaluate(() => { P.status = 'work'; P.entry = P.addr = VIEW.today; save(); bind(); }); await x.waitForFunction(() => VIEW.next === '1-1', null, { timeout: 5000 });
+    await x.click('#next button.act'); await x.click('#detail [data-k="done-toggle"]'); await x.waitForFunction(() => VIEW.done === 1 && !document.getElementById('v-route').classList.contains('picked'), null, { timeout: 5000 });
+    assert.equal(await y(), 0); assert.doesNotMatch(await x.innerText('#next h2'), /住民登记/);
+    // 变宽（横过来、电脑上拉大窗口）：几块都展开，说明一直在
+    await x.setViewportSize({ width: 1000, height: 740 }); await x.waitForFunction(() => document.getElementById('all').open && !document.querySelector('details.stage'), null, { timeout: 5000 });
+    assert.equal(await x.isVisible('#detail'), true); assert.equal(await x.isVisible('#nav-more'), false); assert.equal(await x.isVisible('#nav a[href="#goal"]'), true);
+    await c.close();
   });
 
   await step('只用键盘：同意对话框里焦点出不去、看得见；建账号、看任务、标记办完、问助手、发咨询都能只用键盘做完；读屏能听到异步的结果', async () => {

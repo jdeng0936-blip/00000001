@@ -25,7 +25,8 @@ header{max-width:1180px;margin:0 auto;padding:20px 16px 0;display:flex;flex-wrap
 main{max-width:1180px;margin:0 auto;padding:16px 16px 96px;display:flex;flex-direction:column;gap:16px}
 header h1{font-size:22px;margin:0;font-weight:900}
 .notice{background:var(--gold-soft);color:var(--gold);border-radius:6px;padding:8px 12px;font-size:13px}
-nav{display:flex;flex-wrap:wrap;gap:6px}
+nav,#nav-sub{display:flex;flex-wrap:wrap;gap:6px}
+nav svg,.mob{display:none !important}
 nav a{padding:6px 14px;border-radius:999px;border:1px solid var(--line);color:var(--ink);text-decoration:none;background:var(--panel);font-weight:500}
 nav a[aria-current="page"]{background:var(--accent);border-color:var(--accent);color:var(--panel)}
 .view{display:none;flex-direction:column;gap:16px}
@@ -82,7 +83,7 @@ details[open] summary{margin-bottom:12px}
 /* 详情 */
 #detail h2{font-size:20px}
 .sum{max-width:48em;margin:0 0 12px}
-.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:16px}
 .box{border:1px solid var(--line);border-radius:8px;padding:10px 12px}
 .box h3{margin:0 0 6px;font-size:13px;color:var(--mute);font-weight:500}
 ol.steps{margin:0;padding-left:1.4em;display:flex;flex-direction:column;gap:6px}
@@ -124,7 +125,7 @@ ul.rem time{color:var(--mute);font-variant-numeric:tabular-nums;white-space:nowr
 .bar i{display:block;height:100%;background:var(--accent)}
 .bar.bad i{background:var(--bad)}
 /* 提示 */
-#toast{position:fixed;left:50%;top:16px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:999px;font-weight:700;opacity:0;pointer-events:none;transition:opacity .3s;z-index:30;max-width:90vw;text-align:center}
+#toast{position:fixed;left:50%;top:16px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:20px;width:max-content;font-weight:700;opacity:0;pointer-events:none;transition:opacity .3s;z-index:30;max-width:90vw;text-align:center}
 #toast.on{opacity:1}
 /* 助手抽屉 */
 #fab{position:fixed;right:16px;bottom:16px;z-index:20;font:inherit;font-weight:700;border:0;border-radius:999px;padding:12px 20px;background:var(--ink);color:var(--bg);cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.25)}
@@ -259,3 +260,33 @@ a.rem-src{display:flex;font-size:12px}
 label,select{max-width:100%}
 .cards+div{margin-top:10px}
 #f-prio label{min-width:6em}
+.fold>summary h2{display:inline;margin:0 8px 0 0}
+.fold>summary small{font-weight:400;color:var(--mute);font-size:13px}
+/* 手机：底部固定一排导航，中间是“问助手”；首页只留进度和下一步 */
+@media (max-width:640px){
+  .mob{display:inline-flex !important}
+  #nav{position:fixed;inset:auto 0 0;z-index:20;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0;background:var(--panel);border-top:1px solid var(--line)}
+  #nav>a,#nav-more{display:flex !important;flex-direction:column;align-items:center;justify-content:center;gap:2px;height:58px;padding:0;border:0;border-radius:0;background:none;color:var(--mute);font:inherit;font-size:12px;cursor:pointer}
+  #nav svg{display:block !important;width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+  #nav>a[aria-current="page"],#nav-more.cur,.more #nav-more{color:var(--accent);font-weight:700}
+  #nav>a[href="#providers"]{grid-column:4}
+  #nav-sub{display:none;position:absolute;inset:auto 0 100%;padding:16px;gap:8px;background:var(--panel);border-radius:14px 14px 0 0;box-shadow:0 0 0 100vmax rgba(0,0,0,.45)}
+  .more #nav-sub{display:grid;grid-template-columns:1fr 1fr}
+  #nav-sub a{justify-content:center;border-radius:10px;min-height:48px}
+  #fab{right:auto;left:50%;transform:translateX(-50%);bottom:7px;height:44px;padding:0;width:62px;font-size:14px;box-shadow:none;background:var(--accent);color:var(--panel)}
+  .badges{display:none}
+  .route{overflow:visible}
+  .next .act{flex:1}
+  .hud,.next,#detail{order:-1}
+  #v-route:not(.picked) #detail{display:none}
+  #detail{position:relative;scroll-margin-top:8px}
+  #detail h2{padding-right:72px}
+  #detail-x{position:absolute;top:10px;right:12px}
+  .fold>summary,.stage>summary{min-height:44px;box-sizing:border-box}
+  .fold[open]>summary{margin-bottom:0}
+  .stage>summary h3{display:inline-flex;width:calc(100% - 24px);vertical-align:middle}
+  details.stage[open]{padding-bottom:8px}
+  .stage>.node,.stage>.sbar{margin-bottom:8px}
+}
+/* 屏幕键盘打开（或放得很大）时地方不够：导航和“问助手”不固定，免得盖住输入框 */
+@media (max-width:640px) and (max-height:440px){#nav,#fab{position:static}#fab{transform:none;display:block;margin:0 auto 16px}.more #nav-sub{position:static;grid-column:1/-1;grid-row:2;box-shadow:none}}

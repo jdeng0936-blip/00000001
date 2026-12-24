@@ -9,7 +9,7 @@
 <body>
 <header>
   <h1>在留导航</h1>
-  <nav id="nav" aria-label="页面"><a href="#route">闯关</a><a href="#goal">目标</a><a href="#plans">选方案</a><a href="#city">同城</a><a href="#docs">我的资料</a><a href="#reminders">提醒</a><a href="#forms" id="nav-forms" hidden>文书准备</a><a href="#providers">找人帮忙</a></nav>
+  <nav id="nav" aria-label="页面"><a href="#route"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg>闯关</a><a href="#reminders"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 17V11a6 6 0 0112 0v6l2 2H4zM10 22h4"/></svg>提醒</a><div id="nav-sub"><a href="#goal">目标</a><a href="#plans">选方案</a><a href="#forms" id="nav-forms" hidden>文书准备</a><a href="#docs">我的资料</a><a href="#city">同城</a><a href="#me" class="mob">我的情况和账号</a></div><a href="#providers"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a4 4 0 100-8 4 4 0 000 8zM4 21a8 8 0 0116 0"/></svg>找人帮忙</a><button type="button" id="nav-more" class="mob" aria-expanded="false" aria-controls="nav-sub"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h14"/></svg>更多</button></nav>
 </header>
 <main id="main">
 <div class="notice" id="top-notice">试运行版。内容按公开资料整理，尚未经行政书士逐条确认；带“待核实”的条目请以官署的最新说明为准。</div>
@@ -30,20 +30,27 @@
   <section class="panel next" id="next"></section>
 
   <section class="panel" id="gap-box">
-    <h2>离目标还差什么</h2>
-    <p class="lead" id="gap-lead">上面是资料写的条件，下面是你记录的情况；不是能否获批的判断。</p>
     <div class="card" id="gap-start" hidden><b>先回答4个问题，看你的路线图</b><small>你现在在哪里、长期打算、家庭类别和条件。都可以跳过，以后再改。</small><a href="#start" id="gap-start-go">开始回答</a></div>
-    <ul class="rem" id="gaps"></ul>
+    <details class="fold">
+      <summary><h2>离目标还差什么</h2><small id="gap-n"></small></summary>
+      <p class="lead" id="gap-lead">上面是资料写的条件，下面是你记录的情况；不是能否获批的判断。</p>
+      <ul class="rem" id="gaps"></ul>
+    </details>
   </section>
 
   <section class="panel">
-    <h2>给你的判断</h2>
-    <p class="lead">按你填的情况算出来的三件事，不用自己查、自己比。</p>
-    <ul class="rem" id="advice"></ul>
+    <details class="fold">
+      <summary><h2>给你的判断</h2><small>最要紧的事、永驻时间、电话卡</small></summary>
+      <p class="lead">按你填的情况算出来的三件事，不用自己查、自己比。</p>
+      <ul class="rem" id="advice"></ul>
+    </details>
   </section>
 
   <section class="panel">
-    <div class="route" id="stages"></div>
+    <details class="fold" id="all">
+      <summary><h2>全部任务</h2><small id="all-n"></small></summary>
+      <div class="route" id="stages"></div>
+    </details>
   </section>
 
   <section class="panel" id="detail" aria-live="polite"></section>
