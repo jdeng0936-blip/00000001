@@ -258,8 +258,8 @@ function advice(){
     if(!D(P.arrive))out.push(["永驻最早什么时候","填上来日日期，就能算出最早哪天满足在留年数。","#pr-check","去填写"]);
     else if(e)out.push(["永驻最早什么时候",e<=t?"年数条件已满（在留 "+pc.needY+" 年等），可以做一次完整体检，逐项确认其他条件。":"按年数条件算，最早 "+fmt(e)+" 满足（在留 "+pc.needY+" 年等），还有 "+days(t,e)+" 天。纳税、年金和出国天数从现在起就在算。","#pr-check","做永驻体检"]);
     else out.push(["永驻最早什么时候",pc.why,"#pr-check","做永驻体检"])}
-  var po=phoneOptions(),ph=po[0];if(PL.card==="no"){var ok=po.filter(function(o){return o.pts.indexOf("没有信用卡也能办")>=0})[0];if(ok)ph=ok}
-  if(R["2-1"]&&R["2-1"].state!=="done"&&R["2-1"].state!=="na")out.push(["电话卡怎么选最省",(PL.card==="no"?"没有日本信用卡、":"")+"每月约 "+{"3":"3GB","10":"10GB","30":"30GB","max":"不限量"}[PL.usage]+" 的话，"+(PL.card==="no"?"确认能办的里面最便宜的是 ":"月费最低的是 ")+ph.name+"，"+cny(ph.price)+"。","#plans","比较全部方案"]);
+  var po=phoneOptions(),ph=PL.card==="no"&&po.filter(function(o){return o.noCard})[0]||po[0];
+  if(R["2-1"]&&R["2-1"].state!=="done"&&R["2-1"].state!=="na")out.push(["电话卡怎么选最省",(PL.card==="no"?"没有日本信用卡、":"")+"每月约 "+{"3":"3GB","10":"10GB","30":"30GB","max":"不限量"}[PL.usage]+" 的话，"+(PL.card==="no"?"不用信用卡也能付款的里面最便宜的是 ":"月费最低的是 ")+ph.name+"，"+cny(ph.price)+"。"+(ph.needs?ph.needs+"。":"")+"在留卡和在留期限的条件看方案说明。","#plans","比较全部方案"]);
   else out.push(["花钱的事怎么选","电话卡、驾照、开公司都已按你的情况排好方案和费用。","#plans","比较全部方案"]);
   return out;
 }
@@ -438,9 +438,9 @@ function phoneOptions(){
     var best=null;c.plans.forEach(function(p){if(p[0]>=need&&(!best||p[1]<best[1]))best=p});
     if(!best)return;
     var s=best[1],why=[];
-    if(PL.card==="no"){if(c.pay==="no"){s+=5000;why.push("你还没有日本信用卡，这家办不了")}else if(c.pay==="yes")why.push("没有信用卡也能办");else why.push("没有信用卡时能否办理待实测")}
+    if(PL.card==="no"){if(c.pay==="no"){s+=5000;why.push("这家要用本人的信用卡，没有的话基本办不了")}else why.push(c.noCardText||(c.pay==="yes"?"没有信用卡也能办":"没有信用卡时能否办理待实测"))}
     if(PL.shop==="yes"&&c.type==="online"){s+=5000;why.push("你需要门店办理，这家只能网上办")}
-    o.push({name:c.name,price:yen(best[1])+" / 月",sub:best[2],pts:c.pts.concat(why),src:c.src,st:c.st,score:s,checkedOn:c.checkedOn});
+    o.push({name:c.name,price:yen(best[1])+" / 月",sub:best[2],pts:c.pts.concat(why),src:c.src,st:c.st,score:s,noCard:c.pay==="yes",needs:c.needs||"",checkedOn:c.checkedOn});
   });
   o.sort(function(a,b){return a.score-b.score});return o;
 }
@@ -473,8 +473,9 @@ function routeOptions(){
   ];
   o.sort(function(a,b){return a.score-b.score});return o;
 }
+// 电话费按刚到日本也能办的算：没有信用卡时取不用信用卡能付款的，要先有 My Number 卡的（needs）不取
 function budgetOptions(){
-  var life=+PL.bLife,ph=phoneOptions().filter(function(x){return !x.off})[0],pm=ph?+(String(ph.price).replace(/,/g,"").match(/\d+/)||[0])[0]:0;
+  var life=+PL.bLife,po=phoneOptions(),ph=po.filter(function(x){return !x.needs&&(PL.card!=="no"||x.noCard)})[0]||po[0],pm=ph?+(String(ph.price).replace(/,/g,"").match(/\d+/)||[0])[0]:0;
   return optItems("budget").map(function(it,i){var r=[it.name,it.people,it.rent,it.setup],sign=r[2]*5,rent=r[2]*12,lf=life*r[1]*12,phone=Math.round(pm*Math.floor(r[1])*12/1000)/10,tot=Math.round((sign+r[3]+rent+lf+phone)*10)/10;
     return {name:r[0],price:"第一年约"+tot+"万日元",sub:"其中来日本头一个月要拿出约"+Math.round((sign+r[3]+r[2]+life*r[1])*10)/10+"万日元",pts:["房租：每月约"+r[2]+"万日元，12个月约"+Math.round(rent*10)/10+"万日元（大阪市近3个月挂牌房源的平均）","签约费用：按5个月房租估算，约"+Math.round(sign*10)/10+"万日元（押金、礼金、中介费、保证公司等，各房源差别大）","家具家电和搬家：按"+r[3]+"万日元估算","生活费：你选的每人每月"+life+"万日元，12个月约"+Math.round(lf*10)/10+"万日元","电话："+(ph?ph.name+"，":"")+"12个月约"+phone+"万日元","没有算：学费、机票、驾照、税和社会保险（上班的人从工资里扣）"],src:it.src,st:it.st,score:i,checkedOn:it.checkedOn}});
 }

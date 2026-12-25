@@ -320,7 +320,7 @@ test('工具：get_options 的条件按传入的用，不受页面上保存的�
   const r = await execTool('get_options', { topic: 'phone', params: { card: 'no' } }, ctx);
   assert.equal(r.given.card, 'no'); assert.equal(r.defaults.card, undefined);
   assert.ok(r.options[0].pts.some((p) => /没有信用卡/.test(p)), '按没有信用卡的条件排序');
-  assert.ok(!r.options[0].pts.some((p) => /这家办不了/.test(p)), '第一名不能是只收信用卡的');
+  assert.ok(!r.options[0].pts.some((p) => /基本办不了/.test(p)), '第一名不能是只收信用卡的');
   const d = await execTool('get_options', { topic: 'phone' }, ctx);
   assert.equal(d.defaults.card, 'yes', '不传时按页面上的选择'); assert.deepEqual(d.given, {});
   assert.match(d.defaultsNote, /用户未说明/, 'A9：默认条件要写明不是用户的情况');

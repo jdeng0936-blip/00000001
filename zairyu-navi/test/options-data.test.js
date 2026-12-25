@@ -71,3 +71,21 @@ test('复核日期的检查本身：日期一过就报出来', () => {
   assert.deepEqual(overdue(copy, '2026-11-01'), [], '当天还不算过期');
   assert.ok(overdue(DATA, '2099-01-01').length > 40, '远的日期全部报出来');
 });
+
+test('电话卡：没有日本信用卡时，说明不和办理条件矛盾；预算和“给你的判断”不拿刚到日本办不了的那家来算', () => {
+  const by = (params) => Object.fromEntries(createEngine({}).options('phone', params).options.map((o) => [o.name.replace(/（.*/, ''), o]));
+  const no = by({ usage: '10', card: 'no', shop: 'no' });
+  // 软银网上只收信用卡：不能写“没有信用卡也能办”就完了
+  assert.ok(no['软银'].pts.includes('没有信用卡要去门店办，网上办不了')); assert.ok(!no['软银'].pts.includes('没有信用卡也能办'));
+  assert.match(no['povo2.0'].pts.join(), /Paidy 审核/); assert.match(no['日本通信SIM'].pts[0], /必须有 My Number 卡/);
+  assert.match(no['mineo'].pts.join(), /没有的话基本办不了/); assert.ok(no['LINEMO'].pts.includes('没有信用卡也能办'));
+  assert.ok(!by({ usage: '10', card: 'yes', shop: 'no' })['软银'].pts.some((x) => /^没有信用卡要去门店办/.test(x)), '有信用卡的不显示');
+  // 预算里的电话费：不用日本通信SIM（要先有 My Number 卡），没有信用卡时取不用信用卡能付款的
+  for (const card of ['no', 'yes']) {
+    const b = createEngine({ plan: { card, usage: '10' } }).options('budget', {}).options[0].pts.find((x) => x.startsWith('电话：'));
+    assert.doesNotMatch(b, /日本通信/, card); assert.match(b, card === 'no' ? /LINEMO/ : /IIJmio/);
+  }
+  // 首页那一条：有信用卡时最便宜的是日本通信SIM，要写明先有 My Number 卡
+  const adv = (card) => JSON.stringify(createEngine({ profile: { status: 'work', entry: '2026-12-01', addr: '2026-12-01' }, plan: { card, usage: '10' } }).advice());
+  assert.match(adv('yes'), /日本通信SIM.*要有 My Number 卡才能办/); assert.match(adv('no'), /不用信用卡也能付款的里面最便宜的是 LINEMO/); assert.doesNotMatch(adv('no'), /My Number 卡才能办/);
+});
