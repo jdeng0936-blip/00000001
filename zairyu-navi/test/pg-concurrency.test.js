@@ -260,7 +260,17 @@ async function eventsScenario(cl) {
 }
 const eventsCheck = (r) => (r.count === EVENTS_MAX && r.codes[201] === 1 && r.codes[409] === 9 ? [] : ['事件 ' + r.count + ' 条（上限 ' + EVENTS_MAX + '），答复 ' + JSON.stringify(r.codes)]);
 // 故意改坏：数和写分成两步（调用方先数再写，第 ② 项之前的写法）
-const brokenEvents = (s) => patch(s, { async addEvent(u, ev, max) { if (max && await s.countEvents(u) >= max) throw Object.assign(new Error('满了'), { status: 409 }); await sleep(50); return s.addEvent(u, ev); } });
+// 机器忙的时候 10 个请求可能排着队来，固定等 50 毫秒不一定撞得上：等到有两个都数完了再写，每次都撞上
+const brokenEvents = () => {
+  let counted = 0;
+  return (s) => patch(s, { async addEvent(u, ev, max) {
+    if (max) {
+      if (await s.countEvents(u) >= max) throw Object.assign(new Error('满了'), { status: 409 });
+      counted++; for (let i = 0; i < 2000 && counted < 2; i++) await sleep(5);
+    }
+    return s.addEvent(u, ev);
+  } });
+};
 
 for (const kind of ['sqlite', 'pg']) {
   test('[' + kind + '] 条数上限和重复：事件、文书准备份数、重复的咨询、同一份文书准备最多三家、新建账号的限流，两台机器同时打只有一个赢家', { timeout: 90000 }, async (t) => {
@@ -296,7 +306,7 @@ for (const kind of ['sqlite', 'pg']) {
 test('故意改坏（事件的上限先数再写，分成两步）：超过上限，查得出来', { timeout: 60000 }, async (t) => {
   for (const kind of ['sqlite', 'pg']) {
     if (kind === 'pg' && !(await pgTarget()).url) { t.diagnostic('PostgreSQL 那一半跳过'); continue; }
-    const v = eventsCheck(await runOn(kind, eventsScenario, { wrap: brokenEvents }));
+    const v = eventsCheck(await runOn(kind, eventsScenario, { wrap: brokenEvents() }));
     assert.ok(v.length > 0, kind + '：改坏的版本应查出违规');
     t.diagnostic(kind + ' 改坏的版本：' + v.join('；'));
   }
