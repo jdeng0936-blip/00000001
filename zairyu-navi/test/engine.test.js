@@ -89,9 +89,9 @@ test('选方案：没有信用卡时，排第一的电话卡不能是只收信�
   assert.ok(!o[0].off, '第一名不应带“不适用”说明：' + o[0].off);
 });
 
-test('预算：单身、每月生活费9万日元时，第一年约236.9万日元', () => {
+test('预算：单身、每月生活费9万日元时，第一年约237.7万日元（电话费按不用信用卡也能付款的最便宜一家算）', () => {
   const o = eng({}).options('budget', { bLife: '9', usage: '10', card: 'no', shop: 'no' }).options;
-  assert.match(o[0].price, /236\.9万日元/);
+  assert.match(o[0].price, /237\.7万日元/);
   assert.equal(o.length, 3);
 });
 
