@@ -281,6 +281,9 @@ label,select{max-width:100%}
   #v-route:not(.picked) #detail{display:none}
   #detail{position:relative;scroll-margin-top:8px}
   #detail h2{padding-right:72px}
+  #detail .tw tr,#detail .tw th,#detail .tw td{display:block;width:auto;white-space:normal}
+  #detail .tw th{padding-bottom:0;color:var(--ink);font-weight:600}
+  #detail .tw td{border-top:0;padding-top:4px}
   #detail-x{position:absolute;top:10px;right:12px}
   .fold>summary,.stage>summary{min-height:44px;box-sizing:border-box}
   .fold[open]>summary{margin-bottom:0}

@@ -112,6 +112,11 @@ async function step(name, fn) {
     assert.ok(!/资料整理中/.test(d61)); assert.match(d61, /90天至330天/);
     const d63 = await detail('6-3');
     assert.match(d63, /原到期日起经过2个月/);
+    // 手机上要点表格不能左右切掉（项目名长、内容多的 6-1、6-3）
+    for (const id of ['6-1', '6-3']) {
+      await detail(id); const cut = await p.evaluate(() => { showDetail(true); document.querySelector('#detail details').open = true; const t = document.querySelector('#detail details .tw'); const o = { cut: t.scrollWidth - t.clientWidth, w: t.clientWidth }; showDetail(false); return o; });
+      assert.ok(cut.w > 250 && cut.cut <= 0, id + ' 的要点表格在手机上被切掉 ' + JSON.stringify(cut));
+    }
     // 要点读不出来：写明原因，点“再读一次”能读到；准备单等要点读到了才生成
     await p.evaluate(() => { delete nodeOf('4-7').rows; }); await p.route('**/api/nodes/4-7', (r) => r.abort());
     await p.evaluate(() => { SEL = '4-7'; renderRoute(); showDetail(true); document.querySelector('#detail details').open = true; }); // 手机上说明默认收着，先展开
