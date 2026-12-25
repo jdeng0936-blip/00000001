@@ -880,6 +880,12 @@ function ruleDue(kind,period){
 }
 // 这一种按资料会生成哪些期（from、to 是日期）。分期的依据行没核实时不生成（返回 null：用户照缴款单自己添加）
 function ledgerPeriods(kind,from,to){
+  var L=ledgerPeriodsAll(kind,from,to);
+  return kind==="jumin"&&L?L.filter(function(p){return juminYear(+p.slice(2,6))}):L;
+}
+// 某年度的住民税由那一年1月1日在日本有住所的人交（4-4）：来日日期在那以后的，那一年度没有，不列也不提醒
+function juminYear(y){var st=ledgerStart();return !st||st<=ymd(y,0,1)}
+function ledgerPeriodsAll(kind,from,to){
   var rule=ruleOf(kind);if(!rule)return [];
   var out=[],m,y;
   if(rule.cadence==="monthly"){for(m=ymD(ym(from));m<=to;m=addMonths(m,1))out.push(ym(m));return out}
@@ -978,7 +984,7 @@ function prCoverage(){
       // 国保按已核实的分期（大阪市）交的：没有那一期的月份（4月、5月）的记录不算进来，不让没有的期增加分母
       var rl=ruleOf(kind),only=kind==="health"&&rl&&rl.cadence==="installments"&&ruleVerified(rl)?rl.months:null;
       LEDGER.forEach(function(x){if(x.kind===kind&&ps.indexOf(x.period)<0&&/^\d{4}-\d{2}$/.test(x.period)&&x.period>=ym(from)&&x.period<=ym(to)&&(!only||only.indexOf(+x.period.slice(5))>=0))ps.push(x.period)})}
-    else{var y0=fyOf(t)-w.years+1;if(st)y0=Math.max(y0,fyOf(st));for(var y=y0;y<=fyOf(t);y++)ps.push("FY"+y)}
+    else{var y0=fyOf(t)-w.years+1;if(st)y0=Math.max(y0,fyOf(st));for(var y=y0;y<=fyOf(t);y++)if(juminYear(y))ps.push("FY"+y)}
     ps.forEach(function(p){
       c.periods++;
       if(/^FY\d{4}$/.test(p)&&kind==="jumin"){
@@ -1033,6 +1039,8 @@ function coverageText(c){
   if(c.notDue)s+="，还没到期 "+c.notDue+unit;
   return s;
 }
+// 国保和住民税：年中加入的、上一年没有收入的，统一的纳期不一定适用，提醒里写明以缴款单为准
+function slip(kind,t){return kind==="pension"?"":t}
 // 缴费的提醒：每一种只提醒下一期有日期的（依据已核实的，或你照缴款单填的）；过了期限的（设置缴费记录之后才过的，或你自己填的期限）只在页面上提示
 function ledgerReminders(add){
   var v=ledgerView(),t=today(),out={pensionDated:false};
@@ -1040,9 +1048,9 @@ function ledgerReminders(add){
   ["pension","health","jumin"].forEach(function(kind){
     var nx=v.slots.filter(function(s){return s.kind===kind&&s.status==="due"&&s.due&&D(s.due)>=t})[0];
     // 依据只在期限是按已核实的资料算出来的（dueSrc rule）时才带；你照缴款单填的期限不挂官方页面（那一页可能不是你所在的市，依据行也可能没核实）
-    if(nx){add(D(nx.due),nx.label+"："+nx.periodText+"的缴纳期限"+(nx.dueSrc==="user"?"（你照缴款单填的）":""),"缴费",nx.dueSrc==="rule"?basisSrc(ruleOf(kind)):null,{dl:1,mail:"缴费期限："+LG.kinds[kind].label+"（"+nx.periodText+"）"});if(kind==="pension")out.pensionDated=true}
+    if(nx){add(D(nx.due),nx.label+"："+nx.periodText+"的缴纳期限"+(nx.dueSrc==="user"?"（你照缴款单填的）":slip(kind,"（按统一的纳期算，缴款单上的日期不同时以缴款单为准；没有收到缴款单的，请问区役所）")),"缴费",nx.dueSrc==="rule"?basisSrc(ruleOf(kind)):null,{dl:1,mail:"缴费期限："+LG.kinds[kind].label+"（"+nx.periodText+"）"+(nx.dueSrc==="user"?"":slip(kind,"。以缴款单上的日期为准；没有收到缴款单的，请问区役所"))});if(kind==="pension")out.pensionDated=true}
     var od=v.overdue.filter(function(s){return s.kind===kind});
-    if(od.length){var rm=remedyOf(kind);add(t,LG.kinds[kind].label+"：有 "+od.length+" 期过了期限还没记录缴纳（"+od.map(function(s){return s.periodText}).slice(0,3).join("、")+(od.length>3?"等":"")+"）。资料写的："+rm.text+(rm.node?"（"+rm.node+"）":"")+"。已经交了的，请在“缴费记录”里记下日期","缴费逾期",null)}
+    if(od.length){var rm=remedyOf(kind);add(t,LG.kinds[kind].label+"：有 "+od.length+" 期过了期限还没记录缴纳（"+od.map(function(s){return s.periodText}).slice(0,3).join("、")+(od.length>3?"等":"")+"）。资料写的："+rm.text+(rm.node?"（"+rm.node+"）":"")+"。已经交了的，请在“缴费记录”里记下日期；不用你交的（免除、没有这一期的缴款单等），点“这一期不用交”","缴费逾期",null)}
   });
   return out;
 }

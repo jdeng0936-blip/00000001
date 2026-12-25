@@ -99,11 +99,11 @@ async function step(name, fn) {
     const d = await p.evaluate(() => { SEL = '5-4'; renderRoute(); const el = document.getElementById('detail'); return { text: el.textContent, links: el.querySelectorAll('.src a').length, open: el.querySelector('details').open }; });
     assert.match(d.text, /资料整理中/); assert.ok(d.links > 0, '要给官方链接'); assert.ok(d.open, '依据默认展开');
     assert.ok(!/335|4个月至6个月/.test(d.text), '不显示待核实的要点和用时'); assert.ok(!/备齐“永驻材料准备”/.test(d.text), '步骤也不显示');
-    assert.match(d.text, /核对日期：2026年11月24日/, '核对日期按节点显示');
+    assert.match(d.text, /核对日期：2026年12月25日/, '核对日期按节点显示');
     const d53 = await detail('5-3');
     assert.ok(!/2027年4月1日/.test(d53), '5-3 施行日没核实：概要、要点、依据标题里都不显示日期');
-    const d46 = await detail('4-6');
-    assert.match(d46, /核对日期：2026年11月27日/);
+    const d45 = await detail('4-5');
+    assert.match(d45, /核对日期：2026年1[12]月/);
     await detail('4-1'); const t = await p.evaluate(() => { return [...document.querySelectorAll('#detail tr')].map((r) => r.textContent).find((x) => x.startsWith('可以开始申请的时期')); });
     assert.ok(t && !/[0-9]/.test(t), t);
     // 6-1、6-3 核对过，不再是资料整理中；罚则按条文显示数字
@@ -585,15 +585,15 @@ async function step(name, fn) {
     assert.ok(await gx.locator('#detail a[href^="https://www.moj.go.jp/"]').count() >= 1, '给入管厅的官方链接');
   });
 
-  await step('长期打算是入籍：路线图先列入籍自己的资料（5-5 资料整理中，给概要和官方链接），永住体检等不显示；点 5-5 跳到任务详情；参考任务的期限一栏不写 note', async () => {
+  await step('长期打算是入籍：路线图先列入籍自己的资料（5-5，法律写的年数旁边写明审查时可能要求更长），永住体检等不显示；点 5-5 跳到任务详情；参考任务的期限一栏不写 note', async () => {
     const patch = (b) => fetch(`${base}/api/users/${ga.id}/profile`, { method: 'PATCH', headers: gh, body: JSON.stringify(b) });
     assert.equal((await patch({ lifeGoal: 'nat' })).status, 200);
     await gx.reload(); await apiReady(gx);
     await gx.evaluate(() => { location.hash = '#goal'; });
-    await gx.waitForFunction(() => /入籍（帰化）的条件/.test(document.getElementById('gl-body').textContent), null, { timeout: 5000 });
+    await gx.waitForFunction(() => /入籍：居住年数/.test(document.getElementById('gl-body').textContent), null, { timeout: 5000 });
     const g = await gx.innerText('#gl-body');
-    assert.ok(g.indexOf('入籍（帰化）的条件') < g.indexOf('永住的在留年数'), '入籍自己的资料在前');
-    assert.match(g, /只是对照，不是入籍的条件/); assert.doesNotMatch(g, /1-3 国民健康保险\s*不适用/);
+    assert.ok(g.indexOf('入籍：居住年数') < g.indexOf('永住的在留年数'), '入籍自己的资料在前');
+    assert.match(g, /审查时要求的年数可能更长/); assert.match(g, /只是对照，不是入籍的条件/); assert.doesNotMatch(g, /1-3 国民健康保险\s*不适用/);
     for (const id of ['pr-check', 'pr-tl', 'pr-more']) assert.equal(await gx.isVisible('#' + id), false, id + ' 只针对永住');
     await gx.locator('#gl-body a[data-node="5-5"]').first().click();
     await gx.waitForFunction(() => location.hash === '#route' && /入籍/.test(document.querySelector('#detail h2').textContent) && document.activeElement === document.querySelector('#detail h2'), null, { timeout: 5000 });
@@ -626,7 +626,7 @@ async function step(name, fn) {
 
   // ---- 缴费记录（#ledger）：设置三个问题、期限待核实、照缴款单填期限、我交了（收据放在哪里不收号码）、补记要预览和确认、永驻体检按记录计数、时间线、逾期 ----
   let lc, lx, la, lh;
-  await step('缴费记录：回答三个问题后列出每一期；期限没核实的写“待核实”，可以照缴款单填；“我交了”时收据写号码被拒、输入保留；补记先预览、勾确认才补记；永驻体检的缴费一行按记录计数，时间线排出来', async () => {
+  await step('缴费记录：回答三个问题后列出每一期；住在大阪市的写出已核实的期限，也可以照缴款单填；“我交了”时收据写号码被拒、输入保留；补记先预览、勾确认才补记；永驻体检的缴费一行按记录计数，时间线排出来', async () => {
     lc = await b.newContext({ viewport: { width: 390, height: 844 } }); lx = await lc.newPage(); lx.on('pageerror', (e) => errs.push(e.message));
     await lx.goto(base + '/'); await lx.waitForSelector('#consent-ok', { timeout: 5000 }); await lx.click('#consent-ok'); await apiReady(lx); await skipStart(lx);
     la = await lx.evaluate(() => JSON.parse(localStorage.getItem('zairyu-account'))); lh = { authorization: 'Bearer ' + la.token, 'content-type': 'application/json' };
@@ -641,14 +641,20 @@ async function step(name, fn) {
     const u = await json(`/api/users/${la.id}`, { headers: lh });
     assert.deepEqual([u.profile.city, u.profile.jumin, u.profile.ins, u.profile.ledgerOn], ['osaka-shi', 'normal', false, isoDay(0)]);
     const body = await lx.innerText('#lg-body');
-    assert.match(body, /国民年金（自己交）/); assert.match(body, /待核实：以纳付书或纳税通知书上的日期为准/);
-    assert.match(body, /添加一期/, '国保、住民税的纳期没核实：不列分期，请用户照缴款单添加');
-    assert.doesNotMatch(body, /10次|2026年11月2日|翌月末日/, '待核实的纳期不漏出来');
+    assert.match(body, /国民年金（自己交）/); assert.doesNotMatch(body, /待核实：以纳付书或纳税通知书上的日期为准/, '国民年金、大阪市的国保和住民税的纳期已核实，写出日期');
+    assert.ok((await lx.locator('.lg-kind[data-kind="health"] li').count()) >= 1 && (await lx.locator('.lg-kind[data-kind="jumin"] li').count()) >= 1, '国保、住民税按大阪市的纳期列出每一期');
     // 照缴款单填期限
     const dueBtn = lx.locator('.lg-kind[data-kind="pension"] [data-k^="lg-due-pension/"]').first();
     const slotKey = (await dueBtn.getAttribute('data-k')).replace('lg-due-', '');
     await dueBtn.click(); await lx.fill('#lg-f-due', isoDay(20)); await lx.click('[data-k="lg-f-due-save"]');
     await lx.waitForFunction((k) => { const li = document.querySelector('[data-slot="' + k + '"]'); return li && /你照缴款单填的/.test(li.textContent); }, slotKey, { timeout: 5000 });
+    // 按资料算出日期的那几期：可以改成缴款单上的日期，也可以标“这一期不用交”（不再提醒），删掉记录就恢复
+    const jk = await lx.evaluate(() => { const li = [...document.querySelectorAll('.lg-kind[data-kind="health"] li')].find((x) => x.querySelector('[data-k^="lg-skip-"]')); return li.querySelector('[data-k^="lg-skip-"]').getAttribute('data-k').replace('lg-skip-', ''); });
+    assert.ok(await lx.locator('[data-k="lg-due-' + jk + '"]').count(), '有日期的期也能照缴款单改');
+    await lx.click('[data-k="lg-skip-' + jk + '"]'); await lx.selectOption('#lg-f-skip', 'none'); await lx.click('[data-k="lg-f-skip-save"]');
+    await lx.waitForFunction((k) => { const li = document.querySelector('[data-slot="' + k + '"]'); return li && /不是对象/.test(li.textContent) && !li.querySelector('[data-k^="lg-skip-"]'); }, jk, { timeout: 5000 });
+    await lx.click('.lg-kind[data-kind="health"] .lg-past summary'); await lx.click('[data-k="lg-del-' + jk + '"]');
+    await lx.waitForFunction((k) => { const li = document.querySelector('[data-slot="' + k + '"]'); return li && !!li.querySelector('[data-k^="lg-skip-"]'); }, jk, { timeout: 5000 });
     // 我交了：收据写了号码，服务器拒绝，说明原样显示，输入留着
     await lx.click('[data-k="lg-paid-' + slotKey + '"]');
     assert.equal(await lx.inputValue('#lg-f-date'), isoDay(0));
@@ -689,7 +695,7 @@ async function step(name, fn) {
     await lx.evaluate(() => { location.hash = '#ledger'; }); await lx.reload(); await apiReady(lx);
     await lx.waitForSelector('#lg-banner:not([hidden])', { timeout: 5000 });
     const bn = await lx.innerText('#lg-banner');
-    assert.match(bn, /有 1 期过了期限还没记录缴纳/); assert.match(bn, /资料写的：待核实/); assert.match(bn, /看 1-4/);
+    assert.match(bn, /有 1 期过了期限还没记录缴纳/); assert.match(bn, /资料写的：/); assert.doesNotMatch(bn, /待核实/); assert.match(bn, /看 1-4/);
     await lx.click('#lg-banner a.gl-node');
     await lx.waitForFunction(() => location.hash === '#route' && /国民年金/.test(document.getElementById('detail').textContent), null, { timeout: 5000 });
     await lx.evaluate(() => { location.hash = '#reminders'; });

@@ -91,6 +91,20 @@ test('真实数据：年金、国保、住民税的纳期已核实，页面给�
   assert.deepEqual(eng(Object.assign({}, SELF, { city: 'other' }), [], { nodes: RAW, done: { '1-1': true } }).reminders().filter((x) => x.tag === '缴费').length, 1);
 });
 
+test('刚来日本的人：来日在那一年1月1日以后的，那一年度没有住民税，不列也不提醒；国保、住民税的提醒写明以缴款单为准；标了“不用交”的不再提醒', () => {
+  const at = (arrive, L) => eng(Object.assign({}, SELF, { entry: arrive, arrive, addr: arrive, ledgerOn: '2026-12-01' }), L || [], { nodes: RAW, done: { '1-1': true }, now: '2027-01-28T03:00:00Z' });
+  const jumin = (e) => e.reminders().filter((x) => x.tag === '缴费' && /住民税/.test(x.mail));
+  const late = at('2026-01-02'), ok = at('2026-01-01');
+  assert.equal(late.ledgerView().slots.filter((s) => /^FY2026/.test(s.period)).length, 0); assert.equal(jumin(late).length, 0);
+  assert.equal(late.prCoverage().jumin.periods, 0, '永驻要看的年度里也不算这一年');
+  assert.equal(ok.ledgerView().slots.filter((s) => /^FY2026/.test(s.period)).length, 4); assert.equal(jumin(ok).length, 1);
+  assert.match(jumin(ok)[0].mail, /^缴费期限：住民税（2026年度第4期）。以缴款单上的日期为准；没有收到缴款单的，请问区役所$/);
+  assert.match(jumin(ok)[0].txt, /没有收到缴款单的，请问区役所/);
+  for (const via of ['none', 'exempt']) assert.equal(jumin(at('2026-01-01', [{ kind: 'jumin', period: 'FY2026-4', via }])).length, 0, via);
+  // 自己记过的年度照样列出（以前住过日本、又回来的人）
+  assert.ok(at('2026-05-01', [{ kind: 'jumin', period: 'FY2026-4', via: 'self', due: '2027-02-01', dueSrc: 'user' }]).ledgerView().slots.some((x) => x.period === 'FY2026-4'));
+});
+
 test('待核实的纳期不会从缴费记录、时间线、提醒、补救说明里漏出来（期数、月份、日期）', () => {
   const hidden = [];
   for (const n of UNV) for (const r of n.rows) if (!r[2] && r[3] && LG.rules.some((x) => x.basis && x.basis.node === n.id && x.basis.row === r[0])) hidden.push(r[1]);
