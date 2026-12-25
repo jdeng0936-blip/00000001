@@ -78,17 +78,18 @@ function compute(){
     if(id==="4-12"){set(id,"ref","想学日语时看");return}
     if(!card){set(id,"locked","拿到在留卡后解锁");return}
     var need=function(ok,why){ok?set(id,"todo"):set(id,"locked",why)};
-    if(id==="1-1")set(id,"todo","",addDays(D(P.addr),14));
+    // 有法定期限、但还没填日期算不出来的，写清楚期限怎么算，不让页面显示成“没有固定期限”
+    if(id==="1-1")set(id,"todo",D(P.addr)?"":"定下住所后14天内；填上定下住所的日期后显示具体哪天",addDays(D(P.addr),14));
     else if(id==="1-2")need(reg,"先完成住民登记");
-    else if(id==="1-3")P.ins?set(id,"na","已在公司加入社保"):(reg?set(id,"todo","",addDays(D(P.addr),14)):set(id,"locked","先完成住民登记"));
-    else if(id==="1-4")(!P.age||P.ins)?set(id,"na",P.ins?"已加入厚生年金":"不在20至59岁"):need(reg,"先完成住民登记");
+    else if(id==="1-3")P.ins?set(id,"na","已在公司加入社保"):(reg?set(id,"todo",D(P.addr)?"":"定下住所后14天内；填上定下住所的日期后显示具体哪天",addDays(D(P.addr),14)):set(id,"locked","先完成住民登记"));
+    else if(id==="1-4")(!P.age||P.ins)?set(id,"na",P.ins?"已加入厚生年金":"不在20至59岁"):reg?set(id,"todo","尽快办，期限以区役所的说明为准"):set(id,"locked","先完成住民登记");
     else if(id==="2-1")set(id,"todo");
     else if(id==="2-2")need(reg,"先完成住民登记");
     else if(id==="2-3")need(!!DONE["2-2"],"先办电话卡");
     else if(id==="2-4")need(!!DONE["2-3"],"先办银行卡");
     else if(id==="3-1")P.lic?need(reg,"先完成住民登记"):set(id,"na","没有符合条件的驾照");
     else if(id==="3-2")P.lic?set(id,"na","可走外免切替"):need(reg,"先完成住民登记");
-    else if(id==="4-1")s==="pr"?set(id,"na","永住者无需更新在留期间"):set(id,"todo","",D(P.exp));
+    else if(id==="4-1")s==="pr"?set(id,"na","永住者无需更新在留期间"):set(id,"todo",D(P.exp)?"":"在留期限到期以前；填上在留期限后显示具体哪天",D(P.exp));
     else if(id==="4-2")(s==="work"||s==="hsp"||s==="student"||s==="ssw"||s==="biz")?set(id,"todo",P.job==="none"&&s!=="student"?"你说过现在没有工作：离职后14天内要申报，看这一项":"换工作、离职、毕业时办"):s==="spouse"?set(id,"todo","离婚或配偶去世时，14天内向入管申报"):s==="family"?set(id,"todo","如果你是以配偶身份持有家族滞在：离婚或配偶去世时，14天内向入管申报"):set(id,"na","当前身份无此申报");
     else if(id==="4-3"||id==="5-1"||id==="5-2"||id==="5-4")(goalOf()==="pr"&&s!=="pr")?set(id,"todo"):set(id,"na",s==="pr"?"已是永住者":"未设永驻目标");
     else if(id==="4-4")set(id,"todo","每年6月前后确认");
@@ -256,7 +257,7 @@ function advice(){
   else if(rs.length){var x=rs[0];out.push(["接下来要留意",x.txt,"#reminders","看全部提醒"])}
   if(goalOf()==="pr"&&P.status!=="pr"){var pc=prCheck(),e=pc.when;
     if(!D(P.arrive))out.push(["永驻最早什么时候","填上来日日期，就能算出最早哪天满足在留年数。","#pr-check","去填写"]);
-    else if(e)out.push(["永驻最早什么时候",e<=t?"年数条件已满（在留 "+pc.needY+" 年等），可以做一次完整体检，逐项确认其他条件。":"按年数条件算，最早 "+fmt(e)+" 满足（在留 "+pc.needY+" 年等），还有 "+days(t,e)+" 天。纳税、年金和出国天数从现在起就在算。","#pr-check","做永驻体检"]);
+    else if(e)out.push(["永驻最早什么时候",(e<=t?"年数条件已满（在留 "+pc.needY+" 年等），可以做一次完整体检，逐项确认其他条件。":"按年数条件算，最早 "+fmt(e)+" 满足（在留 "+pc.needY+" 年等），还有 "+days(t,e)+" 天。纳税、年金和出国天数从现在起就在算。")+pc.note,"#pr-check","做永驻体检"]);
     else out.push(["永驻最早什么时候",pc.why,"#pr-check","做永驻体检"])}
   var po=phoneOptions(),ph=PL.card==="no"&&po.filter(function(o){return o.noCard})[0]||po[0];
   if(R["2-1"]&&R["2-1"].state!=="done"&&R["2-1"].state!=="na")out.push(["电话卡怎么选最省",(PL.card==="no"?"没有日本信用卡、":"")+"每月约 "+{"3":"3GB","10":"10GB","30":"30GB","max":"不限量"}[PL.usage]+" 的话，"+(PL.card==="no"?"不用信用卡也能付款的里面最便宜的是 ":"月费最低的是 ")+ph.name+"，"+cny(ph.price)+"。"+(ph.needs?ph.needs+"。":"")+"在留卡和在留期限的条件看方案说明。","#plans","比较全部方案"]);
@@ -267,22 +268,33 @@ function packText(){
   var R=compute(),dn=NODES.filter(function(n){return R[n.id].state==="done"}).map(function(n){return n.t}),nq=nextQuest(R);
   return "身份："+(STATUS_NAME[P.status]||"未填")+"\n入境日："+(P.entry||"未填")+"　在留期满日："+(P.exp||"未填")+"\n已办完："+(dn.length?dn.join("、"):"无")+"\n正在办："+(nq?nq.t:"无")+"\n可提供的资料："+(DOCS.length?DOCS.slice(0,5).map(function(d){return d.title}).join("、"):"暂无")+(PVNODE?"\n咨询事项："+linkTitle(PVNODE[0])+"（"+PVNODE[2]+"）\n对方一般会要的资料："+PVNODE[3]+"（以对方给的清单为准）":"")+"\n（不含个人编号和银行账号）";
 }
+// 日本人、永住者的配偶：入管厅指南的年数看哪天申请（10_00279 第3の1和第6、改定前的 nyukan_nyukan50 2(1)）。
+// 2027年3月31日以前：婚姻实际持续3年、连续在留1年；2027年4月1日以后：婚姻5年、在留3年。
+// 旧年数赶得上在 2027年3月31日以前满足的按旧的算，赶不上的按新的算。缺结婚日期时先按在留年数看。
+var PR_NEW="2027-04-01";
+function spouseRule(arr,md,t){
+  var cut=D(PR_NEW),late=function(y,m){var a=arr?addYears(arr,y):null,b=md?addYears(md,m):null;return a&&b?(a>b?a:b):a||b};
+  var o=late(1,3);return t<cut&&(!o||o<cut)?{y:1,m:3,old:true}:{y:3,m:5,old:false};
+}
 function prCheck(){
   // 高度专门职本身就以70分为前提：积分没填或填了70分以下时按70分算。年数是否达标按周年日判断，和 when 用同一套算法。
-  var t=today(),arr=D(P.arrive),wk=D(P.work),sp=P.status==="spouse",hsp=Math.max(+P.hsp||0,P.status==="hsp"?70:0),needY=sp?1:hsp>=80?1:hsp>=70?3:10,out=[],why="";
+  var t=today(),arr=D(P.arrive),wk=D(P.work),sp=P.status==="spouse",hsp=Math.max(+P.hsp||0,P.status==="hsp"?70:0),rule=sp?spouseRule(arr,D(P.married),t):null,needY=sp?rule.y:hsp>=80?1:hsp>=70?3:10,out=[],why="",note="";
   var yrs=yearsBetween(arr,t), wy=yearsBetween(wk,t), md=D(P.married), my=yearsBetween(md,t), ssw=P.status==="ssw";
   out.push(["在留年数","需连续"+needY+"年，现"+y1(yrs)+"年"+(arr?"":"（还没填来日日期）")+(P.status==="hsp"&&!(+P.hsp>=70)?"；按高度专门职70分算，80分以上的请把积分选为80分以上":""),arr&&addYears(arr,needY)<=t?"ok":"bad",Math.min(1,yrs/needY)]);
-  if(sp)out.push(["婚姻持续年数","需实际持续3年以上，现"+y1(my)+"年"+(md?"":"（还没填结婚日期）")+"；2027年4月1日以后申请的年数可能调整（待核实，资料整理中，以入管厅新指南原文为准）",md&&addYears(md,3)<=t?"ok":"bad",Math.min(1,my/3),1]);
+  if(sp)out.push(["婚姻持续年数","需实际持续"+rule.m+"年以上，现"+y1(my)+"年"+(md?"":"（还没填结婚日期）")+"；"+(rule.old?"这是2027年3月31日以前申请的年数，2027年4月1日以后申请的，要婚姻5年以上、在留3年以上":"这是2027年4月1日以后申请的年数，以前是婚姻3年、在留1年")+"（入管厅2026年10月改定的指南）",md&&addYears(md,rule.m)<=t?"ok":"bad",Math.min(1,my/rule.m),1]);
   else if(hsp<70)out.push(["就劳或居住资格年数","需连续5年，现"+y1(wy)+"年"+(wk?"":"（还没填开始持有工作类签证（就劳资格）的日期）")+(ssw?"；特定技能1号的年数不算在内":""),ssw?"warn":wk&&addYears(wk,5)<=t?"ok":"bad",Math.min(1,wy/5)]);
-  var tenAgo=addYears(t,-10),longest=0,total=0;
-  P.trips.forEach(function(x){var a=D(x[0]),b=D(x[1]);if(!a||!b||b<a)return;longest=Math.max(longest,days(a,b));var s=a<tenAgo?tenAgo:a;if(b>s)total+=days(s,b)});
-  // 出国天数和日语的标准没有在官方文字里核实（上线规则 1：在留资格条件核实前不显示具体数字）：只写自己的天数，不写标准，出国较长时提示咨询。
-  // 下面 183 天、913 天只用来决定要不要提示咨询，不作为标准显示，也不判“不达标”。
-  out.push(["单次出国","长期出国可能影响“继续在留”的判断，官方没有公布天数标准；最长一次"+longest+"天",longest<183?"ok":"warn",null,1,longest<183?"已记录":"建议咨询"]);
-  out.push(["近10年累计出国","频繁出国可能影响“继续在留”的判断，官方没有公布天数标准；累计"+total+"天",total<913?"ok":"warn",null,1,total<913?"已记录":"建议咨询"]);
+  var tenAgo=addYears(t,-10),longest=0,total=0,half=false;
+  P.trips.forEach(function(x){var a=D(x[0]),b=D(x[1]);if(!a||!b||b<a||b<=tenAgo)return;longest=Math.max(longest,days(a,b));if(addMonths(a,6)<=b)half=true;var s=a<tenAgo?tenAgo:a;if(b>s)total+=days(s,b)});
+  // 出国和日语：入管厅 2026年10月改定的指南写了标准，2027年4月1日以后的申请适用。资料里那一行（5-1）还没确认为已核实时不显示标准的数字（上线规则 1），确认后自动显示。
+  // 只看近10年的出国（指南：申请时点起过去10年以内）。半年按日历的6个月算（181天也可能是半年）或满183天；913天是“2年6个月”的近似，只用来决定要不要提示咨询，不判“不达标”：有没有合理的理由由入管判断。
+  var TR=rowOf("5-1","长期出国"),trv=!!(TR&&TR.verified),std=function(x){return trv?"2027年4月1日以后的申请，近10年内没有合理的理由"+x+"的，原则上会受到不利评价":"出国时间长可能影响“继续在留”的判断，标准见 5-1 的官方链接（待核实）"};
+  out.push(["单次出国",std("一次离开半年以上")+"；近10年最长一次"+longest+"天",half?"warn":"ok",null,1,!half?"已记录":"建议咨询"]);
+  out.push(["近10年累计出国",std("合计离开2年6个月以上")+"；累计"+total+"天",total<913?"ok":"warn",null,1,total<913?"已记录":"建议咨询"]);
   // ok 只表示“已记录”（页面上的标签），不表示达到要求：入管厅认可的证明方法还没公布（C4，gyoseishoshi.md Q59）
   var jp={n1:["已填 N1（入管厅认可的证明方法以官方公布为准）","ok"],n2:["已填 N2（入管厅认可的证明方法以官方公布为准）","ok"],n3:["已填 N3（是否相当、入管厅认可的证明方法以官方公布为准）","warn"],low:["可能不足","warn"]}[P.jp]||["还没填写","warn"];
-  out.push(["日语能力","新指南把日语能力列为考虑要素之一，2027年4月1日以后的申请适用（资料整理中）；"+jp[0],jp[1],null,1,jp[1]==="ok"?"已记录":"待确认"]);
+  var JR=rowOf("5-1","日语能力"),hj=!sp&&hsp>=70;
+  if(hj)jp=["指南写明高度人才和他们的家人不看这一项（待核实）","ok"];
+  out.push(["日语能力","新指南把日语能力列为考虑要素之一，2027年4月1日以后的申请适用"+(JR&&JR.verified?"（要有B1相当水平以上，有例外）":"（待核实）")+"；"+jp[0],jp[1],null,1,hj?"按指南不看":jp[1]==="ok"?"已记录":"待确认"]);
   // 缴费：资料写的条件和你记录的情况（缴费记录逐期记的）并列，不判“达到”“未达到”（以前的自报勾选 pay 不再用：新用户没勾过也显示达到，像是结论）。
   // ok 只表示“你记录的都齐全且都按期”（每一种至少有一期是你自己记的），页面上写“记录齐全”；其余一律 warn，从不 bad。第 6 项是页面上显示的标签。
   var cov=prCoverage();
@@ -293,10 +305,19 @@ function prCheck(){
   else if(sp&&!md)why="还没填结婚日期，算不出最早时点。";
   else if(!sp&&hsp<70&&ssw)why="特定技能1号的年数不算进就劳资格的5年，要先换成其他就劳资格再起算，最早时点属于个别判断，请咨询行政书士。";
   else if(!sp&&hsp<70&&!wk)why="还没填开始持有工作类签证（就劳资格）的日期，算不出最早时点：请在“我的路线图”下面“永驻体检”的“开始持有工作类签证（就劳资格）的日期”一栏填（第一次以工作类签证入境的，就是入境那天）。";
-  else if(longest>=183||total>=913)why="出国时间较长，连续在留的年数可能要重新起算，最早时点属于个别判断，请咨询行政书士。";
-  else{when=addYears(arr,needY);if(sp){var m3=addYears(md,3);if(m3>when)when=m3}else if(hsp<70){var w5=addYears(wk,5);if(w5>when)when=w5}
+  else if(half||total>=913)why="出国时间较长，连续在留的年数可能要重新起算，最早时点属于个别判断，请咨询行政书士。";
+  else{when=addYears(arr,needY);if(sp){var m3=addYears(md,rule.m);if(m3>when)when=m3;var cut=D(PR_NEW);if(!rule.old&&t<cut&&when<cut)when=cut}else if(hsp<70){var w5=addYears(wk,5);if(w5>when)when=w5}
     if(when<=t&&out.some(function(r){return r[2]==="bad"})){when=null;why="年数条件已满，但上面还有不达标的项目，现在还不能按已达到申请条件来看。"}}
-  return {rows:out,when:when,whenDate:when?iso(when):"",why:why,needY:needY};
+  if(sp&&when){
+    // 按旧年数算的，只在 2027年3月31日以前提交才对；到那时新年数也满了的人不用提醒
+    var a3=addYears(arr,3),m5=addYears(md,5),nw=a3>m5?a3:m5,alt=null;
+    if(rule.old&&nw>D(PR_NEW))note=(when<=t?"按现在这个年数":"这个日期")+"只对2027年3月31日以前提交的申请有效；2027年4月1日以后提交的，要婚姻5年以上、在留3年以上（按你填的日期，"+fmt(nw)+"起满足）。";
+    // 指南的别的条件（高度人才积分、连续在留10年）不看是不是配偶资格：更早满足时提一句，按哪一条申请不替用户决定
+    if(hsp>=70)alt=addYears(arr,hsp>=80?1:3);
+    if(wk){var g1=addYears(arr,10),g2=addYears(wk,5),g=g1>g2?g1:g2;if(!alt||g<alt)alt=g}
+    if(alt&&alt<when)note+="以上是按配偶的年数算的；按你填的积分或连续在留10年的条件算，可能更早（"+(alt<=t?"年数现在已经满了":fmt(alt)+"起")+"），按哪一条申请请咨询行政书士。";
+  }
+  return {rows:out,when:when,whenDate:when?iso(when):"",why:why,needY:needY,needM:sp?rule.m:null,note:note};
 }
 var CATS=[["edu","学校和升学服务","学位课程的咨询和报名（含推广）","取得学历、高度人才加分"],["gyosei","行政书士","签证、在留更新和变更、永驻申请的文书制作和取次","COE、在留更新、高度人才、永驻"],["zeirishi","税理士","确定申告、扶养扣除等个别税务咨询","住民税和扶养扣除"],["sharoshi","社会保险劳务士","年金和社保手续","国民年金"],["shiho","司法书士","公司设立登记和变更登记","开公司"],
   ["estate","不动产","面向外国人的租房","租房"],["mobile","电话卡","外国人容易办理的运营商","电话卡"],["school","驾校","外免切替练车和驾校课程","外免切替、上驾校"],["escort","陪同翻译","窗口办事陪同，只做口头翻译，不代填官方文书","住民登记、国保"],
@@ -643,13 +664,13 @@ function pathsPR(){
   function path(key,title,data,mine){
     var applies=key===cur?"current":(key==="spouse"&&!(P.spouseKind==="jp"||P.spouseKind==="pr")&&s!=="spouse")?"not":"other",cu=applies==="current";
     return {key:key,title:title,dataText:data?data.text:"资料库暂无",dataNode:data?data.node:null,dataVerified:data?data.verified:false,mine:mine,applies:applies,
-      earliest:cu&&pc.when?iso(pc.when):null,earliestText:cu&&pc.when?"最早（按年数条件算，在留 "+pc.needY+" 年等）："+fmt(pc.when):"",why:cu?(pc.when?"":pc.why):(applies==="not"?"你记录的家庭情况和这条路不对应。":"这条路和你现在的身份不同，这里只列条件，不算日期。")}}
+      earliest:cu&&pc.when?iso(pc.when):null,earliestText:cu&&pc.when?"最早（按年数条件算，在留 "+pc.needY+" 年等）："+fmt(pc.when)+(pc.note?"。"+pc.note:""):"",why:cu?(pc.when?"":pc.why):(applies==="not"?"你记录的家庭情况和这条路不对应。":"这条路和你现在的身份不同，这里只列条件，不算日期。")}}
   var gen=dataOf("5-1","在留年数"),hsp=dataOf("4-3","永驻捷径");
   var out=[
     path("general","一般：连续在留约10年",gen,arr?"你记录的：从"+fmt(arr)+"起在日本连续住了 "+y1(yearsBetween(arr,t))+" 年"+(D(P.work)?"，就劳资格从"+fmt(D(P.work))+"起 "+y1(yearsBetween(D(P.work),t))+" 年":"（还没填开始持有工作类签证（就劳资格）的日期，在“永驻体检”里填）"):"你记录的：还没填开始在日本连续居住的日期"),
     path("hsp","高度人才：积分70分以上满3年、80分以上满1年",hsp?{text:hsp.text+"（"+hspLevel(80).replace(/^达到80分：/,"")+"）",node:hsp.node,verified:hsp.verified}:null,
       (nc?"你记录的：按你填的 "+nc+" 项条件自测 "+pts+" 分（积分以入管审查为准）；"+hspLevel(pts):"你记录的：还没填积分条件")+(+P.hsp>=70?"；永驻体检里选的高度人才计分："+P.hsp+"分以上":"")),
-    path("spouse","日本人或永住者的配偶：婚姻实际持续3年以上、在日本1年以上",{text:"婚姻实际持续3年以上，并在日本连续在留1年以上；2027年4月1日以后申请的年数可能调整（待核实，以入管厅新指南原文为准）",node:"5-1",verified:false},
+    path("spouse","日本人或永住者的配偶：看结婚和在留的年数",{text:"2027年3月31日以前的申请：婚姻实际持续3年以上，并在日本连续在留1年以上；2027年4月1日以后的申请：婚姻5年以上，并连续在留3年以上（入管厅2026年10月改定的指南）",node:"5-1",verified:false},
       D(P.married)?"你记录的：结婚日期 "+fmt(D(P.married))+"，已 "+y1(yearsBetween(D(P.married),t))+" 年":"你记录的："+(P.spouseKind==="jp"||P.spouseKind==="pr"?"还没填结婚日期":"配偶情况："+(SPOUSE_LABEL[P.spouseKind]||"还没填")))
   ];
   return out;
@@ -943,11 +964,13 @@ function ledgerView(fromIso,toIso){
   out.coverage=prCoverage();
   return out;
 }
-// 永驻要看的缴费：资料写的期间（5-2：近2年年金和医保、近5年住民税）里，你记录的情况。只数，不判断
+// 要交几年的缴纳资料，按身份不同（5-2，入管厅各资格的材料页 2026-12-25）：住民税 就劳等5年、配偶3年、高度人才70分以上3年、80分以上1年；年金和医保 2年、80分以上1年
+function prWindow(){var sp=P.status==="spouse",h=Math.max(+P.hsp||0,P.status==="hsp"?70:0);return {jumin:sp?3:h>=80?1:h>=70?3:5,pension:!sp&&h>=80?1:2}}
+// 永驻要看的缴费：资料写的期间（prWindow）里，你记录的情况。只数，不判断
 function prCoverage(){
-  var t=today(),st=ledgerStart(),res={};
+  var t=today(),st=ledgerStart(),res={},pw=prWindow();
   ["pension","health","jumin"].forEach(function(kind){
-    var w=LG.windows[kind],wr=rowOf(w.node,w.row),c={kind:kind,label:LG.kinds[kind].label,via:ledgerVia(kind),windowText:w.months?w.months+"个月":w.years+"个年度",windowVerified:!!(wr&&wr.verified),
+    var w0=LG.windows[kind],w=Object.assign({},w0,w0.months?{months:pw.pension*12}:{years:pw.jumin}),wr=rowOf(w.node,w.row),c={kind:kind,label:LG.kinds[kind].label,via:ledgerVia(kind),windowText:w.months?w.months+"个月":w.years+"个年度",windowVerified:!!(wr&&wr.verified),
       periods:0,recorded:0,onTime:0,late:0,unknownTime:0,company:0,companyInferred:0,exempt:0,none:0,unrecorded:0,notDue:0,backfilled:0,manual:false};
     var ps=[];
     if(w.months){var from=addMonths(ymD(ym(t)),-w.months);if(st&&st>from)from=ymD(ym(st));var to=addMonths(ymD(ym(t)),-1);
@@ -992,7 +1015,7 @@ function prCoverage(){
   res.inferred=!res.ok&&all.some(function(c){return c.companyInferred>0})&&all.every(function(c){return c.clean&&(c.recorded>0||c.companyInferred>0)||c.via===null&&!c.recorded});
   res.exempt=all.some(function(c){return c.exempt>0});
   var dv=all.every(function(c){return c.windowVerified});
-  res.dataText=dv?"资料写的：近5年住民税、近2年年金和医保的缴纳资料（5-2）":"资料写的：见 5-2（这一行待核实）";
+  res.dataText=dv?"资料写的：近"+pw.jumin+"年住民税、近"+pw.pension+"年年金和医保的缴纳资料（5-2，按你的身份）":"资料写的：见 5-2（这一行待核实）";
   res.mineText="你记录的："+all.map(function(c){return c.text}).join("；");
   res.text=res.dataText+"；"+res.mineText+(res.exempt?"；免除期间怎么评价：待核实，见 1-4":"");
   return res;
@@ -1026,25 +1049,25 @@ function ledgerReminders(add){
 // 从今天到最早时点：只放引擎已经知道的日子（今天、在留期满、新指南适用日、资料写的期间的起点、最早时点）。
 // 会打断计算的事只写资料有的（4-9 不按期回来在留资格消灭、5-1 长期出国），不说迟交会让年数重新起算。
 function prTimeline(){
-  var t=today(),pc=prCheck(),e=pc.when,ms=[],P52=rowOf("5-2","年金和医保"),J52=rowOf("5-2","住民税"),ap=D("2027-04-01");
+  var t=today(),pc=prCheck(),e=pc.when,ms=[],P52=rowOf("5-2","年金和医保"),J52=rowOf("5-2","住民税"),ap=D(PR_NEW),pw=prWindow();
   function m(d,text,node){if(d&&!isNaN(d.getTime()))ms.push({date:iso(d),dateText:fmt(d),text:text,node:node||null})}
   m(t,"今天","");
   var ex=D(P.exp);if(ex&&P.status!=="pr"&&ex>=t&&(!e||ex<=e))m(ex,"在留期满，需要更新（见 4-1）","4-1");
   if(ap>t&&rowOf("5-1","适用时期"))m(ap,"这天以后的永住申请适用2026年10月1日改定的新指南（见 5-1“适用时期”）","5-1");
   if(e&&e>t){
-    if(P52&&P52.verified){var s2=addYears(e,-2);if(s2>t)m(s2,"从这天起的年金和医保会被算进资料写的“近2年”（以最早时点申请时，见 5-2）","5-2")}
-    if(J52&&J52.verified){var s5=addYears(e,-5);if(s5>t)m(s5,"从这天起的住民税会被算进资料写的“近5年”（以最早时点申请时，见 5-2）","5-2")}
+    if(P52&&P52.verified){var s2=addYears(e,-pw.pension);if(s2>t)m(s2,"从这天起的年金和医保会被算进资料写的“近"+pw.pension+"年”（以最早时点申请时，见 5-2）","5-2")}
+    if(J52&&J52.verified){var s5=addYears(e,-pw.jumin);if(s5>t)m(s5,"从这天起的住民税会被算进资料写的“近"+pw.jumin+"年”（以最早时点申请时，见 5-2）","5-2")}
     var wk=D(P.work),md=D(P.married);
-    if(P.status==="spouse"&&md){var m3=addYears(md,3);if(m3>t&&m3<e)m(m3,"婚姻满3年（按你填的结婚日期）","5-1")}
+    if(P.status==="spouse"&&md){var m3=addYears(md,pc.needM);if(m3>t&&m3<e)m(m3,"婚姻满"+pc.needM+"年（按你填的结婚日期）","5-1")}
     else if(wk&&+P.hsp<70&&P.status!=="hsp"){var w5=addYears(wk,5);if(w5>t&&w5<e)m(w5,"持有工作类签证（就劳资格）满5年（按你填的日期）","5-1")}
-    m(e,"最早时点（按年数条件算，在留 "+pc.needY+" 年等）","5-1");
+    m(e,"最早时点（按年数条件算，在留 "+pc.needY+" 年等）"+(pc.note?"。"+pc.note:""),"5-1");
   }
   ms.sort(function(a,b){return a.date<b.date?-1:a.date>b.date?1:0});
   var br=[],r1=rowOf("4-9","预计超过1年不回来"),r2=rowOf("5-1","长期出国"),r3=rowOf("5-1","迟交的评价");
   if(r1)br.push({text:"长期离开日本："+tagged(r1),node:"4-9",verified:r1.verified});
   if(r2)br.push({text:tagged(r2),node:"5-1",verified:r2.verified});
   if(r3)br.push({text:tagged(r3),node:"5-1",verified:r3.verified});
-  return {earliest:e?iso(e):null,earliestText:e?"最早（按年数条件算，在留 "+pc.needY+" 年等）："+fmt(e):"",why:e?"":pc.why,milestones:ms,breaks:br,
+  return {earliest:e?iso(e):null,earliestText:e?"最早（按年数条件算，在留 "+pc.needY+" 年等）："+fmt(e)+(pc.note?"。"+pc.note:""):"",why:e?"":pc.why,milestones:ms,breaks:br,
     note:"时间线只用你记录的日期和资料写的条件排，不是能否获批的判断；个别判断请咨询行政书士。"};
 }
 function ledgerBrief(){var v=ledgerView(),t=today(),nx=v.slots.filter(function(s){return s.status==="due"&&s.due&&D(s.due)>=t}).sort(function(a,b){return a.due<b.due?-1:1})[0];return {applicable:v.applicable,setupNeeded:v.setupNeeded,overdue:v.overdue.length,unrecorded:v.unrecorded||0,nextDue:nx?{date:fmt(D(nx.due)),text:nx.label+"："+nx.periodText}:null}}

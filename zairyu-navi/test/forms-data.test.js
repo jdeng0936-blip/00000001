@@ -19,7 +19,7 @@ test('永住許可申請書：敏感栏（护照号、在留卡号、犯罪、�
   const r = f.fields.find((y) => y.key === 'reason'); assert.equal(r.type, 'judgment'); assert.equal(r.draftMax, 300);
   assert.deepEqual(r.ask, data.forms.find((x) => x.id === 'riyusho-pr').fields.find((y) => y.key === 'letter').ask, '要问的事实和理由书一样');
   assert.equal(f.fields.find((y) => y.key === 'arrived').profileKey, 'arrive');
-  assert.match(data.forms.find((x) => x.id === 'riyusho-pr').unverifiedNote, /是否需要另交理由书，待核实/);
+  assert.match(data.forms.find((x) => x.id === 'riyusho-pr').unverifiedNote, /就劳资格、家族滞在、定住者申请永住时要另交理由书1份/);
 });
 
 test('每份表格：节点存在、来源是 https、都还没经行政书士核实（照说待核实）', () => {

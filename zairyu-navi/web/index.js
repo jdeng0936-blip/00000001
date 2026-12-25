@@ -120,7 +120,7 @@ function drawRoute(){
   nx.textContent="";
   var nq=V.next?nodeOf(V.next):null,r=V.next?viewOf(V.next):null;
   if(nq&&r){var L=el("div");L.appendChild(el("div","k","下一步"));L.appendChild(el("h2",null,nq.t));
-    var f=el("div","facts");[["期限",r.due?r.dueText:"无法定期限"],["费用",nq.cost],["用时",nq.time]].forEach(function(x){var s=el("span");s.appendChild(el("b",null,x[0]+"　"));s.appendChild(document.createTextNode(x[1]));f.appendChild(s)});L.appendChild(f);
+    var f=el("div","facts");[["期限",dueCell(r)],["费用",nq.cost],["用时",nq.time]].forEach(function(x){var s=el("span");s.appendChild(el("b",null,x[0]+"　"));s.appendChild(document.createTextNode(x[1]));f.appendChild(s)});L.appendChild(f);
     var calm="";if(r.due){var dn2=r.dueDays;calm=dn2<0?"已经过了期限 "+(-dn2)+" 天。先别慌，尽快去补办，越早越好；会不会有不利影响可以问助手。":dn2<=3?"还有 "+dn2+" 天，时间紧但来得及。点“看怎么办”，按步骤带齐东西，去一次就能办完。":"还有 "+dn2+" 天，来得及。"}else calm="这件事没有法定期限，挑一个方便的日子办。";
     L.appendChild(el("small",null,calm));nx.appendChild(L);
     if(SNOOZE&&SNOOZE===V.today){var z=el("button","ghost","今天休息中，点这里继续");z.type="button";z.onclick=function(){SNOOZE=null;renderRoute()};nx.appendChild(z)}
@@ -168,7 +168,7 @@ function drawGaps(V){
 // 改“标记完成的日期”（接后端的部分换成真的）
 var setDoneOn=function(){};
 // 期限一栏：遇到时看的参考（ref）的 note 不是期限（下面一行另外写着），写“遇到时才办，没有固定期限”
-function dueCell(r){return r.due?r.dueText:r.state==="ref"?"遇到时才办，没有固定期限":(r.note||"无法定期限")}
+function dueCell(r){return r.due?r.dueText:r.state==="ref"?"遇到时才办，没有固定期限":(r.note||"没有固定期限")}
 function renderDetail(){
   var n=nodeOf(SEL),r=viewOf(SEL),d=$("detail");d.textContent="";if(!n||!r)return;
   var dh=el("h2",null,n.t);dh.tabIndex=-1;dh.setAttribute("data-k","detail-h");d.appendChild(dh);
@@ -244,7 +244,7 @@ function renderPR(){
     if(x[4])td.appendChild(el("span","tag","标准待核实"));
     if(x[3]!=null){var bar=el("div","bar"+(x[2]==="bad"&&x[4]?" bad":"")),i=el("i");i.style.width=Math.round(x[3]*100)+"%";bar.appendChild(i);td.appendChild(bar)}
     tr.appendChild(td);o.appendChild(tr)});
-  $("pr-when").textContent=PRC.when?(PRC.reached?"按在留年数，现在已达到可申请的年限。":"按在留年数，最早可申请的时点约为 "+PRC.whenText+"。")+" 新指南原则上适用于2027年4月1日以后的申请。":(PRC.why||"");
+  $("pr-when").textContent=PRC.when?(PRC.reached?"按在留年数，现在已达到可申请的年限。":"按在留年数，最早可申请的时点约为 "+PRC.whenText+"。")+(PRC.note||"")+" 新指南原则上适用于2027年4月1日以后的申请。":(PRC.why||"");
 }
 
 /* ---------- 找人帮忙：每个环节找谁 ---------- */

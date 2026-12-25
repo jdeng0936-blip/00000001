@@ -14,8 +14,8 @@ test('节点数据：37个节点，每条数据都有核实标记', () => {
     assert.ok(n.t && n.sum && Array.isArray(n.rows) && n.rows.length, n.id);
     for (const r of n.rows) assert.ok((r.length === 3 || (r.length === 4 && r[3] === 1)) && (r[2] === 0 || r[2] === 1), n.id + ' ' + r[0]);
     assert.ok(n.cost && n.time && Array.isArray(n.steps) && n.steps.length, n.id + ' 缺少费用、用时或步骤');
-    // 核对日期不晚于这一轮内容导入的日子（PART 2 加缴费记录用的行时把 1-3、1-4、4-4、5-2 改成了 2026-12-07）
-    assert.ok(e.isDate(n.checked) && n.checked <= '2026-12-07', n.id + ' 要有核对日期（checked，页面上每个节点按它显示）');
+    // 核对日期不晚于这一轮内容导入的日子（PART 2 加缴费记录用的行时把 1-3、1-4、4-4、5-2 改成了 2026-12-07；2026-12-25 对照入管厅和厚生劳动省原文改了 4-1、4-2、5-1 至 5-4、6-1、6-3）
+    assert.ok(e.isDate(n.checked) && n.checked <= '2026-12-25', n.id + ' 要有核对日期（checked，页面上每个节点按它显示）');
   }
 });
 
@@ -155,14 +155,74 @@ test('上线规则 2：待核实超过一半的节点显示“资料整理中”
   assert.ok(!/网上完全预约/.test(e.kb()), '助手的知识里也不带资料整理中节点的步骤');
 });
 
-test('配偶身份：永驻体检按婚姻3年加在留1年算，并提示2027年4月的变更', () => {
+test('配偶身份：永驻体检按婚姻3年加在留1年算（2027年3月31日以前申请），并写明2027年4月起的年数', () => {
   const r = eng({ status: 'spouse', pr: true, arrive: '2025-06-01', married: '2023-01-10', jp: 'n2' }).prCheck();
   const names = r.rows.map((x) => x[0]);
   assert.ok(names.includes('婚姻持续年数')); assert.ok(!names.includes('就劳或居住资格年数'));
   const m = r.rows.find((x) => x[0] === '婚姻持续年数');
-  assert.equal(m[2], 'ok'); assert.match(m[1], /2027年4月1日/); assert.match(m[1], /待核实/); assert.doesNotMatch(m[1], /婚姻5年|在留3年/, '新年数没有核实，不显示');
+  assert.equal(m[2], 'ok'); assert.match(m[1], /2027年4月1日/); assert.match(m[1], /婚姻5年以上、在留3年以上/, '入管厅 10_00279 第3の1 的原文读过');
   assert.equal(r.rows.find((x) => x[0] === '在留年数')[2], 'ok');
   assert.equal(r.when.getFullYear(), 2026);
+});
+
+test('配偶身份：赶不上2027年3月31日的，按婚姻5年加在留3年算；两边的界线正好在4月1日', () => {
+  const pc = (now, p) => at(now, Object.assign({ status: 'spouse', pr: true, jp: 'n2' }, p)).prCheck();
+  const now = '2026-12-25T03:00:00Z';
+  // 旧年数在 2027-03-31 满：还能按旧的
+  let r = pc(now, { arrive: '2025-01-01', married: '2024-03-31' });
+  assert.equal(r.whenDate, '2027-03-31'); assert.equal(r.needY, 1); assert.equal(r.needM, 3); assert.match(r.note, /只对2027年3月31日以前提交的申请有效/);
+  // 晚一天就只能按新的：以前会错写成 2027-04-01
+  r = pc(now, { arrive: '2025-01-01', married: '2024-04-01' });
+  assert.equal(r.whenDate, '2029-04-01'); assert.equal(r.needY, 3); assert.equal(r.needM, 5); assert.equal(r.note, '');
+  assert.match(r.rows.find((x) => x[0] === '婚姻持续年数')[1], /需实际持续5年以上/); assert.match(r.rows[0][1], /需连续3年/);
+  // 结婚早、来日晚：看在留年数；新年数先满足也不早于 2027-04-01
+  assert.equal(pc(now, { arrive: '2026-04-01', married: '2015-01-01' }).whenDate, '2029-04-01');
+  assert.equal(pc(now, { arrive: '2026-03-31', married: '2015-01-01' }).whenDate, '2027-03-31');
+  // 到了 2027-04-01 以后，旧年数够了也要按新的
+  const p = { arrive: '2025-06-01', married: '2023-01-10' };
+  assert.equal(pc('2027-03-31T03:00:00Z', p).whenDate, '2026-06-01');
+  r = pc('2027-04-01T03:00:00Z', p); assert.equal(r.whenDate, '2028-06-01'); assert.equal(r.rows[0][2], 'bad');
+  // 首页的建议、目标页的路、时间线都带上同一个提醒
+  const e = at(now, { status: 'spouse', pr: true, jp: 'n2', lifeGoal: 'pr', arrive: '2025-01-01', married: '2024-03-01' });
+  assert.match(e.advice().find((x) => x[0] === '永驻最早什么时候')[1], /只对2027年3月31日以前/);
+  assert.match(e.pathsPR().find((x) => x.key === 'spouse').earliestText, /只对2027年3月31日以前/); assert.match(e.prTimeline().earliestText, /只对2027年3月31日以前/);
+  // 别的身份不受影响
+  assert.equal(at(now, { status: 'work', pr: true, jp: 'n2', arrive: '2020-01-01', work: '2020-01-01' }).prCheck().note, '');
+});
+
+test('永驻体检：半年按日历算，只看近10年；到4月新年数也满的配偶不提醒；配偶的别的路更早时提一句；高度人才不看日语', () => {
+  const pc = (p) => at('2026-12-25T03:00:00Z', Object.assign({ pr: true, jp: 'n2' }, p)).prCheck();
+  const row = (r, k) => r.rows.find((x) => x[0] === k);
+  const work = { status: 'work', arrive: '2008-01-01', work: '2010-01-01' };
+  // 2025-01-01 到 2025-07-01 是整整半年，只有181天
+  let r = pc(Object.assign({ trips: [['2025-01-01', '2025-07-01']] }, work));
+  assert.equal(row(r, '单次出国')[5], '建议咨询'); assert.match(row(r, '单次出国')[1], /181天/); assert.equal(r.when, null);
+  r = pc(Object.assign({ trips: [['2025-01-01', '2025-06-30']] }, work)); assert.equal(row(r, '单次出国')[5], '已记录'); assert.ok(r.when);
+  // 10年以前就回来了的不算
+  r = pc(Object.assign({ trips: [['2013-01-01', '2013-11-01']] }, work)); assert.match(row(r, '单次出国')[1], /最长一次0天/); assert.ok(r.when);
+  // 2027-04-01 时新年数也满了：不提醒
+  assert.equal(pc({ status: 'spouse', arrive: '2010-01-01', married: '2010-01-01' }).note, '');
+  assert.match(pc({ status: 'spouse', arrive: '2025-06-01', married: '2023-01-10' }).note, /^按现在这个年数只对2027年3月31日以前.*2028年6月1日起满足/);
+  // 配偶同时有80分：按积分更早，只提示，不改日期
+  r = pc({ status: 'spouse', arrive: '2025-12-01', married: '2025-06-01', hsp: '80' });
+  assert.equal(r.whenDate, '2030-06-01'); assert.match(r.note, /可能更早（年数现在已经满了），按哪一条申请请咨询行政书士/);
+  assert.equal(row(pc({ status: 'hsp', arrive: '2025-01-01', jp: 'low' }), '日语能力')[5], '按指南不看');
+  assert.equal(row(pc(Object.assign({}, work, { jp: 'low' })), '日语能力')[5], '待确认');
+});
+
+test('永驻要看的缴费年数按身份：就劳5年和2年、配偶3年和2年、70分3年、80分1年和1年', () => {
+  const txt = (p) => at('2026-12-25T03:00:00Z', Object.assign({ pr: true }, p)).prCheck().rows.find((x) => x[0] === '税和社保按期缴纳')[1];
+  for (const [p, j, n] of [[{ status: 'work' }, 5, 2], [{ status: 'spouse' }, 3, 2], [{ status: 'hsp' }, 3, 2], [{ status: 'work', hsp: '80' }, 1, 1]])
+    assert.ok(txt(p).startsWith('资料写的：近' + j + '年住民税、近' + n + '年年金和医保的缴纳资料'), JSON.stringify(p) + ' ' + txt(p).slice(0, 40));
+  const T = at('2026-12-25T03:00:00Z', { status: 'spouse', pr: true, arrive: '2026-04-01', married: '2025-06-01' }).prTimeline();
+  assert.equal(T.earliest, '2030-06-01'); assert.ok(T.milestones.some((m) => m.date === '2027-06-01' && /住民税.*近3年/.test(m.text)));
+});
+
+test('有法定期限的任务没填日期时，写清楚期限怎么算（以前页面显示“无法定期限”）', () => {
+  let v = eng({ status: 'work' }).compute();
+  assert.match(v['1-1'].note, /14天内/); assert.equal(v['1-1'].due, null); assert.match(v['4-1'].note, /到期以前/); assert.equal(v['4-1'].due, null);
+  v = eng({ status: 'work', addr: '2026-11-20', exp: '2027-11-20' }).compute();
+  assert.equal(v['1-1'].note, ''); assert.equal(v['4-1'].note, ''); assert.ok(v['1-1'].due && v['4-1'].due);
 });
 
 test('配偶身份：路线里的申报任务提示离婚或配偶去世时14天内申报；工作不受限制', () => {
@@ -603,11 +663,11 @@ test('PART 3：新节点的数据（官方链接、4-9 的脱退一时金、5-1 
   assert.match(r49.rows.find((r) => r[0] === '再入国许可期间不支付脱退一时金')[1], /公布后4年以内/);
   assert.ok(!r49.rows.some((r) => r[0] === '上限提高到8年、再入国许可期间不支付'), '旧的一行已经换掉');
   assert.equal(r49.rows.length, 15); assert.equal(r49.rows.filter((r) => !r[2]).length, 7);
-  // 5-1 迟交的评价：只说“可能被消极评价”，永驻时间线的“可能打断”里照原话，不说重新起算
+  // 5-1 迟交的评价：照指南原文写“原则上”（2026-12-25 读过原文，以前只有摘录，写得太轻），永驻时间线的“可能打断”里照原话，不说重新起算
   const late = raw.find((n) => n.id === '5-1').rows.find((r) => r[0] === '迟交的评价');
-  assert.equal(late[2], 0); assert.match(late[1], /可能被消极评价/); assert.doesNotMatch(late[1], /原则上会被|一定/);
+  assert.equal(late[2], 0); assert.match(late[1], /即使申请时已经补交，原则上也会受到不利评价/); assert.match(late[1], /没有写迟交几天/);
   const tl = at3(PERSONAS.work).prTimeline();
-  assert.ok(tl.breaks.some((b) => /可能被消极评价/.test(b.text) && b.verified === false));
+  assert.ok(tl.breaks.some((b) => /不利评价/.test(b.text) && b.verified === false));
   assert.ok(tl.breaks.every((b) => !/重新起算|清零|重置/.test(b.text)));
   // 4-2：去掉“发布前需对照 e-Gov 核对”
   assert.doesNotMatch(JSON.stringify(raw.find((n) => n.id === '4-2').rows), /发布前/);

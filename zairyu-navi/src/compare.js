@@ -154,7 +154,7 @@ function buildPrPaths(eng) {
     const cells = {};
     for (const d of K.dims) cells[d] = mappedCell(eng, mappingOf('pr-paths', p.key, d), NUM[d]) || noneCell();
     let t;
-    if (p.applies === 'current' && p.earliestText) t = { text: p.earliestText + '（按你填的日期和已核实的年数条件算）', basis: 'user', node: '5-1' };
+    if (p.applies === 'current' && p.earliestText) t = { text: p.earliestText + (p.dataVerified ? '（按你填的日期和已核实的年数条件算）' : '（按你填的日期和资料写的年数条件算，年数待核实）'), basis: 'user', node: '5-1' };
     else t = firstRow[p.key] ? rowCell(eng, firstRow[p.key]) : { text: p.dataText, basis: p.dataVerified ? 'verified' : 'unverified', node: p.dataNode };
     if (t && p.why) t.note = p.why;
     cells.time = t;

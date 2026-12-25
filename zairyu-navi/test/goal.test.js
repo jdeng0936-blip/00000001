@@ -77,7 +77,7 @@ test('永住的几条路：只有和现在身份对应的那条给日期，就�
   // 配偶：单身的人这条路“不对应”；配偶身份的人是现在的路
   assert.equal(at(NOW, PERSONAS.student).pathsPR().find((p) => p.key === 'spouse').applies, 'not');
   const sp = at(NOW, Object.assign({}, PERSONAS.spouse_jp, { lifeGoal: 'pr' })).pathsPR().find((p) => p.key === 'spouse');
-  assert.equal(sp.applies, 'current'); assert.match(sp.dataText, /可能调整（待核实/); assert.equal(sp.dataVerified, false);
+  assert.equal(sp.applies, 'current'); assert.match(sp.dataText, /2027年3月31日以前的申请：婚姻实际持续3年以上.*2027年4月1日以后的申请：婚姻5年以上，并连续在留3年以上/); assert.equal(sp.dataVerified, false);
   // 人在中国：没有“现在的路”，不给任何日期
   assert.ok(at(NOW, Object.assign({}, PERSONAS.in_china, { lifeGoal: 'pr' })).pathsPR().every((p) => p.applies !== 'current' && !p.earliest));
 });
