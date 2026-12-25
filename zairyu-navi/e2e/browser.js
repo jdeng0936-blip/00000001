@@ -114,10 +114,12 @@ async function step(name, fn) {
     assert.match(d63, /原到期日起经过2个月/);
     // 要点读不出来：写明原因，点“再读一次”能读到；准备单等要点读到了才生成
     await p.evaluate(() => { delete nodeOf('4-7').rows; }); await p.route('**/api/nodes/4-7', (r) => r.abort());
-    await p.evaluate(() => { SEL = '4-7'; renderRoute(); document.querySelector('#detail details').open = true; });
+    await p.evaluate(() => { SEL = '4-7'; renderRoute(); showDetail(true); document.querySelector('#detail details').open = true; }); // 手机上说明默认收着，先展开
     await p.waitForFunction(() => /要点没有读出来/.test(document.getElementById('detail').textContent), null, { timeout: 8000 });
     await p.unroute('**/api/nodes/4-7'); await p.click('#detail details .tw button');
     await p.waitForFunction(() => document.querySelectorAll('#detail details .tw tr').length > 3, null, { timeout: 5000 });
+    const sheet = await p.evaluate(async () => { const n = nodeOf('4-7'), add = addDoc; delete n.rows; let body = null; addDoc = (k, t, b) => { body = b; }; try { prepSheet('4-7'); const early = body; await withRows(n); await new Promise((ok) => setTimeout(ok, 50)); return { early, body, keys: n.rows.map((x) => x.key) }; } finally { addDoc = add; showDetail(false); location.hash = '#route'; } });
+    assert.equal(sheet.early, null, '要点没读到以前不生成缺要点的准备单'); assert.ok(sheet.keys.length > 3 && sheet.keys.every((k) => sheet.body.includes('- ' + k + '：')), '准备单里要有全部要点');
     await p.evaluate(() => { SEL = null; renderAll(); });
   });
 
