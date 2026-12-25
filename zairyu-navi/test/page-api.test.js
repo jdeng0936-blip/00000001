@@ -30,6 +30,10 @@ test('网页用的接口：全部节点、环节对照、事件种类、带汇�
     assert.deepEqual(Object.keys(n11.rows[0]), ['key', 'value', 'verified']); assert.ok(n11.links.length >= 1);
     assert.deepEqual((await s.call('GET', '/api/nodes/1-1')).body, n11, '和单个节点的接口一样');
     // 网页读的是 links=0（服务商对照另外读 /api/links，不重复带；首页的大小有预算）
+    // 首页用 rows=0：不带要点，别的都一样；要点点开时从 /api/nodes/:id 读（单个节点不认 rows=0）
+    const home = (await s.call('GET', '/api/nodes?full=1&rows=0')).body;
+    assert.ok(home.every((n) => !('rows' in n))); assert.deepEqual(home, nodes.map((n) => { const o = Object.assign({}, n); delete o.rows; return o; }));
+    assert.ok((await s.call('GET', '/api/nodes/4-1?rows=0')).body.rows.length > 3);
     const lite = (await s.call('GET', '/api/nodes?full=1&links=0')).body;
     assert.ok(lite.every((n) => !('links' in n))); const { links: _l, ...n11rest } = n11; assert.deepEqual(lite.find((n) => n.id === '1-1'), n11rest);
     assert.equal((await s.call('GET', '/api/nodes')).body[0].summary !== undefined, true, '不带 full 时还是简表');

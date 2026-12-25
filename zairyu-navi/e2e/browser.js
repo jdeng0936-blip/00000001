@@ -94,22 +94,30 @@ async function step(name, fn) {
 
   await step('上线规则：资料整理中的节点只给官方链接；待核实的罚则不显示数字', async () => {
     await go('#route');
+    // 要点点到哪个任务才读（不随首页下载）：等读出来再看
+    const detail = async (id) => { await p.evaluate((x) => { SEL = x; renderRoute(); }, id); await p.waitForFunction((x) => !!nodeOf(x).rows && !/正在读取要点/.test(document.getElementById('detail').textContent), id, { timeout: 5000 }); return p.evaluate(() => document.getElementById('detail').textContent); };
     const d = await p.evaluate(() => { SEL = '3-2'; renderRoute(); const el = document.getElementById('detail'); return { text: el.textContent, links: el.querySelectorAll('.src a').length, open: el.querySelector('details').open }; });
     assert.match(d.text, /资料整理中/); assert.ok(d.links > 0, '要给官方链接'); assert.ok(d.open, '依据默认展开');
     assert.ok(!/驾校费用待调研|1,900日元/.test(d.text), '不显示待核实的费用和要点');
     assert.ok(!/完全预约|光明池参加学科考试/.test(d.text), '步骤也不显示（步骤里曾经带着待核实行的考场和预约规则）');
     assert.match(d.text, /核对日期：2026年11月24日/, '核对日期按节点显示');
-    const d53 = await p.evaluate(() => { SEL = '5-3'; renderRoute(); return document.getElementById('detail').textContent; });
+    const d53 = await detail('5-3');
     assert.ok(!/2027年4月1日/.test(d53), '5-3 施行日没核实：概要、要点、依据标题里都不显示日期');
-    const d46 = await p.evaluate(() => { SEL = '4-6'; renderRoute(); return document.getElementById('detail').textContent; });
+    const d46 = await detail('4-6');
     assert.match(d46, /核对日期：2026年11月27日/);
-    const t = await p.evaluate(() => { SEL = '4-1'; renderRoute(); return [...document.querySelectorAll('#detail tr')].map((r) => r.textContent).find((x) => x.startsWith('可以开始申请的时期')); });
+    await detail('4-1'); const t = await p.evaluate(() => { return [...document.querySelectorAll('#detail tr')].map((r) => r.textContent).find((x) => x.startsWith('可以开始申请的时期')); });
     assert.ok(t && !/[0-9]/.test(t), t);
     // 6-1、6-3 核对过，不再是资料整理中；罚则按条文显示数字
-    const d61 = await p.evaluate(() => { SEL = '6-1'; renderRoute(); return document.getElementById('detail').textContent; });
+    const d61 = await detail('6-1');
     assert.ok(!/资料整理中/.test(d61)); assert.match(d61, /90天至330天/);
-    const d63 = await p.evaluate(() => { SEL = '6-3'; renderRoute(); return document.getElementById('detail').textContent; });
+    const d63 = await detail('6-3');
     assert.match(d63, /原到期日起经过2个月/);
+    // 要点读不出来：写明原因，点“再读一次”能读到；准备单等要点读到了才生成
+    await p.evaluate(() => { delete nodeOf('4-7').rows; }); await p.route('**/api/nodes/4-7', (r) => r.abort());
+    await p.evaluate(() => { SEL = '4-7'; renderRoute(); document.querySelector('#detail details').open = true; });
+    await p.waitForFunction(() => /要点没有读出来/.test(document.getElementById('detail').textContent), null, { timeout: 8000 });
+    await p.unroute('**/api/nodes/4-7'); await p.click('#detail details .tw button');
+    await p.waitForFunction(() => document.querySelectorAll('#detail details .tw tr').length > 3, null, { timeout: 5000 });
     await p.evaluate(() => { SEL = null; renderAll(); });
   });
 

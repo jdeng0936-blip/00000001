@@ -24,6 +24,8 @@ function $(id){return document.getElementById(id)}
 // "2026-11-24" 写成 "2026年11月24日"（只是换个写法，不算日期）
 function ymdText(s){var m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(s||"");return m?(+m[1])+"年"+(+m[2])+"月"+(+m[3])+"日":""}
 function nodeOf(id){return NODES.filter(function(x){return x.id===id})[0]}
+// 任务的要点不随首页一起下载，用到哪个任务再读一次（读过的留在 n.rows）
+function withRows(n){if(n.pending)n.rows=[];if(n.rows)return Promise.resolve(n);if(!n.rowsP)n.rowsP=SRV.node(n.id).then(function(x){n.rowsP=null;n.rows=x.rows;return n},function(e){n.rowsP=null;throw e});return n.rowsP}
 function viewOf(id){return VIEW?VIEW.nodes.filter(function(x){return x.id===id})[0]:null}
 function catName(k){var c=CATS.filter(function(x){return x.key===k})[0];return c?c.name:k}
 function isRegulated(k){var c=CATS.filter(function(x){return x.key===k})[0];return !!(c&&c.regulated)}
@@ -198,9 +200,10 @@ function renderDetail(){
   if(taxBox){var tdb=r.state==="todo"?row.firstChild:null;if(tdb)tdb.disabled=true;withTax(n.id==="4-4"?"jumin":"node",taxBox,function(){if(tdb)tdb.disabled=false})}
   var dt=el("details");dt.style.marginTop="14px";dt.appendChild(el("summary",null,"要点和官方依据"));
   if(n.pending){dt.open=true;dt.appendChild(el("p","notice pending","资料整理中：这一项的大部分数据还没对照官方页面核实，先只给官方链接。"))}
-  var tw=el("div","tw"),tb=el("table");
-  n.rows.forEach(function(x){var tr=el("tr");tr.appendChild(el("th",null,x.key));var td=el("td",null,x.value);td.appendChild(el("span","tag"+(x.verified?" ok":""),x.verified?"已对照官方页面":"待核实"));tr.appendChild(td);tb.appendChild(tr)});
-  tw.appendChild(tb);if(n.rows.length)dt.appendChild(tw);
+  var tw=el("div","tw");dt.appendChild(tw);
+  var drawRows=function(){tw.textContent="";if(!n.rows.length){tw.remove();return}var tb=el("table");n.rows.forEach(function(x){var tr=el("tr");tr.appendChild(el("th",null,x.key));var td=el("td",null,x.value);td.appendChild(el("span","tag"+(x.verified?" ok":""),x.verified?"已对照官方页面":"待核实"));tr.appendChild(td);tb.appendChild(tr)});tw.appendChild(tb)};
+  var loadRows=function(){tw.textContent="";tw.appendChild(el("p","muted","正在读取要点…"));withRows(n).then(drawRows,function(e){tw.textContent="";tw.appendChild(el("p","muted","要点没有读出来："+SRV.why(e)));var rb=el("button","ghost","再读一次");rb.type="button";rb.onclick=loadRows;tw.appendChild(rb)})};
+  if(n.rows||n.pending)withRows(n),drawRows();else loadRows();
   if(n.reg)dt.appendChild(el("div","reg",n.reg));
   var s=el("div","src","依据：");
   n.src.forEach(function(x,i){if(i)s.appendChild(document.createTextNode("、"));var l=el("a",null,x[0]);l.href=x[1];l.target="_blank";l.rel="noopener";s.appendChild(l)});
@@ -362,6 +365,7 @@ function sheetText(n,r){
 }
 function prepSheet(id){
   var n=nodeOf(id),r=viewOf(id);if(!n||!r)return;
+  if(!n.rows){withRows(n).then(function(){prepSheet(id)},function(e){toast("准备单没有生成："+SRV.why(e))});return}
   addDoc("办事准备单","办事准备单 "+n.t,sheetText(n,r)+"\n窗口用日语：可以在助手里说“帮我准备去窗口用的日语”。"+FOOT,id);
   toast("已生成，在“我的资料”里查看和下载");location.hash="#docs";
 }
@@ -584,7 +588,7 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
   }
   // 不随账号变的资料：节点、环节和服务商类别的对照、事件种类
   function loadStatic(){
-    return Promise.all([api("GET","/nodes?full=1&links=0"),api("GET","/links"),api("GET","/providers/categories"),api("GET","/event-types")]).then(function(r){
+    return Promise.all([api("GET","/nodes?full=1&links=0&rows=0"),api("GET","/links"),api("GET","/providers/categories"),api("GET","/event-types")]).then(function(r){
       NODES=r[0];LINKS=r[1];CATS=r[2];EVTYPES=r[3];
       var sel=$("pv-cat"),was=sel.value;sel.textContent="";CATS.forEach(function(c){var o=el("option",null,c.name);o.value=c.key;sel.appendChild(o)});if(was)sel.value=was;
       renderLinks();
@@ -989,7 +993,7 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
     started=true;bootN=0;install();accountUi();$("ask-state").textContent="";
     // 缴费记录（web/ledger.js）：接口、保存队列、打开某个任务的说明
     LGH={api:api,uid:function(){return acct?acct.id:null},why:why,flush:flush,refresh:function(){return refresh()},pull:function(){return api("GET","/users/"+acct.id).then(function(u){return dirty()?refresh():adopt(u)})},openNode:openNode};if(window.ZLedger)ZLedger.init(LGH);
-    SRV={get:function(p){return api("GET","/users/"+acct.id+p)},why:why};
+    SRV={get:function(p){return api("GET","/users/"+acct.id+p)},node:function(id){return api("GET","/nodes/"+id)},why:why};
     // 上次的修改没存上：以本机的内容为准发给服务器（服务器的比 base 新时回 409，逐项合并后再存）
     var resend=dirty()&&owned();
     if(resend){bind();renderPR()}else{setDirty(false);note("")}

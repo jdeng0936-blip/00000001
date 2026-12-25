@@ -662,9 +662,10 @@ function createApp(opts) {
     if (seg[1] === 'nodes' && m === 'GET') {
       // review：复核标记（待复核，或复核过的人和日期）；rawHash 是内部核对用的，不发
       // ?links=0：不带每个节点的服务商对照（网页另外读 /api/links，这里再带一份是重复的；首页的大小有预算）
-      const noLinks = url.searchParams.get('links') === '0';
-      const full = (n) => { const o = Object.assign({}, n, { rows: n.rows.map((r) => ({ key: r[0], value: r[1], verified: !!r[2] })), links: ref.linksOf(n.id).map((l) => ({ category: l[1], what: l[2], bring: l[3] })), review: ref.reviewOf(n) }); if (noLinks) delete o.links; delete o.rawHash; delete o.unverified; delete o.verifiedN; return o; };
-      // ?full=1：全部节点的完整资料（网页打开时读一次，带 links=0）
+      // links=0、rows=0 只对 ?full=1 用：首页不带要点（约占一半大小），点开哪个任务再读 /api/nodes/:id
+      const noLinks = url.searchParams.get('links') === '0', noRows = !seg[2] && url.searchParams.get('rows') === '0';
+      const full = (n) => { const o = Object.assign({}, n, { rows: n.rows.map((r) => ({ key: r[0], value: r[1], verified: !!r[2] })), links: ref.linksOf(n.id).map((l) => ({ category: l[1], what: l[2], bring: l[3] })), review: ref.reviewOf(n) }); if (noLinks) delete o.links; if (noRows) delete o.rows; delete o.rawHash; delete o.unverified; delete o.verifiedN; return o; };
+      // ?full=1：全部节点的完整资料（网页打开时读一次，带 links=0&rows=0）
       if (!seg[2]) return url.searchParams.get('full') === '1' ? ref.NODES.map(full) : ref.NODES.map((n) => ({ id: n.id, stage: n.s, title: n.t, summary: n.sum }));
       const n = ref.NODES.find((x) => x.id === seg[2]); if (!n) throw new HttpError(404, '没有这个节点');
       return full(n);
