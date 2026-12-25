@@ -103,8 +103,13 @@ async function step(name, fn) {
     assert.ok(!/2027年4月1日/.test(d53), '5-3 施行日没核实：概要、要点、依据标题里都不显示日期');
     const d46 = await p.evaluate(() => { SEL = '4-6'; renderRoute(); return document.getElementById('detail').textContent; });
     assert.match(d46, /核对日期：2026年11月27日/);
-    const t = await p.evaluate(() => { SEL = '4-2'; renderRoute(); return [...document.querySelectorAll('#detail tr')].map((r) => r.textContent).find((x) => x.startsWith('逾期的处罚')); });
+    const t = await p.evaluate(() => { SEL = '4-1'; renderRoute(); return [...document.querySelectorAll('#detail tr')].map((r) => r.textContent).find((x) => x.startsWith('可以开始申请的时期')); });
     assert.ok(t && !/[0-9]/.test(t), t);
+    // 6-1、6-3 核对过，不再是资料整理中；罚则按条文显示数字
+    const d61 = await p.evaluate(() => { SEL = '6-1'; renderRoute(); return document.getElementById('detail').textContent; });
+    assert.ok(!/资料整理中/.test(d61)); assert.match(d61, /90天至330天/);
+    const d63 = await p.evaluate(() => { SEL = '6-3'; renderRoute(); return document.getElementById('detail').textContent; });
+    assert.match(d63, /原到期日起经过2个月/);
     await p.evaluate(() => { SEL = null; renderAll(); });
   });
 

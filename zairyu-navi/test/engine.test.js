@@ -133,8 +133,8 @@ test('上线规则 1：待核实的法定期限、罚则、在留资格条件不
       else assert.equal(s[1], r[1], n.id + ' ' + r[0] + ' 其他行原样显示');
     });
   }
-  assert.ok(hidden > 0, '至少有一行被隐去数字（例如 4-2 逾期的处罚）');
-  assert.match(e.NODES.find((x) => x.id === '4-2').rows.find((r) => r[0] === '逾期的处罚')[1], /^待核实：/);
+  assert.ok(hidden > 0, '至少有一行被隐去数字（例如 4-1 可以开始申请的时期）');
+  assert.match(e.NODES.find((x) => x.id === '4-1').rows.find((r) => r[0] === '可以开始申请的时期')[1], /^待核实：/);
   // 永驻体检：出国天数和日语的标准没核实，不显示标准的数字，也不判“未达到”
   const r = eng({ status: 'work', pr: true, arrive: '2010-01-01', work: '2012-01-01', jp: 'low', trips: [['2020-01-01', '2020-12-01']] }).prCheck();
   for (const name of ['单次出国', '近10年累计出国', '日语能力']) { const x = r.rows.find((y) => y[0] === name); assert.doesNotMatch(x[1], /半年|2年6个月|B1|183|913/, name); assert.notEqual(x[2], 'bad', name); }
@@ -145,8 +145,8 @@ test('上线规则 2：待核实超过一半的节点显示“资料整理中”
   const raw = require('../data/nodes.json'), e = eng({});
   const expect = raw.filter((n) => n.rows.filter((r) => !r[2]).length * 2 > n.rows.length).map((n) => n.id);
   assert.deepEqual(e.NODES.filter((n) => n.pending).map((n) => n.id), expect);
-  // PART 3 新加的节点没有人工抽查过（r[2] 全是 0），上线时都是资料整理中（负责人已接受，见 docs/content-drafts/README.md 第 3 节）
-  assert.deepEqual(expect, ['3-2', '4-11', '4-12', '5-4', '5-5', '6-1', '6-2', '6-3', '6-4', '6-5', '6-6', '6-7'], '变了要同步 docs/compliance-review.md 第二节');
+  // PART 3 新加的节点没有核对过的，上线时都是资料整理中（负责人已接受，见 docs/content-drafts/README.md 第 3 节）；6-1、6-3 2026-12-25 按能打开的官方全文核对过（docs/handoff/spot-check-2026-12-25.md）
+  assert.deepEqual(expect, ['3-2', '4-11', '4-12', '5-4', '5-5', '6-2', '6-4', '6-5', '6-6', '6-7'], '变了要同步 docs/compliance-review.md 第二节');
   for (const n of e.NODES.filter((x) => x.pending)) {
     assert.deepEqual(n.rows, []); assert.equal(n.cost, '资料整理中'); assert.equal(n.time, '资料整理中'); assert.ok(n.src.length > 0, '要给官方链接');
     assert.deepEqual(n.steps, ['资料整理中：步骤还没对照官方页面核实，请看官方链接'], n.id + ' 的步骤也不显示（3-2 的步骤曾经带着待核实行里的考场和预约规则）');
@@ -447,7 +447,7 @@ test('路线：4-2 的标题、说明和步骤不只写换工作，配偶身份�
   assert.doesNotMatch(n.t, /^换工作/); assert.match(n.t, /婚姻/); assert.equal(t.title, n.t);
   assert.match(n.sum, /离婚或配偶去世/); assert.match(n.sum, /换工作/);
   assert.ok(n.steps.some((s) => /配偶/.test(s) && /离婚或配偶去世后14天内/.test(s)), '步骤里要有配偶者届出');
-  assert.ok(n.steps.some((s) => /就劳/.test(s) && /离开原公司或学校后14天内/.test(s)), '所属机关届出的步骤写明适用的身份');
+  assert.ok(n.steps.some((s) => /就劳/.test(s) && /契约结束，或离开原学校、机构后14天内申报/.test(s) && /按签约日算/.test(s)), '所属机关届出的步骤写明适用的身份');
   // 期限提醒里提到这个任务时用的是现在的标题
   const txt = at('2026-11-27', { status: 'work' }, [{ type: 'job_change', date: '2026-11-01' }]).reminders().find((x) => x.tag === '事件').txt;
   assert.ok(txt.includes('见任务“' + n.t + '”'));

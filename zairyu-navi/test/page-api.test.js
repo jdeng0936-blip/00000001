@@ -59,7 +59,7 @@ test('网页用的接口：路线的 view、提醒的日期文字、判断的链
     assert.deepEqual(v.stages, ['来日前', '落地', '生活基建', '驾照', '在留维持', '永驻', '生活事件']); assert.equal(v.clear.length, 7); assert.equal(v.clear[6], false);
     assert.deepEqual(v.countStages, [0, 1, 2, 3, 4, 5]);
     const n61 = v.nodes.find((n) => n.id === '6-1');
-    assert.deepEqual([n61.state, n61.ref, n61.xp, n61.pending], ['ref', true, 0, true]);
+    assert.deepEqual([n61.state, n61.ref, n61.xp, n61.pending], ['ref', true, 0, false]);
     const r64 = await s.call('PUT', `/api/users/${u.id}/tasks/6-4/done`, { done: true }, u.token);
     assert.equal(r64.status, 409); assert.match(r64.body.error, /遇到时看的参考/);
     const n41 = v.nodes.find((n) => n.id === '4-1');
