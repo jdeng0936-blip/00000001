@@ -75,7 +75,7 @@ test('哪一天是哪一封（日本时间零点换）：2 月 16 日到 3 月 7
 test('一整季一天一天跑：2 月 16 日、3 月 8 日、3 月 15 日各一封，3 月 14 日没有，剩几天写得对；闰年一样；别的年份、别的提醒的日子不变', async () => {
   const s = await start('2027-01-20');
   try {
-    const u = await s.user({ ins: false });
+    const u = await s.user({ ins: false, age: false, city: 'other' }); // 不带年金、国保、住民税的缴费提醒，只看确定申告和事件
     await s.store.addEvent(u.id, { type: 'move', date: '2027-02-28' }); // 期限 3 月 14 日
     const y1 = await s.days(u, '2027-02-01', '2027-03-20');
     assert.deepEqual(has(y1, TAX), ['2027-02-16', '2027-03-08', '2027-03-15']); assert.deepEqual([left(y1, '2027-02-16'), left(y1, '2027-03-08')], [27, 7]);

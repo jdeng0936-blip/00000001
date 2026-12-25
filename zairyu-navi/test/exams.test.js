@@ -23,9 +23,9 @@ test('4-11、4-12 是参考：不算经验值、不进下一关和助手的待�
   }
   const pr = eng(Object.assign({}, PERSONAS.work, { lifeGoal: 'pr' })).compute()['4-11'];
   assert.equal(pr.state, 'ref'); assert.match(pr.note, /见 5-1（待核实，以入管厅公布为准）/); assert.doesNotMatch(pr.note.replace('5-1', ''), /考虑要素|B1|\d/);
-  // 资料整理中：只给概要和官方链接
+  // 2026-12-25 核对后不再是资料整理中；永住的日语一行只有搜索摘录，还是待核实、隐去数字
   const n = eng({}).NODES.find((x) => x.id === '4-11');
-  assert.ok(n.pending); assert.deepEqual(n.rows, []);
+  assert.ok(!n.pending); assert.match(n.rows.find((r) => r[0] === '永住新指南里的日语能力')[1], /^待核实：/);
 });
 
 test('提醒：你填的日期和核对官网后记下的标“考试”（带邮件用的一句，不写“到期”）；待核实的资料日期标“考试待核实”，只在页面上', () => {

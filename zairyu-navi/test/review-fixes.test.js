@@ -10,8 +10,12 @@ const { pageSource } = require('./web-source');
 
 const NOW = '2026-12-07T03:00:00Z';
 const SELF = { status: 'work', entry: '2020-04-01', addr: '2020-04-03', arrive: '2020-04-01', work: '2020-04-01', exp: '2027-11-20', ins: false, age: true, city: 'osaka-shi', jumin: 'normal', ledgerOn: '2026-12-01', lifeGoal: 'pr', pr: true, jp: 'n2', trips: [] };
-const eng = (profile, ledger, opts) => createEngine(Object.assign({ profile, ledger: ledger || [], now: NOW }, opts || {}));
-const verified = (...keys) => RAW.map((n) => Object.assign({}, n, { rows: n.rows.map((r) => keys.includes(n.id + '|' + r[0]) ? [r[0], r[1], 1].concat(r.length > 3 ? [r[3]] : []) : r) }));
+const eng = (profile, ledger, opts) => createEngine(Object.assign({ profile, ledger: ledger || [], now: NOW, nodes: UNV }, opts || {}));
+// 纳期等依据行 2026-12-25 已按官方全文核实。这里默认把它们改回“待核实”（UNV），两种情形都查；真实数据的情形见“真实数据”那一条
+const BASIS_KEYS = ['1-4|纳付期限和时效', '1-3|纳期（大阪市）', '1-3|交不起保险料时', '4-4|2026年度纳期限（大阪市）'];
+const setV = (nodes, keys, v) => nodes.map((n) => Object.assign({}, n, { rows: n.rows.map((r) => keys.includes(n.id + '|' + r[0]) ? [r[0], r[1], v].concat(r.length > 3 ? [r[3]] : []) : r) }));
+const UNV = setV(RAW, BASIS_KEYS, 0);
+const verified = (...keys) => setV(UNV, keys, 1);
 const slot = (v, kind, period) => v.slots.find((s) => s.kind === kind && s.period === period);
 
 async function start() {
@@ -98,10 +102,10 @@ test('补记国保（大阪市的分期核实后）：没有 4 月、5 月那一
   // 服务器：没有可以补记的期时 422
   const s = await start();
   try {
-    const r = await s.call('POST', `/api/users/${s.u.id}/ledger/backfill`, { kind: 'jumin', from: '2026-06', to: '2026-12', via: 'self', onTime: 'yes', preview: true }, s.u.token);
+    const r = await s.call('POST', `/api/users/${s.u.id}/ledger/backfill`, { kind: 'jumin', from: '2026-12', to: '2026-12', via: 'self', onTime: 'yes', preview: true }, s.u.token);
     assert.equal(r.status, 422); assert.match(r.body.error, /没有已经到期/);
     const ok = await s.call('POST', `/api/users/${s.u.id}/ledger/backfill`, { kind: 'jumin', from: '2024-06', to: '2026-12', via: 'self', onTime: 'yes', preview: true }, s.u.token);
-    assert.deepEqual(ok.body.periods, ['2024年度（全年）', '2025年度（全年）']);
+    assert.deepEqual(ok.body.periods, ['2024年度（全年）', '2025年度（全年）', '2026年度第1期', '2026年度第2期', '2026年度第3期']);
   } finally { s.stop(); }
 });
 
@@ -132,7 +136,7 @@ test('按设置推定的公司代扣不是“记录齐全”：标签是“按�
 
 test('资料整理中的节点：概要只说这一项讲什么、请看哪里，不写只有待核实行才有的结论；助手知识里标【资料整理中】，第3条写明怎么说', () => {
   const e = eng({}), pend = e.NODES.filter((n) => n.pending);
-  assert.ok(pend.length >= 9);
+  assert.deepEqual(pend.map((n) => n.id), ['5-4']);
   // 复查指出的说法（都只来自待核实的行）
   const CLAIMS = [/加入期间加在一起/, /只防止/, /没有专门的在留资格/, /长时间不工作可能影响/, /停车、救护伤者和向警察报告的义务/, /由银行审查/, /不会延长现在的在留期限/, /119|110/];
   for (const n of pend) {
@@ -160,15 +164,18 @@ test('系统提示词第2条、第6条的工具名单有 record_payment（和补
 
 test('入籍的路线图：资料写的要点先列入籍自己的（5-5，资料整理中时给概要和官方链接），永住的年数写明只是对照；“都要办的”不列不适用的任务', () => {
   const p = { status: 'work', entry: '2026-11-20', arrive: '2026-11-20', ins: true, lifeGoal: 'nat', trips: [] };
-  const R = eng(p).roadmap();
+  // 5-5 全部待核实时（2026-12-25 以前的样子）
+  const all55 = RAW.find((n) => n.id === '5-5').rows.map((r) => '5-5|' + r[0]);
+  const R = eng(p, [], { nodes: setV(RAW, all55, 0).map((n) => n.id === '5-5' ? Object.assign({}, n, { sum: '这一项只并列两条路的差异。资料整理中，请看官方页面。' }) : n) }).roadmap();
   assert.equal(R.facts[0].node, '5-5'); assert.equal(R.facts[0].verified, false); assert.ok(R.facts[0].links.length >= 1);
   assert.match(R.facts[0].text, /资料整理中/);
   const pr = R.facts.find((f) => f.node === '5-1');
   assert.match(pr.key, /只是对照，不是入籍的条件/);
   assert.ok(R.common.every((x) => x.state !== 'na'), JSON.stringify(R.common.map((x) => [x.id, x.state])));
   for (const g of ['pr', 'work', 'return', 'undecided']) assert.ok(eng(Object.assign({}, p, { lifeGoal: g })).roadmap().common.every((x) => x.state !== 'na'), g);
-  // 5-5 核实以后（不再是资料整理中），两行照引
-  const R2 = eng(p, [], { nodes: verified(...RAW.find((n) => n.id === '5-5').rows.map((r) => '5-5|' + r[0])) }).roadmap();
+  // 真实数据：法律写的年数已核实，照引；同一句里写明审查时要求的年数可能更长（“2026年4月起的审查运用”还是待核实，不照引）
+  const R2 = eng(p, [], { nodes: RAW }).roadmap();
+  assert.match(R2.facts[0].text, /满5年不等于能获批；审查时要求的年数可能更长/); assert.ok(!R2.facts.some((f) => /审查运用$/.test(f.key)));
   assert.equal(R2.facts[0].key, '入籍：居住年数'); assert.equal(R2.facts[0].verified, true);
 });
 

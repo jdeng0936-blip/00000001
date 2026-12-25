@@ -11,9 +11,12 @@ const PERSONAS = require('./fixtures/personas.json');
 const NOW = '2026-12-07T03:00:00Z';
 // 自己交国民年金和国保、按缴款单交住民税的大阪市民（12 月 1 日设置了缴费记录）
 const SELF = { status: 'work', entry: '2020-04-01', addr: '2020-04-03', arrive: '2020-04-01', work: '2020-04-01', exp: '2027-11-20', ins: false, age: true, city: 'osaka-shi', jumin: 'normal', ledgerOn: '2026-12-01', lifeGoal: 'pr', pr: true, jp: 'n2', trips: [] };
-const eng = (profile, ledger, opts) => createEngine(Object.assign({ profile, ledger: ledger || [], now: NOW }, opts || {}));
-// 把某些行改成已核实（模拟人工抽查过），节点数据只在这个引擎里改
-const verified = (...keys) => RAW.map((n) => Object.assign({}, n, { rows: n.rows.map((r) => keys.includes(n.id + '|' + r[0]) ? [r[0], r[1], 1].concat(r.length > 3 ? [r[3]] : []) : r) }));
+const eng = (profile, ledger, opts) => createEngine(Object.assign({ profile, ledger: ledger || [], now: NOW, nodes: UNV }, opts || {}));
+// 纳期等依据行 2026-12-25 已按官方全文核实。这里默认把它们改回“待核实”（UNV），两种情形都查；真实数据的情形见“真实数据”那一条
+const BASIS_KEYS = ['1-4|纳付期限和时效', '1-3|纳期（大阪市）', '1-3|交不起保险料时', '4-4|2026年度纳期限（大阪市）'];
+const setV = (nodes, keys, v) => nodes.map((n) => Object.assign({}, n, { rows: n.rows.map((r) => keys.includes(n.id + '|' + r[0]) ? [r[0], r[1], v].concat(r.length > 3 ? [r[3]] : []) : r) }));
+const UNV = setV(RAW, BASIS_KEYS, 0);
+const verified = (...keys) => setV(UNV, keys, 1);
 const ALL_BASIS = ['1-4|纳付期限和时效', '1-3|纳期（大阪市）', '4-4|2026年度纳期限（大阪市）'];
 const slot = (v, kind, period) => v.slots.find((s) => s.kind === kind && s.period === period);
 
@@ -77,9 +80,20 @@ test('过了期限：只有设置缴费记录之后才过期的、或用户自�
   assert.deepEqual(v4.overdue.map((s) => s.period), ['2026-09', '2026-10'], '期限（翌月末）在 10 月 1 日以后的两期');
 });
 
+test('真实数据：年金、国保、住民税的纳期已核实，页面给出日期和依据；提醒每一种只有下一期', () => {
+  const e = eng(SELF, [], { nodes: RAW, done: { '1-1': true } }), v = e.ledgerView();
+  assert.equal(slot(v, 'pension', '2026-11').due, '2027-01-04'); assert.equal(slot(v, 'health', '2026-11').due, '2026-11-30'); assert.equal(v.slots.find((s) => s.period === 'FY2026-4').due, '2027-02-01');
+  assert.ok(v.kinds.every((k) => k.verified));
+  const pay = e.reminders().filter((x) => x.tag === '缴费');
+  assert.deepEqual(pay.map((x) => x.mail.replace(/（.*/, '')).sort(), ['缴费期限：住民税', '缴费期限：医疗保险', '缴费期限：年金'].sort());
+  assert.ok(pay.every((x) => x.dl && /^https:\/\/www\.(nenkin\.go|city\.osaka\.lg)\.jp\//.test(x.src.url)));
+  // 不是大阪市的：国保和住民税不给日期
+  assert.deepEqual(eng(Object.assign({}, SELF, { city: 'other' }), [], { nodes: RAW, done: { '1-1': true } }).reminders().filter((x) => x.tag === '缴费').length, 1);
+});
+
 test('待核实的纳期不会从缴费记录、时间线、提醒、补救说明里漏出来（期数、月份、日期）', () => {
   const hidden = [];
-  for (const n of RAW) for (const r of n.rows) if (!r[2] && r[3] && LG.rules.some((x) => x.basis && x.basis.node === n.id && x.basis.row === r[0])) hidden.push(r[1]);
+  for (const n of UNV) for (const r of n.rows) if (!r[2] && r[3] && LG.rules.some((x) => x.basis && x.basis.node === n.id && x.basis.row === r[0])) hidden.push(r[1]);
   assert.ok(hidden.length >= 3);
   const toks = [...new Set(hidden.flatMap((t) => t.normalize('NFKC').match(/\d+年\d+月\d+日|\d+月末|\d+次|翌月末日|6月到翌年3月/g) || []))];
   assert.ok(toks.includes('2026年11月2日') && toks.includes('10次') && toks.includes('翌月末日'));

@@ -24,7 +24,7 @@ test('网页用的接口：全部节点、环节对照、事件种类、带汇�
   try {
     const nodes = (await s.call('GET', '/api/nodes?full=1')).body;
     assert.equal(nodes.length, require('../data/nodes.json').length);
-    const n32 = nodes.find((n) => n.id === '3-2');
+    const n32 = nodes.find((n) => n.id === '5-4');
     assert.equal(n32.pending, 1, '上线规则照样处理过'); assert.ok(Array.isArray(n32.steps) && typeof n32.cost === 'string' && n32.checked);
     const n11 = nodes.find((n) => n.id === '1-1');
     assert.deepEqual(Object.keys(n11.rows[0]), ['key', 'value', 'verified']); assert.ok(n11.links.length >= 1);

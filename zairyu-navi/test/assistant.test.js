@@ -356,10 +356,10 @@ test('提示词：第2轮修改（C 类范围、身份前提、默认条件、�
   assert.match(e.SYS, /不加“一般不是首选”“更推荐”这类工具结果里没有的评价/);
   assert.match(e.SYS, /4-9 的“转让账户”一行/);
   assert.match(e.SYS, /说明这是例子，不当作通则/);
-  // F 类引用的那一行要真在助手的知识里：不带数字，所以待核实也照常显示；刑罚数字待核实，按上线规则隐去
+  // F 类引用的那一行要真在助手的知识里：2026-12-25 对照 e-Gov 条文核实，刑罚写 2026年7月10日起加重后的数字
   const kb = e.kb();
-  assert.match(kb, /\n  - 【待核实】转让账户=[^\n]*是犯罪收益移转防止法禁止的犯罪/);
-  assert.doesNotMatch(kb, /100万日元以下罚金|500万日元以下罚金/);
+  assert.match(kb, /\n  - 转让账户=[^\n]*是犯罪收益移转防止法禁止的犯罪/);
+  assert.match(kb, /\n  - 转让账户的刑罚=2026年7月10日起刑罚加重：3年以下拘禁刑或500万日元以下罚金/); assert.doesNotMatch(kb.match(/\n  - 转让账户的刑罚=[^\n]*/)[0], /100万日元以下罚金/, '旧的刑罚不能再出现');
   assert.ok(e.NODES.find((n) => n.id === '4-9').src.some((x) => /^https:\/\/www\.(npa|fsa)\.go\.jp\//.test(x[1])), '转让账户要有警察厅或金融厅的出处');
 });
 
@@ -529,7 +529,7 @@ test('缴费记录：record_payment 只记用户说了日期的一期（不收�
   await execTool('update_profile', { status: 'work', arrive: '2020-04-01', addr: '2020-04-03', ins: false, age: true, city: 'osaka-shi', jumin: 'normal' }, ctx);
   assert.equal((await ctx.store.getUser(ctx.user.id)).profile.ledgerOn, '2026-12-07', '第一次设置的日子由服务器记');
   const r = await execTool('record_payment', { kind: 'pension', period: '2026-10', paidOn: '2026-10-20', method: 'conbini' }, ctx);
-  assert.match(r.recorded, /国民年金（自己交） 2026年10月份/); assert.match(r.onTime, /不知道/);
+  assert.match(r.recorded, /国民年金（自己交） 2026年10月份/); assert.match(r.onTime, /期限当天或之前/, '10月份的期限是11月30日（1-4 已核实）');
   await ctx.store.upsertLedger(ctx.user.id, { kind: 'pension', period: '2026-11', via: 'self', due: '2026-12-31', dueSrc: 'user', receipt: '蓝色文件夹' });
   assert.match((await execTool('record_payment', { kind: 'pension', period: '2026-11', paidOn: '2026-12-05' }, ctx)).onTime, /期限当天或之前/);
   const it = await ctx.store.getLedger(ctx.user.id, 'pension', '2026-11');

@@ -40,9 +40,9 @@ test('记一期：要登录；缴纳日不晚于今天；按期与否由服务�
     const u = await s.newUser(), other = await s.newUser(), L = (k, p) => `/api/users/${u.id}/ledger/${k}/${p}`;
     assert.equal((await s.call('PUT', L('pension', '2026-10'), { via: 'self', paidOn: '2026-11-20' })).status, 401);
     assert.equal((await s.call('PUT', L('pension', '2026-10'), { via: 'self', paidOn: '2026-11-20' }, other.token)).status, 401);
-    // 期限待核实、没填：按期与否不知道
+    // 没填期限：按已核实的资料算（10月份的期限是11月30日），按期
     const a = await s.call('PUT', L('pension', '2026-10'), { via: 'self', paidOn: '2026-11-20', method: 'conbini', receipt: '蓝色文件夹' }, u.token);
-    assert.equal(a.status, 200, JSON.stringify(a.body)); assert.equal(a.body.item.onTime, 'unknown'); assert.equal(a.body.item.receipt, '蓝色文件夹');
+    assert.equal(a.status, 200, JSON.stringify(a.body)); assert.equal(a.body.item.onTime, 'yes'); assert.equal(a.body.item.receipt, '蓝色文件夹');
     // 先照缴款单填期限，再记缴纳日：期限留着，按它算按期
     assert.equal((await s.call('PUT', L('pension', '2026-11'), { via: 'self', due: '2026-12-31' }, u.token)).status, 200);
     const b = await s.call('PUT', L('pension', '2026-11'), { via: 'self', paidOn: '2026-12-05' }, u.token);

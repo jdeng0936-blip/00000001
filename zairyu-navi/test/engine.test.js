@@ -145,14 +145,15 @@ test('上线规则 2：待核实超过一半的节点显示“资料整理中”
   const raw = require('../data/nodes.json'), e = eng({});
   const expect = raw.filter((n) => n.rows.filter((r) => !r[2]).length * 2 > n.rows.length).map((n) => n.id);
   assert.deepEqual(e.NODES.filter((n) => n.pending).map((n) => n.id), expect);
-  // PART 3 新加的节点没有核对过的，上线时都是资料整理中（负责人已接受，见 docs/content-drafts/README.md 第 3 节）；6-1、6-3 2026-12-25 按能打开的官方全文核对过（docs/handoff/spot-check-2026-12-25.md）
-  assert.deepEqual(expect, ['3-2', '4-11', '4-12', '5-4', '5-5', '6-2', '6-4', '6-5', '6-6', '6-7'], '变了要同步 docs/compliance-review.md 第二节');
+  // PART 3 新加的节点没有核对过的，上线时都是资料整理中（负责人已接受，见 docs/content-drafts/README.md 第 3 节）；其余的 2026-12-25 按能打开的官方全文核对过（docs/handoff/spot-check-2026-12-25.md、spot-check-2026-12-25-2.md）
+  assert.deepEqual(expect, ['5-4'], '变了要同步 docs/compliance-review.md 第二节');
   for (const n of e.NODES.filter((x) => x.pending)) {
     assert.deepEqual(n.rows, []); assert.equal(n.cost, '资料整理中'); assert.equal(n.time, '资料整理中'); assert.ok(n.src.length > 0, '要给官方链接');
     assert.deepEqual(n.steps, ['资料整理中：步骤还没对照官方页面核实，请看官方链接'], n.id + ' 的步骤也不显示（3-2 的步骤曾经带着待核实行里的考场和预约规则）');
   }
-  assert.ok(!/驾校费用待调研/.test(e.kb()), '助手的知识里也不带资料整理中节点的数据');
-  assert.ok(!/网上完全预约/.test(e.kb()), '助手的知识里也不带资料整理中节点的步骤');
+  assert.ok(!/335日|4个月至6个月/.test(e.kb()), '助手的知识里也不带资料整理中节点的数据');
+  assert.ok(!/备齐“永驻材料准备”/.test(e.kb()), '助手的知识里也不带资料整理中节点的步骤');
+  assert.ok(!raw.some((n) => /待调研/.test(n.cost + n.time)), '不给用户看内部用语');
 });
 
 test('配偶身份：永驻体检按婚姻3年加在留1年算（2027年3月31日以前申请），并写明2027年4月起的年数', () => {
@@ -656,13 +657,13 @@ test('PART 3：新节点的数据（官方链接、4-9 的脱退一时金、5-1 
   // 资料整理中的节点也要给官方链接
   for (const n of e.NODES.filter((x) => x.pending)) assert.ok(n.src.some((s) => /^https:\/\//.test(s[1])), n.id);
   for (const id of ['5-4', '5-5', '6-1', '6-2', '6-3', '6-4', '6-5', '6-6', '6-7']) assert.ok(ids.has(id), id);
-  // 4-9：“上限8年”和“公布后4年以内”分开写；15 行里 7 行待核实，不超过一半
+  // 4-9：“上限8年”写明还没有实施、现在仍是60个月；15 行都已核实
   const r49 = raw.find((n) => n.id === '4-9');
   const cap = r49.rows.find((r) => /上限/.test(r[0]) && /8年/.test(r[0]));
-  assert.ok(cap); assert.doesNotMatch(cap[1], /公布后4年以内/);
+  assert.ok(cap); assert.match(cap[1], /还没有实施/); assert.match(cap[1], /最高仍是60个月/);
   assert.match(r49.rows.find((r) => r[0] === '再入国许可期间不支付脱退一时金')[1], /公布后4年以内/);
   assert.ok(!r49.rows.some((r) => r[0] === '上限提高到8年、再入国许可期间不支付'), '旧的一行已经换掉');
-  assert.equal(r49.rows.length, 15); assert.equal(r49.rows.filter((r) => !r[2]).length, 7);
+  assert.equal(r49.rows.length, 15); assert.equal(r49.rows.filter((r) => !r[2]).length, 0);
   // 5-1 迟交的评价：照指南原文写“原则上”（2026-12-25 读过原文，以前只有摘录，写得太轻），永驻时间线的“可能打断”里照原话，不说重新起算
   const late = raw.find((n) => n.id === '5-1').rows.find((r) => r[0] === '迟交的评价');
   assert.equal(late[2], 0); assert.match(late[1], /即使申请时已经补交，原则上也会受到不利评价/); assert.match(late[1], /没有写迟交几天/);

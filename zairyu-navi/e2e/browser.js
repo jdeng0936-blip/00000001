@@ -96,10 +96,9 @@ async function step(name, fn) {
     await go('#route');
     // 要点点到哪个任务才读（不随首页下载）：等读出来再看
     const detail = async (id) => { await p.evaluate((x) => { SEL = x; renderRoute(); }, id); await p.waitForFunction((x) => !!nodeOf(x).rows && !/正在读取要点/.test(document.getElementById('detail').textContent), id, { timeout: 5000 }); return p.evaluate(() => document.getElementById('detail').textContent); };
-    const d = await p.evaluate(() => { SEL = '3-2'; renderRoute(); const el = document.getElementById('detail'); return { text: el.textContent, links: el.querySelectorAll('.src a').length, open: el.querySelector('details').open }; });
+    const d = await p.evaluate(() => { SEL = '5-4'; renderRoute(); const el = document.getElementById('detail'); return { text: el.textContent, links: el.querySelectorAll('.src a').length, open: el.querySelector('details').open }; });
     assert.match(d.text, /资料整理中/); assert.ok(d.links > 0, '要给官方链接'); assert.ok(d.open, '依据默认展开');
-    assert.ok(!/驾校费用待调研|1,900日元/.test(d.text), '不显示待核实的费用和要点');
-    assert.ok(!/完全预约|光明池参加学科考试/.test(d.text), '步骤也不显示（步骤里曾经带着待核实行的考场和预约规则）');
+    assert.ok(!/335|4个月至6个月/.test(d.text), '不显示待核实的要点和用时'); assert.ok(!/备齐“永驻材料准备”/.test(d.text), '步骤也不显示');
     assert.match(d.text, /核对日期：2026年11月24日/, '核对日期按节点显示');
     const d53 = await detail('5-3');
     assert.ok(!/2027年4月1日/.test(d53), '5-3 施行日没核实：概要、要点、依据标题里都不显示日期');

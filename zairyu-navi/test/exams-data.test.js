@@ -36,8 +36,9 @@ test('格式：每个考试、学法、资源都有官方链接；行是 [行名
   for (const r of D.resources) { assert.ok([0, 1].includes(r.v) && SRC(r.src) && r.title && r.text, r.id); assert.ok(['class', 'material', 'search'].includes(r.kind)); }
 });
 
-test('核实：现在全部待核实（v=0，要人打开官方页面核对后才改成 1）；下次复核日期没过', () => {
-  for (const x of D.exams.concat(D.routes)) for (const r of x.rows) assert.equal(r[2], 0, x.id + ' ' + r[0] + '：没有人工核对过，不能是 1');
+test('核实：已核实（v=1）的只有和 nodes.json 里已核实的行一字不差的（2026-12-25 按官方全文核对）；下次复核日期没过', () => {
+  for (const x of D.exams.concat(D.routes)) for (const r of x.rows) if (r[2]) assert.ok(NODES.some((n) => n.rows.some((y) => y[2] === 1 && y[1] === r[1])), x.id + ' ' + r[0] + '：nodes.json 里没有同样文字的已核实的行，不能是 1');
+  assert.deepEqual(D.exams.concat(D.routes).flatMap((x) => x.rows.filter((r) => r[2]).map((r) => x.id + ' ' + r[0])), ['local 大阪市的识字・日语教室', 'local 时间和等位', 'local 初学者课程', 'nintei 制度', 'nintei 告示机关的过渡期']);
   for (const r of D.resources) assert.equal(r.v, 0);
   const today = process.env.EXAMS_REVIEW_ON || new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
   assert.ok(D.nextReviewOn >= today, 'data/exams.json 的下次复核日期（' + D.nextReviewOn + '）已过，请重新核对考试日程和费用后改日期');
@@ -70,7 +71,6 @@ test('合规：不写民间学校的名字、没有保证类用语、不把某�
   // 节点 4-11、4-12 的概要不写待核实的内容（review 15）
   for (const id of ['4-11', '4-12']) {
     const n = NODES.find((x) => x.id === id);
-    assert.ok(n.rows.every((r) => r[2] === 0), id + ' 全部待核实（资料整理中）');
     assert.doesNotMatch(n.sum, /[0-9０-９]|B1|永住|积分|特定技能/, id + ' 概要不复述待核实的内容：' + n.sum);
     assert.ok(n.src.every((s) => /^https:\/\//.test(s[1])));
     assert.equal(typeof n.ja, 'string');
@@ -82,7 +82,7 @@ test('loadExams：按上线规则处理（法定行待核实又有数字的隐�
   const X = createEngine({}).examData();
   const nintei = X.routes.find((r) => r.id === 'nintei');
   const r = nintei.rows.find((x) => x[0] === '告示机关的过渡期');
-  assert.match(r[1], /^待核实：/); assert.doesNotMatch(r[1], /\d/);
-  assert.equal(nintei.unverified, 3); assert.equal(nintei.verifiedN, 0);
+  assert.match(r[1], /2029年3月31日/, '已核实的照原文显示');
+  assert.equal(nintei.unverified, 1); assert.equal(nintei.verifiedN, 2);
   assert.match(D.routes.find((x) => x.id === 'nintei').rows[2][1], /2029年3月31日/, '原始数据不变');
 });

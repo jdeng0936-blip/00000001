@@ -90,16 +90,19 @@ test('还没想好：对比只列资料写的条件，不说哪条更好；一�
     const states = new Set(r.cells.map((c) => !!c.pending));
     assert.equal(states.size, 1, r.topic + '：两边要是同一种状态（都有资料，或都是资料整理中）');
   }
-  // 入籍（5-5）还没有资料：永住和入籍那一行两边都是概要
+  // 永住和入籍那一行：两边都有已核实的资料；入籍写的是法律条文的年数，同一格里要写明审查时要求的可能更长
   const prNat = R.compare.rows.find((r) => r.cells.some((c) => c.goal === 'nat'));
-  assert.ok(prNat.cells.every((c) => c.pending));
-  assert.ok(prNat.cells.find((c) => c.goal === 'pr').text.includes('资料整理中'));
+  assert.ok(prNat.cells.every((c) => !c.pending));
+  assert.match(prNat.cells.find((c) => c.goal === 'nat').text, /审查时要求的年数可能更长，申请前请先问管辖的法务局/);
+  // 5-5 超过一半待核实时：两边都只给概要
+  const un = require('../data/nodes.json').map((n) => n.id === '5-5' ? Object.assign({}, n, { rows: n.rows.map((r) => [r[0], r[1], 0].concat(r.length > 3 ? [r[3]] : [])) }) : n);
+  const p2 = at(NOW, PERSONAS.spouse_jp, { nodes: un }).roadmap().compare.rows.find((r) => r.cells.some((c) => c.goal === 'nat'));
+  assert.ok(p2.cells.every((c) => c.pending && c.text.includes('资料整理中')));
 });
 
-test('入籍、回国、长期工作：各自给出对应的资料；入籍的资料（5-5）还在整理时标资料整理中', () => {
+test('入籍、回国、长期工作：各自给出对应的资料；入籍的资料是 5-5', () => {
   const n = at(NOW, PERSONAS.in_china).roadmap();
-  // PART 3 加了 5-5：节点存在，待核实超过一半时是资料整理中（只给概要和官方链接）
-  assert.equal(n.goal, 'nat'); assert.ok(n.nodes.some((x) => x.id === '5-5' && x.pending));
+  assert.equal(n.goal, 'nat'); assert.ok(n.nodes.some((x) => x.id === '5-5' && !x.pending));
   assert.ok(!n.nodes.some((x) => x.id === null), '节点有了就不再放占位');
   assert.ok(n.facts.some((f) => f.node === '5-1'), '对照写出永住的在留年数');
   const r = at(NOW, PERSONAS.family).roadmap();

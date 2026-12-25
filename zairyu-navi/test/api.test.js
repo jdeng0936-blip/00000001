@@ -37,7 +37,7 @@ test('健康检查和节点列表', async () => {
   assert.ok(n.rows.every((r) => typeof r.verified === 'boolean'));
   assert.equal((await call('GET', '/api/nodes/9-9')).status, 404);
   // 上线规则：资料整理中的节点不给要点、费用、用时，只给官方链接；待核实的期限不带数字
-  const p = (await call('GET', '/api/nodes/3-2')).body;
+  const p = (await call('GET', '/api/nodes/5-4')).body;
   assert.equal(p.pending, 1); assert.deepEqual(p.rows, []); assert.equal(p.cost, '资料整理中'); assert.ok(p.src.length > 0);
   const pen = (await call('GET', '/api/nodes/4-1')).body.rows.find((r) => r.key === '可以开始申请的时期');
   assert.equal(pen.verified, false); assert.doesNotMatch(pen.value, /[0-9]/);

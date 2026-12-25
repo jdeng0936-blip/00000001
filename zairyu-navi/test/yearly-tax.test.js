@@ -385,7 +385,7 @@ test('排着的时候误标 4-5 完成、邮件作废以后又取消（或把日
 test('确定申告的说明：预扣所得税的条件、发工资的一方不预扣的情形都写上，说明不全、另外可能要申报住民税；住民税的邮件不说“标完成就不提醒”', async () => {
   const s = await start('2027-03-08');
   try {
-    const u = await s.user({ ins: false }), [[, body]] = await s.days(u, '2027-03-08', '2027-03-08');
+    const u = await s.user({ ins: false, age: false, city: 'other' }), [[, body]] = await s.days(u, '2027-03-08', '2027-03-08'); // 不带年金、国保的缴费提醒
     assert.match(body, /只有一处工资、而且工资全部要预扣所得税的，工资和退职以外的所得合计超过20万日元/);
     assert.match(body, /没有预扣义务、工资里不预扣所得税的（例如有些在日外国使领馆的职员、家事使用人）/); assert.match(body, /只列了常见的几种/);
     assert.match(body, /不用做所得税的确定申告/); assert.match(body, /做住民税的申报.*市区町村/); assert.match(body, /shinkoku-nagare\.htm/);

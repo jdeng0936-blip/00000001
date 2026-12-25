@@ -25,7 +25,7 @@
 | 2-3 银行卡 | locked | locked | locked | locked | locked | locked |
 | 2-4 信用卡 | locked | locked | locked | locked | locked | locked |
 | 3-1 外免切替 | na | na | na | na | na | locked |
-| 3-2 上驾校（可选） | locked 整理中 | locked 整理中 | locked 整理中 | locked 整理中 | locked 整理中 | locked 整理中 |
+| 3-2 上驾校（可选） | locked | locked | locked | locked | locked | locked |
 | 4-1 在留期间更新 | todo | todo | todo | todo | todo | locked |
 | 4-2 工作、学校、婚姻变动后向入管申报 | todo | todo | todo | todo | todo | locked |
 | 4-3 高度人才自测 | todo | todo | na | na | na | locked |
@@ -36,20 +36,20 @@
 | 4-8 孩子上学和儿童手当 | todo | todo | todo | todo | todo | locked |
 | 4-9 回国和长期离开日本 | todo | todo | todo | todo | todo | locked |
 | 4-10 保育所申请 | todo | todo | todo | todo | todo | locked |
-| 4-11 日语考试和在留手续 | ref 整理中 | ref 整理中 | ref 整理中 | ref 整理中 | ref 整理中 | ref 整理中 |
-| 4-12 学日语：地域的日语教室和公开教材 | ref 整理中 | ref 整理中 | ref 整理中 | ref 整理中 | ref 整理中 | ref 整理中 |
+| 4-11 日语考试和在留手续 | ref | ref | ref | ref | ref | ref |
+| 4-12 学日语：地域的日语教室和公开教材 | ref | ref | ref | ref | ref | ref |
 | 5-1 永驻条件自查 | todo | todo | na | na | na | locked |
 | 5-2 永驻材料准备 | todo | todo | na | na | na | locked |
 | 5-3 永驻的维持 | locked | locked | locked | locked | locked | locked |
 | 5-4 永住申请的递交和审查 | todo 整理中 | todo 整理中 | na | na | na | locked 整理中 |
-| 5-5 入籍（帰化）和永住的区别 | ref 整理中 | ref 整理中 | ref 整理中 | na | na | locked 整理中 |
+| 5-5 入籍（帰化）和永住的区别 | ref | ref | ref | na | na | locked |
 | 6-1 失业和离职以后 | ref | ref | ref | ref | ref | locked |
-| 6-2 离婚和配偶去世以后 | na | na | ref 整理中 | na | ref 整理中 | locked 整理中 |
+| 6-2 离婚和配偶去世以后 | na | na | ref | na | ref | locked |
 | 6-3 在留期限快到了、已经过了 | ref | ref | ref | ref | ref | locked |
-| 6-4 交通事故 | ref 整理中 | ref 整理中 | ref 整理中 | ref 整理中 | ref 整理中 | locked 整理中 |
-| 6-5 接父母和家人来日本 | ref 整理中 | ref 整理中 | ref 整理中 | ref 整理中 | ref 整理中 | ref 整理中 |
-| 6-6 买房和住宅贷款 | ref 整理中 | ref 整理中 | ref 整理中 | ref 整理中 | ref 整理中 | locked 整理中 |
-| 6-7 养老：日本的年金和回中国以后 | ref 整理中 | ref 整理中 | ref 整理中 | ref 整理中 | ref 整理中 | locked 整理中 |
+| 6-4 交通事故 | ref | ref | ref | ref | ref | locked |
+| 6-5 接父母和家人来日本 | ref | ref | ref | ref | ref | ref |
+| 6-6 买房和住宅贷款 | ref | ref | ref | ref | ref | locked |
+| 6-7 养老：日本的年金和回中国以后 | ref | ref | ref | ref | ref | locked |
 <!-- persona-matrix:end -->
 
 ## 二、路线概要（每个人物）
@@ -63,8 +63,8 @@
 | 技人国 | 技术·人文知识·国际业务；永住（不换国籍，长期住在日本） | 1-1 住民登记 | 5-1、5-2、5-3、5-4（整理中）、4-3 | 在留年数、按期缴纳税和社保、出国的次数和天数、14天内的申报、日语、永驻的任务 | city、jumin、ins |
 | 日本人配偶 | 日本人或永住者的配偶；还没想好 | 1-1 住民登记 | — | 住民登记、在留期间更新、工作、学校、婚姻变动后向入管申报、住民税和扶养扣除 | city、jumin、ins |
 | 经营管理 | 经营·管理；长期在日本工作 | 1-1 住民登记 | 4-1、4-2、4-4、4-5、6-1 | 在留期间更新、工作、学校、婚姻变动后向入管申报、住民税和扶养扣除、年末调整和确定申告、住民登记 | city、jumin、ins |
-| 家族滞在 | 家族滞在；几年后回国 | 1-1 住民登记 | 4-9、6-7（整理中） | 回国和长期离开日本、住民登记、国民健康保险、国民年金、在留期间更新、工作、学校、婚姻变动后向入管申报 | city、jumin、ins |
-| 在中国准备来日 | 尚无签证（人在中国）；入籍（取得日本国籍） | 0-1 旅游签（短期滞在） | 5-5（整理中） | 先完成第0关、入籍（帰化）和永住的区别、住民登记、国民健康保险、国民年金、在留期间更新 | 没有在留卡，不适用 |
+| 家族滞在 | 家族滞在；几年后回国 | 1-1 住民登记 | 4-9、6-7 | 回国和长期离开日本、住民登记、国民健康保险、国民年金、在留期间更新、工作、学校、婚姻变动后向入管申报 | city、jumin、ins |
+| 在中国准备来日 | 尚无签证（人在中国）；入籍（取得日本国籍） | 0-1 旅游签（短期滞在） | 5-5 | 先完成第0关、入籍（帰化）和永住的区别、住民登记、国民健康保险、国民年金、在留期间更新 | 没有在留卡，不适用 |
 <!-- persona-journey:end -->
 
 ## 三、逐个人物走一遍

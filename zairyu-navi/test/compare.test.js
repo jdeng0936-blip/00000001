@@ -77,7 +77,7 @@ test('回国、长期工作、永住、入籍：一行里只要有一个打算�
     }
     const ch = v.options.map((o) => o.cells.china.text);
     assert.ok(ch.every((t) => t === ch[0]), '四个打算的清单一样，不引导');
-    assert.equal(v.options[3].flags.pending, true, '入籍（5-5 资料整理中）标资料整理中');
+    assert.equal(v.options[3].flags.pending, false, '入籍（5-5）2026-12-25 核对过，不再是资料整理中');
   }
 });
 
@@ -190,7 +190,7 @@ test('到永住的几条路：只有和现在身份对应的那一条有按你�
   assert.equal(cur.length, 1);
   assert.equal(cur[0].cells.time.basis, 'user'); assert.match(cur[0].cells.time.text, /按你填的日期和已核实的年数条件算/);
   for (const o of v.options.filter((x) => !x.flags.current)) assert.notEqual(o.cells.time.basis, 'user');
-  assert.match(v.options[0].cells.china.text, /资料整理中，请看官方链接/, '5-5 资料整理中，只给概要和链接');
+  assert.doesNotMatch(v.options[0].cells.china.text, /资料整理中/);
 });
 
 test('读数：只读资料原文里写着的数', () => {
