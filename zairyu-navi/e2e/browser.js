@@ -652,7 +652,7 @@ async function step(name, fn) {
     const jk = await lx.evaluate(() => { const li = [...document.querySelectorAll('.lg-kind[data-kind="health"] li')].find((x) => x.querySelector('[data-k^="lg-skip-"]')); return li.querySelector('[data-k^="lg-skip-"]').getAttribute('data-k').replace('lg-skip-', ''); });
     assert.ok(await lx.locator('[data-k="lg-due-' + jk + '"]').count(), '有日期的期也能照缴款单改');
     await lx.click('[data-k="lg-skip-' + jk + '"]'); await lx.selectOption('#lg-f-skip', 'none'); await lx.click('[data-k="lg-f-skip-save"]');
-    await lx.waitForFunction((k) => { const li = document.querySelector('[data-slot="' + k + '"]'); return li && /不是对象/.test(li.textContent) && !li.querySelector('[data-k^="lg-skip-"]'); }, jk, { timeout: 5000 });
+    await lx.waitForFunction((k) => { const li = document.querySelector('[data-slot="' + k + '"]'); return li && /不用交/.test(li.querySelector('.tag').textContent) && !li.querySelector('[data-k^="lg-skip-"]'); }, jk, { timeout: 5000 });
     await lx.waitForFunction(() => document.activeElement && document.activeElement !== document.body, null, { timeout: 5000 }); // 保存以后焦点不能掉到页面开头
     await lx.click('.lg-kind[data-kind="health"] .lg-past summary'); await lx.click('[data-k="lg-undo-' + jk + '"]');
     await lx.waitForFunction((k) => { const li = document.querySelector('[data-slot="' + k + '"]'); return li && !!li.querySelector('[data-k^="lg-skip-"]'); }, jk, { timeout: 5000 });
@@ -660,10 +660,16 @@ async function step(name, fn) {
     await lx.click('[data-k="lg-skip-' + jk + '"]'); await lx.focus('[data-k="lg-f-cancel"]'); await lx.keyboard.press('Enter');
     assert.equal(await lx.evaluate(() => document.activeElement.getAttribute('data-k')), 'lg-skip-' + jk);
     // 改这三个回答：换成由配偶扶养（从今天起），年金和国保不再列以后的期；再说以前选错了，全部改回来
-    await lx.click('[data-k="lg-setup-edit"]'); assert.equal(await lx.isChecked('#lg-ins-self'), true, '预先选好现在的回答'); assert.equal(await lx.inputValue('#lg-from'), isoDay(0));
-    await lx.check('#lg-ins-spouse'); await lx.click('[data-k="lg-setup-save"]');
+    await lx.click('[data-k="lg-setup-edit"]'); assert.equal(await lx.isChecked('#lg-ins-self'), true, '预先选好现在的回答'); assert.equal(await lx.isVisible('#lg-whybox'), false, '没改以前答过的，不问为什么');
+    await lx.click('[data-k="lg-setup-save"]'); assert.match(await lx.innerText('#lg-setup-msg'), /都没有改/);
+    await lx.check('#lg-ins-spouse'); await lx.click('[data-k="lg-setup-save"]'); assert.match(await lx.innerText('#lg-setup-msg'), /请选从哪天起变的/, '不猜日期');
+    await lx.fill('#lg-from', isoDay(-1)); await lx.click('[data-k="lg-setup-save"]');
     await lx.waitForFunction(() => /由配偶的公司保险扶养/.test(document.getElementById('lg-body').textContent) && !document.getElementById('lg-setup-card'), null, { timeout: 8000 });
-    await lx.click('[data-k="lg-setup-edit"]'); await lx.check('#lg-ins-self'); await lx.check('#lg-why-all'); await lx.click('[data-k="lg-setup-save"]');
+    // 以前的变化列出来：改日期，再去掉；再把回答改回来（以前就是这样）
+    await lx.click('[data-k="lg-setup-edit"]'); assert.match(await lx.innerText('#lg-hist'), /年金和医保：.*以前是“自己交国民年金和国民健康保险”/);
+    await lx.click('[data-k="lg-hedit-insBy/' + isoDay(-1) + '"]'); await lx.fill('#lg-h-insBy-' + isoDay(-1), isoDay(-2)); await lx.click('[data-k="lg-hsave-insBy/' + isoDay(-1) + '"]');
+    await lx.waitForSelector('[data-k="lg-hdel-insBy/' + isoDay(-2) + '"]', { timeout: 8000 });
+    await lx.check('#lg-ins-self'); await lx.check('#lg-why-all'); assert.equal(await lx.isVisible('#lg-from'), false); await lx.click('[data-k="lg-setup-save"]');
     await lx.waitForFunction((k) => !document.getElementById('lg-setup-card') && !!document.querySelector('[data-slot="' + k + '"] [data-k^="lg-skip-"]'), jk, { timeout: 8000 });
     const u2 = await json(`/api/users/${la.id}`, { headers: lh }); assert.deepEqual([u2.profile.insBy, u2.profile.ins, u2.profile.ledgerHist], ['self', false, []]);
     // 我交了：收据写了号码，服务器拒绝，说明原样显示，输入留着

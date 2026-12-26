@@ -130,7 +130,12 @@ const PROFILE_LABELS = { status: '身份', entry: '入境日', addr: '定下住�
   setup: '开始的问题', lifeGoal: '长期打算', goalYears: '打算几年后回国', spouseKind: '配偶（类别）', kids: '孩子在哪里', parents: '想不想接父母来', job: '工作', cond: '积分条件', condOn: '积分条件填写日', city: '住在哪个市', jumin: '住民税怎么交', ledgerOn: '缴费记录的设置日', insBy: '年金和医保怎么交', ledgerFrom: '从哪天起变的' };
 // 改概况：校验 + 统一后处理（长期打算和永驻目标对齐、积分条件的填写日），和接口用同一套（validate.finishProfilePatch）
 const jstIso = (now) => { const t = now != null ? new Date(now) : new Date(); const ms = isNaN(t.getTime()) ? Date.now() : t.getTime(); return new Date(ms + 9 * 3600 * 1000).toISOString().slice(0, 10); };
-const profilePatchOf = (input, u, ctx) => finishProfilePatch(validateProfilePatch(input), u.profile, jstIso(ctx.now), { explicit: true });
+const profilePatchOf = (input, u, ctx) => {
+  if (input && Object.hasOwn(input, 'ledgerFix')) throw new Error('改以前某一次变化的日期，请用户在“缴费记录”页点“改这三个回答”');
+  const p = finishProfilePatch(validateProfilePatch(input), u.profile, jstIso(ctx.now), { explicit: true });
+  if (input && input.ledgerFrom && !['insBy', 'ins', 'age', 'city', 'jumin'].some((k) => Object.hasOwn(p, k) && p[k] !== u.profile[k])) throw new Error('这几项的回答没有变，没有改动。要改以前某一次变化的日期，请用户在“缴费记录”页点“改这三个回答”');
+  return p;
+};
 const hasThirdParty = (messages) => (messages || []).some((m) => m && m.role === 'assistant' && Array.isArray(m.content) && m.content.some((b) => b && b.type === 'tool_use' && THIRD_PARTY_TOOLS.has(b.name)));
 // ---- 文书准备的工具共用 ----
 const NO_FORM = '没有这份表格；文书准备里只有 list_forms 列出的几份';

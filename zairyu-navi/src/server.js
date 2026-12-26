@@ -366,7 +366,7 @@ function createApp(opts) {
   // ---- 缴费记录的校验 ----
   // 一期的内容：{ via, paidOn?, due?, method?, receipt?, onTime? }。paidOn 不晚于今天；有缴纳日时按期与否由服务器算（用期限：你照缴款单填的，或按已核实的资料算的），
   // 没有缴纳日时 onTime 才由用户说（补记）。receipt 只写收据放在哪里：60 字以内，过敏感检查，不收 7 位以上连着的数字。
-  const LEDGER_KEYS = new Set(['via', 'paidOn', 'due', 'method', 'receipt', 'onTime']);
+  const LEDGER_KEYS = new Set(['via', 'paidOn', 'due', 'method', 'receipt', 'onTime', 'fresh']);
   const LEDGER_VIA = ['self', 'company', 'exempt', 'none'], LEDGER_METHOD = ['furikae', 'conbini', 'bank', 'card', 'app', 'window', 'other'], ON_TIME = ['yes', 'late', 'unknown'];
   // 7 位以上的数字：汉字数字（〇一二…九、零）换成数字，数字之间的空格、标点和符号（/ _ | 等，不论几个）都去掉再数；字母和汉字不算分隔
   const KANJI_DIGIT = { '〇': '0', '零': '0', '一': '1', '二': '2', '三': '3', '四': '4', '五': '5', '六': '6', '七': '7', '八': '8', '九': '9' };
@@ -387,6 +387,8 @@ function createApp(opts) {
     }
     if (b.onTime != null && (b.paidOn != null || !ON_TIME.includes(b.onTime))) throw new HttpError(422, b.paidOn != null ? '有缴纳日时，按期与否由服务器按期限算，不用填 onTime' : 'onTime 须为 yes、late、unknown');
     const had = await store.getLedger(u.id, kind, period);
+    // “添加一期”（fresh）：已经记过缴纳、公司扣或不用交的，不盖掉
+    if (b.fresh === true && had && (had.paidOn || had.onTime || had.via !== 'self')) throw new HttpError(409, '这一期已经记过了，没有改动。要改的话，请在那一期点“改”或“恢复成要交的”');
     // 没传 due 时，留着以前照缴款单填的期限。标成“不用交”（none、exempt）和从那里改回来时，方式和收据没传的也留着：点错了能回到原来的样子
     const due = Object.hasOwn(b, 'due') ? (b.due || null) : (had && had.dueSrc === 'user' ? had.due : null), off = (v) => v === 'none' || v === 'exempt';
     const keep = had && (off(b.via) || off(had.via)), kept = (k) => (Object.hasOwn(b, k) ? b[k] : keep ? had[k] : null);

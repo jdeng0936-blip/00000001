@@ -583,8 +583,9 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
       if(n!==refreshN)return;
       PLAN=r[0];VIEW=r[0].view;REM=r[1];ADV=r[2];PRC=r[3];CITYD=r[4];
       renderRoute();renderAdvice();renderRem();renderPR();renderCity();if($("drawer").classList.contains("on"))chips();
-      if($("v-goal").classList.contains("on"))loadRoad();if($("ys").open)loadYear();if($("v-ledger").classList.contains("on"))withLedger(function(){ZLedger.load()});if($("v-exams").classList.contains("on"))withExams();
-      return loadOptions();
+      if($("v-goal").classList.contains("on"))loadRoad();if($("ys").open)loadYear();var lg=$("v-ledger").classList.contains("on")?new Promise(function(ok){withLedger(function(){Promise.resolve(ZLedger.load()).then(ok,ok)});setTimeout(ok,8000)}):null; // 缴费记录重画完才算读完（保存以后的焦点和说明不会被盖掉）
+      if($("v-exams").classList.contains("on"))withExams();
+      return Promise.all([loadOptions(),lg]);
     }).catch(function(e){if(n===refreshN)toast("有些内容没有读出来："+why(e))});
   }
   // 不随账号变的资料：节点、环节和服务商类别的对照、事件种类

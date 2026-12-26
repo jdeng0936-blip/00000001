@@ -57,6 +57,8 @@ function validateProfilePatch(body) {
     else if (Object.hasOwn(ENUMS, k)) { if (!ENUMS[k].includes(v)) throw new HttpError(422, k + ' 须为 ' + ENUMS[k].filter(Boolean).join('、') + ' 之一或空'); out[k] = v; }
     // 缴费记录的设置从哪天起变了：'all' 是以前选错了、全部按新的算；不传就是今天。只在 PATCH /profile 里用，不存
     else if (k === 'ledgerFrom') { if (v !== 'all' && !isDate(v)) throw new HttpError(422, 'ledgerFrom 须为 all 或 YYYY-MM-DD'); out.ledgerFrom = v; }
+    // 改以前某一次变化的日期，或去掉它（date 是 null）。也只在 PATCH /profile 里用
+    else if (k === 'ledgerFix') { if (!v || typeof v !== 'object' || !LEDGER_SET.includes(v.k) || !isDate(v.to) || v.date !== null && !isDate(v.date)) throw new HttpError(422, 'ledgerFix 须为 { k, to, date }'); out.ledgerFix = { k: v.k, to: v.to, date: v.date }; }
     else if (k === 'ledgerHist') continue; // 服务器自己记的（finishProfilePatch），网页整份带回来的不用
     else if (k === 'cond') out.cond = validateCond(v);
     else if (Object.hasOwn(ARRAY_ENUMS, k)) out[k] = validateArrayEnum(k, v);
@@ -99,37 +101,47 @@ function validateCond(v) {
 // ledgerHist：[{ k, v, to, on }]：k 这一项在 to 那天以前是 v；on 是哪天改的。每一项各记各的：先报离职、再补报更早的搬家，互不影响。
 const LEDGER_SET = ['insBy', 'age', 'city', 'jumin'], LEDGER_HIST_MAX = 40;
 const nextDay = (d) => new Date(Date.parse(d + 'T00:00:00Z') + 864e5).toISOString().slice(0, 10);
-// patch：已经对齐过 ins、insBy 的改动；from：从哪天起（没传是 null，等于今天；'all' 是以前选错了）。返回新的历史，没变返回 null
+const histOf = (cur) => (Array.isArray(cur.ledgerHist) ? cur.ledgerHist : []).filter((h) => h && LEDGER_SET.includes(h.k) && isDate(h.to)).map((h) => Object.assign({}, h));
+const wasOf = (cur, k) => (k === 'insBy' ? cur.insBy || (cur.ins ? 'company' : '') : cur[k] == null ? '' : cur[k]);
+// 排好先后，和后一段一样的去掉（改过去又改回来的）。now(k)：现在的回答
+function tidyHist(h, now) {
+  h.sort((a, b) => (a.to < b.to ? -1 : a.to > b.to ? 1 : LEDGER_SET.indexOf(a.k) - LEDGER_SET.indexOf(b.k)));
+  for (let i = h.length - 1; i >= 0; i--) { const nx = h.slice(i + 1).find((y) => y.k === h[i].k); if (h[i].v === (nx ? nx.v : now(h[i].k))) h.splice(i, 1); }
+  return h.slice(-LEDGER_HIST_MAX);
+}
+// 明天也收：最后一天上班的当晚就来改的，离职是从第二天起
+const checkFrom = (d, today) => { if (d > nextDay(today)) throw new HttpError(422, '从哪天起变的须不晚于今天'); };
+// 改了哪几项、从哪天起（from），返回新的历史，没变返回 null。不猜：
+// - from 是日期：这几项从那天起是新的回答，那天以前是当时的回答，那天以后原来记的变化被盖掉；
+// - from 是 'all'：以前选错了，这几项以前的变化都去掉；
+// - 没说：设置缴费记录以前和当天的、同一天里第二次改的，算更正；其余从今天起。
 function ledgerHistOf(patch, cur, from, today) {
-  // 明天也收：最后一天上班的当晚就来改的，离职是从第二天起
-  if (from != null && from !== 'all' && from > nextDay(today)) throw new HttpError(422, '从哪天起变的须不晚于今天');
-  const was = (k) => (k === 'insBy' ? cur.insBy || (cur.ins ? 'company' : '') : cur[k] == null ? '' : cur[k]);
+  if (from != null && from !== 'all') checkFrom(from, today);
   // 没答过：空的、“不知道”；没设置过缴费记录时，“20至59岁”只是默认值
   const blank = (k, v) => v === '' || k === 'jumin' && v === 'unknown' || k === 'age' && !cur.ledgerOn;
-  const old = (Array.isArray(cur.ledgerHist) ? cur.ledgerHist : []).filter((h) => h && LEDGER_SET.includes(h.k) && isDate(h.to));
-  const diff = LEDGER_SET.filter((k) => Object.hasOwn(patch, k) && patch[k] !== was(k)), now = (k) => (Object.hasOwn(patch, k) ? patch[k] : was(k));
-  let h = old.map((x) => Object.assign({}, x));
-  if (from === 'all') h = diff.length ? h.filter((x) => !diff.includes(x.k)) : [];
-  else if (!diff.length) {
-    // 回答没变、只改了日子：把最近一次变化挪到那天
-    if (from == null || !h.length) return null;
-    const last = h.map((x) => x.on || x.to).sort().pop(), move = h.filter((x) => (x.on || x.to) === last);
-    for (const m of move) { h = h.filter((x) => x === m || x.k !== m.k || x.to < from); m.to = from; }
-  } else for (const k of diff) {
-    const v0 = was(k), mine = h.filter((x) => x.k === k), rest = h.filter((x) => x.k !== k), last = mine[mine.length - 1], d = from || today;
-    if (patch[k] === '') { h = rest; continue; }
-    // 补上以前没答过的（没说从更早的哪天起）：不是情况变了，以前空着的几段也补上
-    // 说了从更早的哪天起的，只有“不知道”和没答过的年金医保才另记一段（那天以前没说过，不推算）
-    if (blank(k, v0) && !(from && from < today && (v0 === 'unknown' || k === 'insBy'))) { h = rest.concat(mine.map((x) => (blank(k, x.v) ? Object.assign(x, { v: patch[k] }) : x))); continue; }
-    // 同一天里又改这一项：是更正，分界的日子不动
-    if ((!from || from === today) && (last ? last.on === today : cur.ledgerOn === today)) continue;
-    const at = mine.find((x) => x.to > d);
+  const old = histOf(cur), diff = LEDGER_SET.filter((k) => Object.hasOwn(patch, k) && patch[k] !== wasOf(cur, k));
+  let h = histOf(cur);
+  for (const k of diff) {
+    const v0 = wasOf(cur, k), mine = h.filter((x) => x.k === k), rest = h.filter((x) => x.k !== k), last = mine[mine.length - 1];
+    if (from === 'all' || patch[k] === '') { h = rest; continue; }
+    // 补上以前没答过的：不是情况变了，以前空着的几段也补上。说了从哪天起的，“不知道”和没答过的年金医保另记一段（那天以前没说过，不推算）
+    if (blank(k, v0) && !(from && (v0 === 'unknown' || k === 'insBy'))) { h = rest.concat(mine.map((x) => (blank(k, x.v) ? Object.assign(x, { v: patch[k] }) : x))); continue; }
+    if (!from && (!cur.ledgerOn || cur.ledgerOn === today || last && last.on === today)) continue;
+    const d = from || today, at = mine.find((x) => x.to >= d);
     h = rest.concat(mine.filter((x) => x.to < d), [{ k, v: at ? at.v : v0, to: d, on: today }]);
   }
-  h.sort((a, b) => (a.to < b.to ? -1 : a.to > b.to ? 1 : LEDGER_SET.indexOf(a.k) - LEDGER_SET.indexOf(b.k)));
-  // 和后一段一样的去掉（改过去又改回来的）
-  h = h.filter((x, i) => { const nx = h.slice(i + 1).find((y) => y.k === x.k); return x.v !== (nx ? nx.v : now(x.k)); }).slice(-LEDGER_HIST_MAX);
+  h = tidyHist(h, (k) => (Object.hasOwn(patch, k) ? patch[k] : wasOf(cur, k)));
   return JSON.stringify(h) === JSON.stringify(old) ? null : h;
+}
+// 改以前某一次变化的日期（date），或去掉那一次变化（date 是 null：那天以前也按后来的回答算）
+function ledgerFixOf(cur, fix, today) {
+  const h = histOf(cur), mine = h.filter((x) => x.k === fix.k), i = mine.findIndex((x) => x.to === fix.to);
+  if (i < 0) throw new HttpError(422, '没有这一次变化（可能已经在别处改过），请刷新后再看');
+  if (fix.date == null) return tidyHist(h.filter((x) => x !== mine[i]), (k) => wasOf(cur, k));
+  checkFrom(fix.date, today);
+  if (i > 0 && fix.date <= mine[i - 1].to || i < mine.length - 1 && fix.date >= mine[i + 1].to) throw new HttpError(422, '日期要在前一次和后一次变化之间');
+  mine[i].to = fix.date; mine[i].on = today;
+  return tidyHist(h, (k) => wasOf(cur, k));
 }
 function finishProfilePatch(patch, cur, today, opts) {
   cur = cur || {};
@@ -142,14 +154,15 @@ function finishProfilePatch(patch, cur, today, opts) {
   delete out.condOn;
   // 3. 缴费记录的设置（city、jumin）第一次填的那天记为 ledgerOn：这一天以前的期只算“还没记录”，不算“过了期限”（不拿用户没来得及记的旧账吓人）。客户端传来的不用。
   delete out.ledgerOn;
-  const from = out.ledgerFrom; delete out.ledgerFrom; delete out.ledgerHist;
+  const from = out.ledgerFrom, fix = out.ledgerFix, reset = ['insBy', 'city', 'jumin'].every((k) => patch[k] === ''); delete out.ledgerFrom; delete out.ledgerFix; delete out.ledgerHist;
   const byIn = Object.hasOwn(out, 'insBy') && out.insBy !== (cur.insBy || ''), insIn = Object.hasOwn(out, 'ins') && (out.ins !== !!cur.ins || !!(opts && opts.explicit) && !cur.insBy);
-  if (byIn) { if (out.insBy) out.ins = out.insBy === 'company'; }
+  if (reset) out.ins = false;
+  else if (byIn) { if (out.insBy) out.ins = out.insBy === 'company'; }
   else if (insIn) out.insBy = out.ins ? 'company' : 'self';
-  const hist = ledgerHistOf(out, cur, from, today); if (hist) out.ledgerHist = hist;
+  const hist = fix ? ledgerFixOf(cur, fix, today) : reset ? null : ledgerHistOf(out, cur, from, today); if (hist) out.ledgerHist = hist;
   if (!cur.ledgerOn && ['city', 'jumin'].some((k) => Object.hasOwn(out, k) && out[k] !== '')) out.ledgerOn = today;
   // 从零开始（三项都清空）：以前的历史和设置的日子也清掉
-  if (cur.ledgerOn && ['insBy', 'city', 'jumin'].every((k) => out[k] === '')) { out.ledgerOn = ''; out.ledgerHist = []; }
+  if (reset && (cur.ledgerOn || (cur.ledgerHist || []).length)) { out.ledgerOn = ''; out.ledgerHist = []; }
   if (Object.hasOwn(out, 'cond')) {
     if (JSON.stringify(out.cond) !== JSON.stringify(cur.cond || {})) out.condOn = Object.keys(out.cond).length ? today : '';
     else if (cur.condOn != null) out.condOn = cur.condOn;
