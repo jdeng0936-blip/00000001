@@ -15,13 +15,14 @@ const SELF = { insBy: 'self', city: 'osaka-shi', jumin: 'normal' }, COMPANY = { 
 // 依次在某天改概况（和 PATCH /profile 一样走校验和后处理）
 const live = (...steps) => steps.reduce((p, [on, patch]) => Object.assign({}, p, finishProfilePatch(validateProfilePatch(patch), p, on, { explicit: true })), P0);
 const eng = (profile, now, ledger) => createEngine({ profile, now: now + 'T03:00:00Z', ledger: ledger || [], done: { '1-1': true, '1-3': true } });
+const H = (p) => p.ledgerHist.map((h) => h.to + ' ' + h.k + '=' + h.v);
 const st = (e) => Object.fromEntries(e.ledgerView().slots.map((s) => [s.kind + ' ' + s.period, s.status + (s.inferred ? '*' : '')]));
 const over = (e) => e.ledgerView().overdue.map((s) => s.kind + ' ' + s.period);
 const pays = (e) => e.reminders().filter((r) => r.tag === '缴费').map((r) => r.date + ' ' + r.mail.replace(/^缴费期限：|。.*$/g, ''));
 
 test('离职改成自己交：公司扣过的月份仍是公司代扣，不变成“过了期限”；离职那个月起按自己交列，国保头两个月和住民税剩下的期不套统一的日期', () => {
   const p = live(['2026-12-26', COMPANY], ['2027-06-11', SELF]);
-  assert.deepEqual(p.ledgerHist.map((h) => [h.to, h.insBy, h.jumin]), [['2027-06-11', 'company', 'special']]);
+  assert.deepEqual(H(p), ['2027-06-11 insBy=company', '2027-06-11 jumin=special']);
   const e = eng(p, '2027-07-05'), s = st(e);
   assert.deepEqual(over(e), []);
   assert.equal(s['pension 2027-05'], 'company*'); assert.equal(s['pension 2027-06'], 'due');
@@ -60,12 +61,14 @@ test('满20岁才开始自己交年金：以前的月份不算；满60岁以后�
 test('改回答的几种情形：同一天再改算更正；补上没答过的不算变化；从以前某天起、全部按新的算；从哪天起不能晚于今天；网页整份带回来的历史不用', () => {
   assert.deepEqual(live(['2026-12-26', COMPANY], ['2026-12-26', SELF]).ledgerHist, []);
   assert.deepEqual(live(['2026-12-26', { city: 'osaka-shi' }], ['2027-02-01', { insBy: 'self', jumin: 'unknown' }], ['2027-03-01', { jumin: 'normal' }]).ledgerHist, []);
-  assert.deepEqual(live(['2026-12-26', COMPANY], ['2027-07-05', Object.assign({ ledgerFrom: '2027-06-30' }, SELF)]).ledgerHist.map((h) => h.to), ['2027-06-30']);
+  assert.deepEqual(live(['2026-12-26', COMPANY], ['2027-07-05', Object.assign({ ledgerFrom: '2027-06-30' }, SELF)]).ledgerHist.map((h) => h.to), ['2027-06-30', '2027-06-30']);
   assert.deepEqual(live(['2026-12-26', COMPANY], ['2027-06-01', SELF], ['2027-07-05', Object.assign({ ledgerFrom: 'all' }, COMPANY)]).ledgerHist, []);
-  // 改到比上一次变化更早的一天：后面的那段被盖掉，前面的留着
+  // 每一项各记各的：后来补报更早的搬家，不影响离职的那天
   const p = live(['2026-12-26', COMPANY], ['2027-06-01', SELF], ['2027-08-01', { city: 'other', ledgerFrom: '2027-03-01' }]);
-  assert.deepEqual(p.ledgerHist.map((h) => [h.to, h.insBy, h.city]), [['2027-03-01', 'company', 'osaka-shi']]);
-  assert.throws(() => live(['2026-12-26', COMPANY], ['2027-01-01', Object.assign({ ledgerFrom: '2027-01-02' }, SELF)]), /不晚于今天/);
+  assert.deepEqual(H(p), ['2027-03-01 city=osaka-shi', '2027-06-01 insBy=company', '2027-06-01 jumin=special']);
+  assert.deepEqual([over(eng(p, '2027-08-02')), over(eng(p, '2027-08-03'))], [[], ['pension 2027-06']], '3月到5月公司扣过，不逾期');
+  assert.throws(() => live(['2026-12-26', COMPANY], ['2027-01-01', Object.assign({ ledgerFrom: '2027-01-03' }, SELF)]), /不晚于今天/);
+  assert.deepEqual(live(['2026-12-26', COMPANY], ['2027-06-30', Object.assign({ ledgerFrom: '2027-07-01' }, SELF)]).ledgerHist.map((h) => h.to), ['2027-07-01', '2027-07-01'], '最后一天上班的当晚就能填第二天');
   assert.throws(() => validateProfilePatch({ ledgerFrom: '昨天' }), /ledgerFrom/);
   const cur = live(['2026-12-26', COMPANY]);
   const put = finishProfilePatch(validateProfilePatch(Object.assign({}, cur, { ledgerHist: [{ to: '2020-01-01' }] })), cur, '2027-01-05');
@@ -75,6 +78,65 @@ test('改回答的几种情形：同一天再改算更正；补上没答过的�
   assert.equal(finishProfilePatch({ ins: false }, P0, '2026-12-26', { explicit: true }).insBy, 'self');
   assert.equal(finishProfilePatch({ ins: false, insBy: 'company' }, cur, '2027-01-05').insBy, 'self');
   assert.equal(finishProfilePatch({ insBy: 'spouse' }, cur, '2027-01-05').ins, false);
+});
+
+test('改回答的更多情形（第二轮审查）：只改日子、分两次报同一天、改正一项、补报、开始前就离职、从零开始、点错又取消', () => {
+  const company = ['2026-12-26', COMPANY], quit = ['2027-06-01', SELF];
+  // 回答不变、只改从哪天起
+  assert.deepEqual(H(live(company, ['2027-07-20', SELF], ['2027-07-25', Object.assign({ ledgerFrom: '2027-04-11' }, SELF)])), ['2027-04-11 insBy=company', '2027-04-11 jumin=special']);
+  // 同一天生效的两项分两次报：都留着，公司扣过的月份不逾期
+  const two = live(company, ['2027-06-03', { insBy: 'self', ledgerFrom: '2027-06-01' }], ['2027-07-20', { jumin: 'normal', ledgerFrom: '2027-06-01' }]);
+  assert.deepEqual(H(two), ['2027-06-01 insBy=company', '2027-06-01 jumin=special']); assert.deepEqual(over(eng(two, '2027-07-20')), []);
+  // 城市当初选错了：只改正城市，离职的历史留着
+  const city = live(company, quit, ['2027-08-10', { city: 'other', ledgerFrom: 'all' }]);
+  assert.deepEqual(H(city), ['2027-06-01 insBy=company', '2027-06-01 jumin=special']);
+  assert.deepEqual(over(eng(city, '2027-08-10')).filter((x) => x < 'pension 2027-06'), []);
+  // 第一次打开缴费记录之前就离职：以前答过“上了社保”的，说了日期就记下
+  const early = live(['2026-12-01', { insBy: 'company' }], ['2026-12-26', Object.assign({ ledgerFrom: '2026-12-10' }, SELF)]);
+  assert.deepEqual(H(early), ['2026-12-10 insBy=company']);
+  assert.ok(!over(eng(early, '2027-01-06')).includes('pension 2026-11')); assert.ok(!pays(eng(early, '2026-12-28')).some((x) => /医疗保险（2026年12月/.test(x)));
+  // 原来是“不知道”、现在说了从哪天起：那天以前不算逾期；没说日子的是补上回答
+  const ju = live(['2026-12-26', { insBy: 'company', city: 'osaka-shi', jumin: 'unknown' }], ['2027-07-05', { jumin: 'normal', ledgerFrom: '2027-06-01' }]);
+  assert.deepEqual(H(ju), ['2027-06-01 jumin=unknown']); assert.ok(!over(eng(ju, '2027-07-05')).some((x) => /jumin/.test(x)));
+  // 没答过年金怎么交、后来说从4月起公司扣：4月以前不推定公司代扣
+  const un = live(['2026-12-26', { city: 'osaka-shi', jumin: 'normal' }], ['2027-04-05', { insBy: 'company', ledgerFrom: '2027-04-01' }]);
+  assert.equal(st(eng(un, '2027-05-10'))['pension 2027-02'], undefined); assert.equal(st(eng(un, '2027-05-10'))['pension 2027-04'], 'company*');
+  // 从零开始：历史和设置的日子一起清掉
+  const zero = live(company, quit, ['2027-07-05', { insBy: '', ins: false, city: '', jumin: '' }]);
+  assert.deepEqual([zero.ledgerOn, zero.ledgerHist], ['', []]);
+  assert.deepEqual(over(eng(live(company, quit, ['2027-07-05', { insBy: '', city: '', jumin: '' }], ['2027-07-06', SELF]), '2027-07-06')), []);
+  // 同一天里改过去又改回来：不留痕迹
+  assert.deepEqual(live(company, ['2027-07-05', { insBy: 'self' }], ['2027-07-05', { insBy: 'company' }]).ledgerHist, []);
+  // 先报更早的日子、同一天又改正选项：是更正，分界的日子不动
+  assert.deepEqual(H(live(company, ['2027-07-05', { insBy: 'self', ledgerFrom: '2027-06-30' }], ['2027-07-05', { insBy: 'spouse' }])), ['2027-06-30 insBy=company']);
+  // 坏的、旧格式的历史不影响
+  for (const ledgerHist of [null, 'x', [null, { to: '2027-06-01', insBy: 'company' }, { k: 'insBy', v: 'company', to: '不是日期' }]]) assert.ok(eng(Object.assign(live(company), { ledgerHist }), '2027-07-05').ledgerView().slots.length);
+});
+
+test('过了期限的住民税那一期，之后同一个月里改成公司扣也还在；年度中途改的，补记照样列出自己交的几期，推定的部分不算“记录齐全”', () => {
+  const p = live(['2026-12-26', SELF], ['2027-02-10', COMPANY]);
+  assert.ok(over(eng(p, '2027-02-10')).includes('jumin FY2026-4'));
+  const q = live(['2026-12-26', SELF], ['2027-01-10', COMPANY]);
+  assert.deepEqual(eng(q, '2027-01-20').ledgerBackfillPeriods('jumin', '2026-06', '2027-01', 'self'), ['FY2026-1', 'FY2026-2', 'FY2026-3']);
+  const paid = [[1, '2026-06-20'], [2, '2026-08-20'], [3, '2026-10-30']].map(([n, on]) => ({ kind: 'jumin', period: 'FY2026-' + n, via: 'self', paidOn: on, onTime: 'yes' }));
+  const c = eng(Object.assign({}, q, { hsp: '80' }), '2027-01-20', paid).prCoverage().jumin; assert.equal(c.companyInferred, 1); assert.equal(c.ok, false);
+});
+
+test('改正了住在哪个市以后，按期与否按新的回答重算；离职以后 1-3 的 14 天从离职那天算', () => {
+  const L = [{ kind: 'health', period: '2026-11', via: 'self', paidOn: '2026-12-10', onTime: 'late' }];
+  const p = live(['2026-12-26', SELF], ['2027-01-05', { city: 'osaka-other', ledgerFrom: 'all' }]);
+  assert.equal(eng(p, '2027-01-05', L).ledgerView().slots.find((s) => s.period === '2026-11' && s.kind === 'health').onTime, 'unknown');
+  assert.equal(eng(live(['2026-12-26', SELF]), '2027-01-05', L).prCoverage().health.late, 1);
+  const e = createEngine({ profile: live(['2026-12-26', COMPANY], ['2027-06-10', SELF]), now: '2027-06-12T03:00:00Z', done: { '1-1': true } });
+  assert.equal(e.compute()['1-3'].due.toISOString().slice(0, 10), '2027-06-24');
+});
+
+test('助手改这几项：确认的那句话用中文，日期不对当场就说；概况里写明怎么交', async () => {
+  const { prepareWrite } = require('../src/assistant');
+  const ctx = { user: { id: 'x', profile: live(['2026-12-26', COMPANY]), done: {} }, now: '2027-07-08T03:00:00Z' };
+  const t = (await prepareWrite('update_profile', { insBy: 'spouse', jumin: 'special', city: 'osaka-shi', ledgerFrom: 'all' }, ctx)).text;
+  assert.match(t, /由加入厚生年金的配偶扶养/); assert.match(t, /大阪市/); assert.match(t, /以前的期也按新的回答算/); assert.doesNotMatch(t, /spouse|osaka|special|all/);
+  await assert.rejects(async () => prepareWrite('update_profile', { insBy: 'self', ledgerFrom: '2027-08-01' }, ctx), /不晚于今天/);
 });
 
 test('由配偶扶养：年金、国保都不列、不提醒、不逾期，1-3、1-4 不适用；由其他家人扶养：只有年金自己交；两种都不会显示“记录齐全”', () => {
@@ -146,7 +208,7 @@ test('服务器：PATCH 记下历史；误点“不用交”再恢复，期限�
     const a = await call('PATCH', path + '/profile', Object.assign({ status: 'work', entry: '2020-04-01', arrive: '2020-04-01', addr: '2020-04-03' }, COMPANY), u.token);
     assert.equal(a.status, 200); assert.equal(a.body.ins, true); assert.equal(a.body.ledgerOn, '2026-12-26');
     const b = await call('PATCH', path + '/profile', Object.assign({ ledgerFrom: '2026-10-15' }, SELF), u.token);
-    assert.equal(b.status, 200); assert.deepEqual(b.body.ledgerHist.map((h) => h.to), ['2026-10-15']); assert.ok(!('ledgerFrom' in b.body));
+    assert.equal(b.status, 200); assert.deepEqual(b.body.ledgerHist.map((h) => h.to), ['2026-10-15', '2026-10-15']); assert.ok(!('ledgerFrom' in b.body));
     assert.equal((await call('PATCH', path + '/profile', { ledgerFrom: '2027-01-01', city: 'other' }, u.token)).status, 422);
     const L = path + '/ledger/health/2027-01', get = async () => (await call('GET', path + '/ledger', null, u.token)).body.slots.find((s) => s.kind === 'health' && s.period === '2027-01');
     await call('PUT', L, { via: 'self', due: '2027-02-10', method: 'conbini', receipt: '蓝色文件夹' }, u.token);

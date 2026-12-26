@@ -203,7 +203,7 @@ test('提醒：每一种只提醒下一期有日期的（用户照缴款单填�
 });
 
 test('这一年：按缴费记录里记的缴纳日数（在期限当天或之前、过了期限、不知道期限）', () => {
-  const L = [{ kind: 'pension', period: '2026-10', via: 'self', paidOn: '2026-11-20', onTime: 'yes' }, { kind: 'jumin', period: 'FY2026-3', via: 'self', paidOn: '2026-11-05', due: '2026-11-02', onTime: 'late' }, { kind: 'pension', period: '2026-09', via: 'self', paidOn: '2026-10-20', onTime: 'unknown' }, { kind: 'pension', period: '2024-01', via: 'self', paidOn: '2024-02-01', onTime: 'yes' }];
+  const L = [{ kind: 'pension', period: '2026-10', via: 'self', paidOn: '2026-11-20', due: '2026-11-30', dueSrc: 'user', onTime: 'yes' }, { kind: 'jumin', period: 'FY2026-3', via: 'self', paidOn: '2026-11-05', due: '2026-11-02', dueSrc: 'user', onTime: 'late' }, { kind: 'pension', period: '2026-09', via: 'self', paidOn: '2026-10-20', onTime: 'unknown' }, { kind: 'pension', period: '2024-01', via: 'self', paidOn: '2024-02-01', onTime: 'yes' }];
   const y = eng(SELF, L).yearSummary('2026-12-07');
   assert.deepEqual([y.payTotal, y.payOnTime, y.payLate], [3, 1, 1]);
   assert.ok(y.lines.some((t) => /缴费记录里记了 3 期/.test(t)));

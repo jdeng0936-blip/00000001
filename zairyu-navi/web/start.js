@@ -70,7 +70,7 @@
       if(jp){P.jp=jp;c.pJp=jp==="n1"||jp==="n2"?jp:"none"}
       var sorted={};Object.keys(c).sort().forEach(function(k){sorted[k]=c[k]});P.cond=sorted;
       P.job=picked("st-job");
-      var ins=picked("st-ins");if(ins==="yes"){P.ins=true;P.insBy="company"}else if(ins==="no"){P.ins=false;if(P.insBy!=="spouse"&&P.insBy!=="family")P.insBy="self"}
+      var ins=picked("st-ins");if(ins&&ins!=="unknown"){P.insBy={yes:"company",no:"self"}[ins]||ins;P.ins=P.insBy==="company"}
       // 缴费记录的“年金和医保是公司从工资扣吗”按这里的回答预先选好（答“不清楚”的不选）
       try{if(ins==="yes"||ins==="no")localStorage.setItem("zairyu-ins-answer",ins);else if(ins)localStorage.removeItem("zairyu-ins-answer")}catch(e){}
       if(age){var a=+age;P.age=a>=20&&a<=59}
@@ -126,7 +126,7 @@
     f3.appendChild(select("st-edu","最高学历",EDU,c.pEdu));
     f3.appendChild(select("st-jp","日语",JP,P.jp));
     var jb=el("fieldset","st-sub");jb.appendChild(el("legend",null,"工作"));radios(jb,"st-job",JOB_OPTS,P.job);f3.appendChild(jb);
-    var ins=el("fieldset","st-sub");ins.appendChild(el("legend",null,"公司给你上社保吗（厚生年金和公司的健康保险）"));radios(ins,"st-ins",[["yes","上了"],["no","没有，自己加入国保和国民年金"],["unknown","不清楚"]],"");f3.appendChild(ins);
+    var ins=el("fieldset","st-sub");ins.appendChild(el("legend",null,"公司给你上社保吗（厚生年金和公司的健康保险）"));radios(ins,"st-ins",[["yes","上了"],["no","没有，自己加入国保和国民年金"],["spouse","没有，由配偶的公司保险扶养（配偶加入了厚生年金）"],["family","没有，由父母、子女等家人的公司健康保险扶养"],["unknown","不清楚"]],"");f3.appendChild(ins);
     f3.appendChild(numIn("st-inc","年收（万日元，税前）",c.pInc));
     f3.appendChild(numIn("st-age","年龄（岁）",c.pAge));
     f3.appendChild(select("st-pexp","和工作相关的工作年数",EXP,c.pExp));

@@ -59,7 +59,7 @@ function smooth(){return window.matchMedia&&window.matchMedia("(prefers-reduced-
 // 把焦点移到任务详情的标题并滚过去（手机上详情在关卡列表下面很远的地方）
 function focusDetail(){showDetail(true);var h=$("detail").querySelector("h2");if(!h)return;h.focus({preventScroll:true});$("detail").scrollIntoView({behavior:smooth(),block:"start"})}
 function localSave(){try{localStorage.setItem(KEY,JSON.stringify({p:P,d:DONE,docs:DOCS,base:BASE}))}catch(e){}}
-function load(){try{var o=JSON.parse(localStorage.getItem(KEY));if(o&&o.p){P=Object.assign(clone(EMPTY),o.p);DONE=o.d||{};DOCS=o.docs||[];BASE=o.base||null}}catch(e){}}
+function load(){try{var o=JSON.parse(localStorage.getItem(KEY));if(o&&o.p){P=Object.assign(clone(EMPTY),o.p);DONE=o.d||{};DOCS=o.docs||[];BASE=o.base||null;if(BASE&&BASE.profile)BASE.profile=Object.assign(clone(EMPTY),BASE.profile)}}catch(e){}}
 // 保存：先写本机，连着服务器时再发给服务器（下面接后端的部分把 push 换成真的发送）
 var pushHook=function(){};
 function save(){localSave();pushHook()}
@@ -379,10 +379,11 @@ function routeSheet(){
 
 /* ---------- 绑定和路由 ---------- */
 function bind(){
+  var by0=P.insBy; // 误点“在公司加入了社保”又取消的，回到原来的回答（由配偶、家人扶养）
   var m={"f-status":"status","f-entry":"entry","f-addr":"addr","f-exp":"exp","f-ins":"ins","f-age":"age","f-lic":"lic","f-goal":"lifeGoal","p-arrive":"arrive","p-married":"married","p-work":"work","p-hsp":"hsp","p-jp":"jp"};
   Object.keys(m).forEach(function(id){var e=$(id),k=m[id],chk=e.type==="checkbox";if(chk)e.checked=!!P[k];else e.value=k==="lifeGoal"?(P.lifeGoal||(P.pr?"pr":"")):(P[k]||"");
     // 长期打算和旧的“以永驻为目标”（pr）一起改，两项保持一致（服务器也会对齐）
-    e.onchange=function(){P[k]=chk?e.checked:e.value;if(k==="lifeGoal")P.pr=e.value==="pr";if(k==="ins")P.insBy=P.ins?"company":"self";save();SEL=null;renderPR();if(PL.topic==="drive")renderPlans()}});
+    e.onchange=function(){P[k]=chk?e.checked:e.value;if(k==="lifeGoal")P.pr=e.value==="pr";if(k==="ins")P.insBy=P.ins?"company":by0==="spouse"||by0==="family"?by0:"self";save();SEL=null;renderPR();if(PL.topic==="drive")renderPlans()}});
   // 你最看重什么（多选、有先后；控件在 start.js，和开始的问题共用）
   if(window.ZStart&&$("f-prio"))ZStart.prio($("f-prio"),"fp",save);
 }
@@ -539,7 +540,7 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
       if(e.status===409&&e.body&&e.body.current&&mergeN<5){
         mergeN++;var cur=e.body.current,m=ZMerge.merge(BASE,{profile:P,done:DONE},cur);
         P=Object.assign(clone(EMPTY),m.profile);DONE=m.done;BASE={profile:clone(cur.profile),done:clone(cur.done),version:cur.version};localSave();bind();renderPR();
-        if(m.conflicts.length)toast("另一台设备也改了同样的项（"+m.conflicts.map(fieldName).join("、")+"），以这台设备刚改的为准");
+        var cf=m.conflicts.filter(function(k){return k!=="ledgerHist"&&k!=="ledgerOn"});if(cf.length)toast("另一台设备也改了同样的项（"+cf.map(fieldName).join("、")+"），以这台设备刚改的为准");
         return send();
       }
       if(e.status===401||e.status===404){note("这个账号在服务器上已经不存在（可能已在别处删除），修改没有保存。刷新页面可以重新开始。");return false}
@@ -552,7 +553,7 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
     return sending;
   }
   // 合并冲突时提示用的项目名：取“我的情况”和“永驻体检”表单上的文字
-  function fieldName(k){var ids={status:"f-status",entry:"f-entry",addr:"f-addr",exp:"f-exp",ins:"f-ins",age:"f-age",lic:"f-lic",lifeGoal:"f-goal",pr:"f-goal",arrive:"p-arrive",married:"p-married",work:"p-work",hsp:"p-hsp",jp:"p-jp"},e=ids[k]&&$(ids[k]),l=e&&e.closest("label");
+  function fieldName(k){var own={insBy:"年金和医保怎么交",city:"住在哪个市",jumin:"住民税怎么交"};if(own[k])return own[k];var ids={status:"f-status",entry:"f-entry",addr:"f-addr",exp:"f-exp",ins:"f-ins",age:"f-age",lic:"f-lic",lifeGoal:"f-goal",pr:"f-goal",arrive:"p-arrive",married:"p-married",work:"p-work",hsp:"p-hsp",jp:"p-jp"},e=ids[k]&&$(ids[k]),l=e&&e.closest("label");
     return l?String(l.childNodes[0]&&l.childNodes[0].nodeType===3?l.childNodes[0].textContent:l.textContent).trim().slice(0,16):k}
   function push(){
     if(!acct)return;
@@ -992,7 +993,7 @@ load();bind();renderAll();show();pushMsg("a",HELLO);
   function start(u){
     started=true;bootN=0;install();accountUi();$("ask-state").textContent="";
     // 缴费记录（web/ledger.js）：接口、保存队列、打开某个任务的说明
-    LGH={api:api,uid:function(){return acct?acct.id:null},why:why,flush:flush,refresh:function(){return refresh()},pull:function(){return api("GET","/users/"+acct.id).then(function(u){return dirty()?refresh():adopt(u)})},openNode:openNode};if(window.ZLedger)ZLedger.init(LGH);
+    LGH={version:function(){return BASE&&typeof BASE.version==="number"?BASE.version:null},api:api,uid:function(){return acct?acct.id:null},why:why,flush:flush,refresh:function(){return refresh()},pull:function(){return api("GET","/users/"+acct.id).then(function(u){return dirty()?refresh():adopt(u)})},openNode:openNode};if(window.ZLedger)ZLedger.init(LGH);
     SRV={get:function(p){return api("GET","/users/"+acct.id+p)},node:function(id){return api("GET","/nodes/"+id)},why:why};
     // 上次的修改没存上：以本机的内容为准发给服务器（服务器的比 base 新时回 409，逐项合并后再存）
     var resend=dirty()&&owned();

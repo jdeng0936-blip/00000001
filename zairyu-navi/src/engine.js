@@ -81,7 +81,7 @@ function compute(){
     // 有法定期限、但还没填日期算不出来的，写清楚期限怎么算，不让页面显示成“没有固定期限”
     if(id==="1-1")set(id,"todo",D(P.addr)?"":"定下住所后14天内；填上定下住所的日期后显示具体哪天",addDays(D(P.addr),14));
     else if(id==="1-2")need(reg,"先完成住民登记");
-    else if(id==="1-3")P.ins||P.insBy==="spouse"||P.insBy==="family"?set(id,"na",P.ins?"已在公司加入社保":"你选了由家人的公司健康保险扶养，不用自己加入国保"):(reg?set(id,"todo",D(P.addr)?"":"定下住所后14天内；填上定下住所的日期后显示具体哪天",addDays(D(P.addr),14)):set(id,"locked","先完成住民登记"));
+    else if(id==="1-3")P.ins||P.insBy==="spouse"||P.insBy==="family"?set(id,"na",P.ins?"已在公司加入社保":"你选了由家人的公司健康保险扶养，不用自己加入国保"):(reg?set(id,"todo",D(P.addr)?"":"定下住所后14天内；填上定下住所的日期后显示具体哪天",addDays(kokuhoFrom(),14)):set(id,"locked","先完成住民登记"));
     else if(id==="1-4")(!P.age||P.ins||P.insBy==="spouse")?set(id,"na",P.ins?"已加入厚生年金":P.insBy==="spouse"?"你选了由加入厚生年金的配偶扶养，保险料不用自己交":"不在20至59岁"):reg?set(id,"todo","尽快办，期限以区役所的说明为准"):set(id,"locked","先完成住民登记");
     else if(id==="2-1")set(id,"todo");
     else if(id==="2-2")need(reg,"先完成住民登记");
@@ -407,7 +407,7 @@ var SYS_FORMS=swapOnce(swapOnce(SYS,/D 官方文书制作（[^\n]*\n/,D_FORMS),/
 var STATUS_NAME={none:"尚无签证（人在中国）",short:"短期滞在（旅游签）",student:"留学",work:"技术·人文知识·国际业务",hsp:"高度专门职",family:"家族滞在",spouse:"日本人或永住者的配偶",ssw:"特定技能",biz:"经营·管理",pr:"永住者"};
 var KIDS_LABEL={none:"没有孩子",jp:"孩子在日本",cn:"孩子在中国",both:"日本和中国都有"},PARENTS_LABEL={yes:"想接父母来",no:"不打算接父母来",maybe:"还没想好"},JOB_LABEL={none:"现在没有工作",company:"在公司上班",own:"自己经营",cn:"在中国工作"};
 // 给助手的概况：家庭只写类别；积分条件只写填了几项，不写年收、年龄的数值
-function profileText(){var c=P.cond&&typeof P.cond==="object"?Object.keys(P.cond).length:0;return "身份="+(STATUS_NAME[P.status]||"未知")+"；入境日="+(P.entry||"未填")+"；定下住所日="+(P.addr||"未填")+"；在留期满日="+(P.exp||"未填")+"；公司社保="+(P.ins?"是":"否")+"；20至59岁="+(P.age?"是":"否")+"；有符合条件的中国驾照="+(P.lic?"是":"否")+"；永驻目标="+(goalOf()==="pr"?"是":"否")+
+function profileText(){var c=P.cond&&typeof P.cond==="object"?Object.keys(P.cond).length:0;return "身份="+(STATUS_NAME[P.status]||"未知")+"；入境日="+(P.entry||"未填")+"；定下住所日="+(P.addr||"未填")+"；在留期满日="+(P.exp||"未填")+"；公司社保="+(P.ins?"是":"否")+(P.insBy&&INSBY[P.insBy]?"；年金和医保="+INSBY[P.insBy]:"")+(P.city&&CITYOF[P.city]?"；住在="+CITYOF[P.city]:"")+(P.jumin&&JUMIN[P.jumin]?"；住民税="+JUMIN[P.jumin]:"")+"；20至59岁="+(P.age?"是":"否")+"；有符合条件的中国驾照="+(P.lic?"是":"否")+"；永驻目标="+(goalOf()==="pr"?"是":"否")+
   "；长期打算="+(GOAL_LABEL[goalOf()]||"未填")+(goalOf()==="return"&&GOAL_YEARS[P.goalYears]?"（"+GOAL_YEARS[P.goalYears]+"）":"")+"；家庭（类别）="+[SPOUSE_LABEL[P.spouseKind],KIDS_LABEL[P.kids],PARENTS_LABEL[P.parents]].filter(Boolean).join("、")+(P.spouseKind||P.kids||P.parents?"":"未填")+"；工作="+(JOB_LABEL[P.job]||"未填")+"；积分条件="+(c?"已填 "+c+" 项":"未填")+"；看重="+(Array.isArray(P.priorities)&&P.priorities.length?P.priorities.map(function(k){return PRIORITY_LABEL[k]||k}).join("、"):"未填")}
 // 你最看重什么的中文（和 src/compare.js 的 PRIORITIES、validate.PRIORITY_KEYS 一致，test/compare.test.js 查）
 var PRIORITY_LABEL={cost:"省钱",fast:"快",easy:"省事",safe:"稳妥可靠",family:"家人",jp:"日语压力小",flex:"灵活可回头",other:"其他"};
@@ -849,23 +849,30 @@ function holiday(d){if(isHol(d))return true;for(var p=addDays(d,-1);isHol(p);p=a
 function offDay(d){var w=d.getUTCDay(),m=d.getUTCMonth()+1,dd=d.getUTCDate();return w===0||w===6||m===12&&dd>=29||m===1&&dd<=3||holiday(d)}
 function nextOpen(d){while(offDay(d))d=addDays(d,1);return d}
 function shiftedDue(raw,note){var d=nextOpen(raw);return {due:d,text:"期限："+fmt(d)+"（"+(d>raw?"原定"+fmt(raw)+"，":"")+note+"）"}}
+// 三个问题的回答写成中文（助手的概况、确认的那句话）
+var INSBY={company:"公司从工资扣",self:"自己交国民年金和国民健康保险",spouse:"由加入厚生年金的配偶扶养",family:"由其他家人的公司健康保险扶养"},CITYOF={"osaka-shi":"大阪市","osaka-other":"大阪府的其他市町村",other:"其他地方"},JUMIN={special:"公司从工资扣",normal:"按缴款单自己交",unknown:"不知道"};
 function ledgerKindOk(kind){return Object.prototype.hasOwnProperty.call(LG.kinds,kind)}
 function periodOk(kind,period){return ledgerKindOk(kind)&&typeof period==="string"&&PERIOD_RE[kind].test(period)}
 // 国保自己交的按“缴款单上那一期的期限所在的月”记（YYYY-MM），其余按月份或年度
 function periodText(kind,period){var m=/^(\d{4})-(\d{2})$/.exec(period);if(m)return kind==="health"&&ledgerVia("health",period)==="self"?(+m[1])+"年"+(+m[2])+"月的那一期":(+m[1])+"年"+(+m[2])+"月份";
   var f=/^FY(\d{4})(?:-(\d+))?$/.exec(period);return f?f[1]+"年度"+(f[2]?"第"+f[2]+"期":"（全年）"):period}
 // ---- 以前是怎么交的 ----
-// ledgerHist（服务器写，validate.finishProfilePatch）：[{ to, ins, insBy, age, city, jumin }]，按 to 排好；一条是“to 那天以前”的回答，最后一条之后是现在的 P。
+// ledgerHist（服务器写，validate.finishProfilePatch）：[{ k, v, to, on }]，按 to 排好：k 这一项在 to 那天以前是 v，最后一条之后是现在的 P。
 // 离职、入职、搬家以后，以前的期照当时的回答算：公司扣过的不会变成“过了期限”，自己没交的也不会变成“公司代扣”。
-var HIST=(Array.isArray(P.ledgerHist)?P.ledgerHist:[]).filter(function(h){return h&&isDate(h.to)});
-function setAt(d){for(var i=0;i<HIST.length;i++)if(d<D(HIST[i].to))return HIST[i];return P}
+var HIST=(Array.isArray(P.ledgerHist)?P.ledgerHist:[]).filter(function(h){return h&&typeof h.k==="string"&&isDate(h.to)}).sort(function(a,b){return a.to<b.to?-1:a.to>b.to?1:0});
+// 国保从哪天起要加入：定下住所那天；之后才离职、不再被扶养、搬到别的市的，从那天起（1-3 的 14 天从这天算）
+function kokuhoFrom(){var a=D(P.addr),c=HIST.length&&!P.ins?selfSince("health",ym(today())):null;return a&&c&&c>a?c:a}
+function setAt(d){
+  var S={ins:P.ins===true,insBy:P.insBy||"",age:P.age,city:P.city,jumin:P.jumin,unknown:false},got={},x=iso(d);
+  for(var i=0;i<HIST.length;i++){var h=HIST[i];if(x<h.to&&!got[h.k]){got[h.k]=1;S[h.k]=h.v;if(h.k==="insBy"){S.ins=h.v==="company";S.unknown=!h.v}}}
+  return S}
 function depOf(S){return S.insBy==="spouse"||S.insBy==="family"?S.insBy:""}
-// 某一期用哪时候的回答：年金、医保看那个月的月底；住民税怎么交看那一期所在的月底，按哪个市看那一年的1月1日（1月1日住在哪里就交给哪里）
+// 某一期用哪时候的回答：年金、医保看那个月的月底；住民税怎么交看那一期的期限那天（只写了月份的看月底），按哪个市看那一年的1月1日（1月1日住在哪里就交给哪里）
 function setOf(kind,period){
   if(!period)return P;
   if(/^\d{4}-\d{2}$/.test(period))return setAt(monthEnd(period));
   var f=/^FY(\d{4})(?:-(\d+))?$/.exec(period);if(!f)return P;
-  var it=f[2]?fyRaw(+f[1],+f[2]):null,end=ymd(+f[1]+1,4,31),d=it?monthEnd(fyMonth(+f[1],it)):end<today()?end:today();
+  var it=f[2]?fyRaw(+f[1],+f[2]):null,end=ymd(+f[1]+1,4,31),d=it?(it.date?D(it.date):monthEnd(fyMonth(+f[1],it))):end<today()?end:today();
   return Object.assign({},setAt(d),{city:setAt(ymd(+f[1],0,1)).city});
 }
 // 住民税资料里的一期（只有大阪市的）；fyMonth：那一期在哪个月（YYYY-MM）
@@ -874,18 +881,24 @@ function fyMonth(y,it){if(it.date)return it.date.slice(0,7);var mm=/^(\d{1,2})�
 // 这一种是自己交（self）、公司扣（company）还是不是对象（null）；带 period 的按那一期当时的回答
 function ledgerVia(kind,period){
   var S=setOf(kind,period);
+  if(S.unknown&&kind!=="jumin")return null; // 那时候怎么交的没说过
   if(kind==="pension")return S.ins?"company":S.insBy==="spouse"?null:S.age?"self":null;
   if(kind==="health")return S.ins?"company":depOf(S)?null:"self";
   return S.jumin==="special"?"company":S.jumin==="normal"?"self":null;
 }
 function whenOk(w,S){return Object.keys(w).every(function(k){return k==="city"||k==="jumin"?S[k]===w[k]:!!S[k]===w[k]})}
-function ruleOf(kind,period){var v=ledgerVia(kind,period),S=setOf(kind,period);return v?LG.rules.filter(function(r){return r.kind===kind&&r.via===v&&whenOk(r.when,S)})[0]||null:null}
+// 同一个引擎里“我的情况”和今天都不变：每一期的规则只查一次（提醒一轮要算几十万个账号）
+var RULES={};
+// 按期与否照现在的回答重算（记的时候市或怎么交选错了、后来改正的，库里存的那个结论不再算数）；只补记、没有缴纳日的照用户说的
+LEDGER=LEDGER.map(function(x){return x&&x.via==="self"&&isDate(x.paidOn)&&ledgerKindOk(x.kind)&&periodOk(x.kind,x.period)?Object.assign({},x,{onTime:onTimeOf(x.kind,x.period,x.paidOn,x.dueSrc==="user"?x.due:null)}):x});
+function ruleOf(kind,period){var k=kind+(period||"");if(Object.prototype.hasOwnProperty.call(RULES,k))return RULES[k];
+  var v=ledgerVia(kind,period),S=setOf(kind,period);return RULES[k]=v?LG.rules.filter(function(r){return r.kind===kind&&r.via===v&&whenOk(r.when,S)})[0]||null:null}
 // 这一期所在的那一段“自己交”是从哪天开始的：改成自己交、搬进这个市的那天；一直是自己交的用来日的日子（没填就是 null，看成很久以前）
 function selfSince(kind,period){
-  var S=setOf(kind,period),same=function(x){return kind==="jumin"?x.jumin===S.jumin:!x.ins&&!depOf(x)&&x.city===S.city};
-  var d=kind==="jumin"?monthEnd(periodMonth(period)):monthEnd(period),i=0;while(i<HIST.length&&d>=D(HIST[i].to))i++;
-  while(i>0&&same(HIST[i-1]))i--;
-  return i>0?D(HIST[i-1].to):kind==="jumin"?null:ledgerStart();
+  var S=setOf(kind,period),same=function(x){return kind==="jumin"?x.jumin===S.jumin:!x.ins&&!x.unknown&&!depOf(x)&&x.city===S.city};
+  var d=kind==="jumin"?monthEnd(periodMonth(period)):monthEnd(period),cut=HIST.filter(function(h){return (kind==="jumin"?h.k==="jumin":h.k==="insBy"||h.k==="city")&&D(h.to)<=d}).map(function(h){return h.to}),i=cut.length;
+  while(i>0&&same(setAt(addDays(D(cut[i-1]),-1))))i--;
+  return i>0?D(cut[i-1]):kind==="jumin"?null:ledgerStart();
 }
 // 依据行（上线规则处理后的）；已核实的才能算日期
 function basisOf(rule){return rule&&rule.basis?rowOf(rule.basis.node,rule.basis.row):null}
@@ -951,10 +964,10 @@ function periodMonth(period){var m=/^(\d{4})-(\d{2})$/.exec(period);if(m)return 
 function backfillPeriods(kind,from,to,via){
   var t=today(),now=ym(t),out=[],i=0,d;
   if(kind==="jumin"){
-    var fy=function(s){return +s.slice(5)>=6?+s.slice(0,4):+s.slice(0,4)-1},jr=LG.rules.filter(function(x){return x.kind==="jumin"&&x.fy})[0],inst=function(y){return via==="self"&&ledgerVia("jumin","FY"+y)!=="company"&&setAt(ymd(y,0,1)).city==="osaka-shi"&&ruleVerified(jr)?jr.fy[String(y)]:null};
+    var fy=function(s){return +s.slice(5)>=6?+s.slice(0,4):+s.slice(0,4)-1},jr=LG.rules.filter(function(x){return x.kind==="jumin"&&x.fy})[0],inst=function(y){return via==="self"&&setAt(ymd(y,0,1)).city==="osaka-shi"&&ruleVerified(jr)?(jr.fy[String(y)]||[]).filter(function(x){return ledgerVia("jumin","FY"+y+"-"+x.n)!=="company"}):null};
     for(var y=fy(from);y<=fy(to)&&out.length<=60;y++){
       var list=inst(y);
-      if(list){list.forEach(function(x){var p="FY"+y+"-"+x.n,pm=periodMonth(p);if(pm<from||pm>to)return;if(x.date?D(x.date)>t:pm>=now)return;out.push(p)});continue}
+      if(list&&list.length){list.forEach(function(x){var p="FY"+y+"-"+x.n,pm=periodMonth(p);if(pm<from||pm>to)return;if(x.date?D(x.date)>t:pm>=now)return;out.push(p)});continue}
       if(via==="self"&&(y+1)+"-06">now)continue;
       out.push("FY"+y);
     }
@@ -1039,6 +1052,8 @@ function prCoverage(){
           var parts=[];for(var n=1;n<=12;n++){var pn=p+"-"+n,rn=fyRaw(+p.slice(2),n)?ruleOf(kind,pn):null;if(rn&&rn.via==="self"&&rn.fy&&ruleVerified(rn))parts.push(slotOf(kind,pn).status)}
           if(parts.some(function(x){return x==="overdue"||x==="unrecorded"})){if(its.length)c.recorded++;c.unrecorded++;return}
           if(parts.some(function(x){return x==="due"})){c.notDue++;return}
+          // 年度中途改成公司扣的：剩下的是按设置推定的，不算“记录齐全”
+          if(parts.length&&its.length&&slotOf(kind,p).inferred){c.recorded++;c.companyInferred++;return}
         }
         if(its.length&&its.every(function(x){return x.via==="self"&&!x.paidOn&&!x.onTime&&isDate(x.due)&&D(x.due)>=t})){c.notDue++;return}
         if(!its.length){var s0=slotOf(kind,p);if(s0.inferred){c.companyInferred++;return}if(fyOf(t)===+p.slice(2)&&s0.status!=="unrecorded"){c.notDue++;return}c.unrecorded++;return}
@@ -1150,7 +1165,7 @@ function plan(){ var R = compute(), nq = nextQuest(R), pg = progress(R), g = goa
   // 这一次的确定申告提醒被用户关掉、或 4-5 标了完成时的说明（没有就是 null）
   taxNote: taxNote() } }
 return { EVRULES: EVRULES, NODES: NODES, DEF: DEF, STAGES: STAGES, CATS: CATS, REGULATED: REGULATED, LINKS: LINKS, JOBS: JOBS, CITY: CITY, PLT: PLT, OPTION_PARAMS: OPTION_PARAMS, STATUS_NAME: STATUS_NAME, SYS: SYS, SYS_FORMS: SYS_FORMS, RATE: RATE, RATE_ON: RATE_ON, OPTION_DATA: OPT,
-  goalOf: function(p){ return goalOf(p); }, GOAL_LABEL: GOAL_LABEL, GOAL_NODES: GOAL_NODES_ALL, COMMON_BASE: COMMON_BASE, DISCLAIMER: DISCLAIMER, roadmap: roadmap, goalGaps: goalGaps, pathsPR: pathsPR, keepClean: keepClean, yearSummary: yearSummary, ledgerView: ledgerView, prCoverage: prCoverage, prTimeline: prTimeline, ledgerRuleDue: function(kind, period){ var r = ruleDue(kind, period); return { due: r.due ? iso(r.due) : null, text: r.text }; }, ledgerOnTime: onTimeOf, ledgerNext: function(){ var v = ledgerView(), o = {}; ["pension", "health", "jumin"].forEach(function(k){ var s = v.slots && nextOf(v, k); if (!s && v.slots && answered(k) && D(P.ledgerOn)) s = v.slots.filter(function(x){ return x.kind === k && x.status === "due"; })[0]; if (s) o[k] = s; }); return o; }, ledgerPeriodOk: periodOk, ledgerBackfillPeriods: backfillPeriods, ledgerPeriodText: periodText, LEDGER_DATA: LG, ledgerBrief: ledgerBrief, reviewOf: function(n){ return reviewOf(typeof n === 'string' ? nodeOf(n) : n); }, reviewerOf: reviewerOf, rowsHash: rowsHash, condNow: condNow, optionValue: optionValue,
+  goalOf: function(p){ return goalOf(p); }, GOAL_LABEL: GOAL_LABEL, GOAL_NODES: GOAL_NODES_ALL, COMMON_BASE: COMMON_BASE, DISCLAIMER: DISCLAIMER, roadmap: roadmap, goalGaps: goalGaps, pathsPR: pathsPR, keepClean: keepClean, yearSummary: yearSummary, ledgerView: ledgerView, prCoverage: prCoverage, prTimeline: prTimeline, ledgerRuleDue: function(kind, period){ var r = ruleDue(kind, period); return { due: r.due ? iso(r.due) : null, text: r.text }; }, ledgerOnTime: onTimeOf, LEDGER_LABEL: { insBy: INSBY, city: CITYOF, jumin: JUMIN }, ledgerNext: function(){ var v = ledgerView(), o = {}; ["pension", "health", "jumin"].forEach(function(k){ var s = v.slots && nextOf(v, k); if (!s && v.slots && answered(k) && D(P.ledgerOn)) s = v.slots.filter(function(x){ return x.kind === k && x.status === "due"; })[0]; if (s) o[k] = s; }); return o; }, ledgerPeriodOk: periodOk, ledgerBackfillPeriods: backfillPeriods, ledgerPeriodText: periodText, LEDGER_DATA: LG, ledgerBrief: ledgerBrief, reviewOf: function(n){ return reviewOf(typeof n === 'string' ? nodeOf(n) : n); }, reviewerOf: reviewerOf, rowsHash: rowsHash, condNow: condNow, optionValue: optionValue,
   // 多方案比较（src/compare.js）用：节点和行的查找、待核实的标记、各打算的任务、积分的档位说明
   rowOf: rowOf, nodeOf: nodeOf, tagged: tagged, hideRow: hideRow,
   // 日语考试：资料（上线规则处理过的）、结果对各目标的影响（自测）、“日语考试”页的数据

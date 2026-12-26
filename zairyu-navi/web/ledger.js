@@ -8,6 +8,7 @@
   var METHOD=[["","不填"],["furikae","口座振替（从账户扣）"],["conbini","便利店"],["bank","银行窗口"],["card","信用卡"],["app","手机支付"],["window","区役所等窗口"],["other","其他"]];
   var KIND=[["pension","年金"],["health","医疗保险（国保或公司的）"],["jumin","住民税"]];
   function today(){return (window.VIEW&&VIEW.today)||new Date(Date.now()+324e5).toISOString().slice(0,10)}
+  function tomorrow(){return new Date(Date.parse(today()+"T00:00:00Z")+864e5).toISOString().slice(0,10)}
   function say(id,t){var m=$(id);if(m)m.textContent=t||""}
   function btn(t,cls,k,fn){var b=el("button",cls||"ghost",t);b.type="button";if(k)b.setAttribute("data-k",k);b.onclick=fn;return b}
   function sel(id,label,list,cur){var l=el("label",null,label);l.htmlFor=id;var s=el("select");s.id=id;list.forEach(function(o){var e=el("option",null,o[1]);e.value=o[0];s.appendChild(e)});if(cur!=null)s.value=cur;l.appendChild(s);return l}
@@ -39,25 +40,32 @@
   }
   var EDIT=false; // 设置过以后，点了“改这三个回答”
   function setupCard(box){
-    var c=el("div","card lg-setup");c.id="lg-setup-card";var again=!!P.ledgerOn;
-    c.appendChild(el("h3",null,again?"这三个问题的回答":"先回答三个问题"));
+    var c=el("div","card lg-setup");c.id="lg-setup-card";var again=!!P.ledgerOn||!!P.insBy,ans0={city:P.city,insBy:P.insBy,jumin:P.jumin},hs=P.ledgerHist||[],from0=hs.length?hs.map(function(h){return h.to}).sort().pop():today();
+    c.appendChild(el("h3",null,P.ledgerOn?"这三个问题的回答":"先回答三个问题"));
     c.appendChild(el("small",null,"按你的回答列出每一期。国民年金的期限全国一样；国保和住民税的纳期，资料里只有大阪市的，别的地方写“待核实”，你可以照缴款单自己填。"));
     var f1=group("住在哪个市");radios(f1,"lg-city",[["osaka-shi","大阪市"],["osaka-other","大阪府的其他市町村"],["other","其他地方"]],P.city);c.appendChild(f1);
     var f2=group("你的年金和医保怎么交");radios(f2,"lg-ins",[["company","公司从我的工资扣（厚生年金和公司的健康保险）"],["self","自己交国民年金和国民健康保险"],["spouse","由配偶扶养：配偶加入了厚生年金，两样都不用自己交"],["family","由父母、子女等家人的公司健康保险扶养：只自己交国民年金"]],insAnswer());c.appendChild(f2);
     var f3=group("住民税怎么交");radios(f3,"lg-jumin",[["special","公司从工资扣（工资单上有“住民税”一栏）"],["normal","按缴款单自己交（6月前后寄来纳税通知书）"],["unknown","不知道"]],P.jumin);c.appendChild(f3);
     if(again){
-      var f4=group("这次改是因为");radios(f4,"lg-why",[["from","情况变了（离职、入职、搬家等）：以前的期照原来的回答算"],["all","以前选错了：全部按新的回答算"]],"from");
-      f4.appendChild(dateIn("lg-from","从哪天起变的",today(),today()));c.appendChild(f4);
+      var f4=group("这次改是因为");radios(f4,"lg-why",[["from","情况变了（离职、入职、搬家等）：那天以前的期照原来的回答算"],["all","以前选错了：改了的那几项，以前的期也按新的回答算"]],"from");
+      f4.appendChild(dateIn("lg-from","从哪天起变的（离职的填最后在职日的第二天）",from0,tomorrow()));c.appendChild(f4);
     }
     var row=el("div","row");row.appendChild(btn("保存","act","lg-setup-save",function(){
       var city=picked("lg-city"),ins=picked("lg-ins"),ju=picked("lg-jumin");
       if(!city||!ins||!ju){say("lg-setup-msg","三个问题都要选（不知道住民税怎么交时选“不知道”）");return}
       var b={city:city,insBy:ins,jumin:ju};
-      if(again){b.ledgerFrom=picked("lg-why")==="all"?"all":$("lg-from").value;if(!b.ledgerFrom){say("lg-setup-msg","请选从哪天起变的");return}}
+      // 从哪天起：改了以前答过的，或者只改日子的时候才传
+      if(again){var all=picked("lg-why")==="all",d=$("lg-from").value,ch=["city","insBy","jumin"].filter(function(k){return ans0[k]&&ans0[k]!=="unknown"&&ans0[k]!==b[k]}).length;
+        if(!all&&!d){say("lg-setup-msg","请选从哪天起变的");return}
+        if(all)b.ledgerFrom="all";else if(ch||d!==from0)b.ledgerFrom=ch&&d===from0&&hs.length?null:d;
+        if(b.ledgerFrom===null){say("lg-setup-msg","请把“从哪天起变的”改成这次变化的那天（现在显示的是上一次的）");$("lg-from").focus();return}}
       // 直接改这几项（不走整份同步）：从哪天起变的只有这个接口收
-      (H.flush?H.flush():Promise.resolve(true)).then(function(){return H.api("PATCH","/users/"+H.uid()+"/profile",b)}).then(function(u){
+      (H.flush?H.flush():Promise.resolve(true)).then(function(){var v=H.version?H.version():null;if(v!=null)b.version=v;return H.api("PATCH","/users/"+H.uid()+"/profile",b)}).then(function(u){
         ["city","insBy","ins","jumin","ledgerOn","ledgerHist"].forEach(function(k){if(u[k]!==undefined)P[k]=u[k]});EDIT=false;
-        return H.pull?H.pull():null}).then(function(){return load()}).then(function(){toast("已保存，按你的回答列出了每一期");var h=$("lg-h");if(h)h.focus()}).catch(function(e){say("lg-setup-msg","没有保存："+H.why(e))});
+        return H.pull?H.pull():null}).then(function(){return load()}).then(function(){toast("已保存，按你的回答列出了每一期");var h=$("lg-h");if(h)h.focus()}).catch(function(e){
+        // 另一台设备刚改过：读回最新的，请再看一遍（不拿旧的回答盖掉）
+        if(e&&e.status===409&&H.pull)return Promise.resolve(H.pull()).then(function(){draw();say("lg-setup-msg","另一台设备刚改过，已经换成最新的回答。请再看一遍再保存。")});
+        say("lg-setup-msg","没有保存："+H.why(e))});
     }));
     if(EDIT)row.appendChild(btn("取消","ghost","lg-setup-cancel",function(){EDIT=false;draw();focusOn("lg-setup-edit")}));
     c.appendChild(row);

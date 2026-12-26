@@ -95,27 +95,41 @@ function validateCond(v) {
 //    （lifeGoal 为 pr ⇔ pr 为 true）。旧的网页只改 pr，新的网页两项都发；两台设备合并后两项不一致时，也在这里重新对齐。
 // 2. 积分条件（cond）变了，condOn 记为今天（年龄按它往后加满几年，见引擎）；客户端传来的 condOn 不用。
 // 4. 年金和医保怎么交（insBy）和旧的“公司社保”（ins）两边对齐。opts.explicit：这次传来的 ins 是用户明确说的（PATCH、助手），不是网页整份同步带着的默认值，没变也算答过。
-// 5. 设置过缴费记录以后，怎么交、哪个市、是不是 20 至 59 岁变了：旧的回答连同“到哪天为止”记进 ledgerHist，以前的期照旧的回答算（引擎的 setOf）。
-const LEDGER_SET = ['ins', 'insBy', 'age', 'city', 'jumin'], LEDGER_HIST_MAX = 24;
-function ledgerHistOf(out, cur, from, today) {
-  const now = Object.fromEntries(LEDGER_SET.map((k) => [k, cur[k]])), hist = (Array.isArray(cur.ledgerHist) ? cur.ledgerHist : []).map((h) => Object.assign({}, h));
-  if (from != null && from !== 'all' && from > today) throw new HttpError(422, '从哪天起变的须不晚于今天');
-  if (from === 'all') return hist.length ? [] : null;
-  const noIns = !cur.insBy && !cur.ins, blank = { ins: noIns, insBy: noIns, age: false, city: !cur.city, jumin: !cur.jumin || cur.jumin === 'unknown' };
-  const diff = LEDGER_SET.filter((k) => Object.hasOwn(out, k) && out[k] !== (cur[k] == null ? '' : cur[k]));
-  if (!diff.length) return null;
-  // 原来没答过的（或“不知道”）现在答了：是补上回答，不是情况变了，以前的几段里空着的也补上
-  for (const h of hist) { if (!h.insBy && !h.ins) for (const k of ['ins', 'insBy']) if (diff.includes(k)) h[k] = out[k]; if (diff.includes('city') && !h.city) h.city = out.city; if (diff.includes('jumin') && (!h.jumin || h.jumin === 'unknown')) h.jumin = out.jumin; }
-  const changed = diff.filter((k) => !blank[k]);
-  // 同一天里第二次改的算更正（刚设置、刚改过就发现选错了）
-  const last = hist.length ? hist[hist.length - 1].to : cur.ledgerOn, d = from || today;
-  if (!changed.length || !from && last === today) return JSON.stringify(hist) === JSON.stringify(cur.ledgerHist || []) ? null : hist;
-  const at = hist.find((h) => h.to > d) || now, old = Object.fromEntries(LEDGER_SET.map((k) => [k, at[k]]));
-  // 这次一起补上的回答，以前那一段也用它
-  if (!old.insBy && !old.ins && blank.insBy) for (const k of ['ins', 'insBy']) if (diff.includes(k)) old[k] = out[k];
-  if (!old.city && diff.includes('city')) old.city = out.city;
-  if ((!old.jumin || old.jumin === 'unknown') && diff.includes('jumin')) old.jumin = out.jumin;
-  return hist.filter((h) => h.to < d).concat([Object.assign({ to: d }, old)]).slice(-LEDGER_HIST_MAX);
+// 5. 怎么交（insBy）、哪个市（city）、住民税怎么交（jumin）、是不是 20 至 59 岁（age）变了：旧的回答记进 ledgerHist，以前的期照旧的回答算（引擎的 setAt）。
+// ledgerHist：[{ k, v, to, on }]：k 这一项在 to 那天以前是 v；on 是哪天改的。每一项各记各的：先报离职、再补报更早的搬家，互不影响。
+const LEDGER_SET = ['insBy', 'age', 'city', 'jumin'], LEDGER_HIST_MAX = 40;
+const nextDay = (d) => new Date(Date.parse(d + 'T00:00:00Z') + 864e5).toISOString().slice(0, 10);
+// patch：已经对齐过 ins、insBy 的改动；from：从哪天起（没传是 null，等于今天；'all' 是以前选错了）。返回新的历史，没变返回 null
+function ledgerHistOf(patch, cur, from, today) {
+  // 明天也收：最后一天上班的当晚就来改的，离职是从第二天起
+  if (from != null && from !== 'all' && from > nextDay(today)) throw new HttpError(422, '从哪天起变的须不晚于今天');
+  const was = (k) => (k === 'insBy' ? cur.insBy || (cur.ins ? 'company' : '') : cur[k] == null ? '' : cur[k]);
+  // 没答过：空的、“不知道”；没设置过缴费记录时，“20至59岁”只是默认值
+  const blank = (k, v) => v === '' || k === 'jumin' && v === 'unknown' || k === 'age' && !cur.ledgerOn;
+  const old = (Array.isArray(cur.ledgerHist) ? cur.ledgerHist : []).filter((h) => h && LEDGER_SET.includes(h.k) && isDate(h.to));
+  const diff = LEDGER_SET.filter((k) => Object.hasOwn(patch, k) && patch[k] !== was(k)), now = (k) => (Object.hasOwn(patch, k) ? patch[k] : was(k));
+  let h = old.map((x) => Object.assign({}, x));
+  if (from === 'all') h = diff.length ? h.filter((x) => !diff.includes(x.k)) : [];
+  else if (!diff.length) {
+    // 回答没变、只改了日子：把最近一次变化挪到那天
+    if (from == null || !h.length) return null;
+    const last = h.map((x) => x.on || x.to).sort().pop(), move = h.filter((x) => (x.on || x.to) === last);
+    for (const m of move) { h = h.filter((x) => x === m || x.k !== m.k || x.to < from); m.to = from; }
+  } else for (const k of diff) {
+    const v0 = was(k), mine = h.filter((x) => x.k === k), rest = h.filter((x) => x.k !== k), last = mine[mine.length - 1], d = from || today;
+    if (patch[k] === '') { h = rest; continue; }
+    // 补上以前没答过的（没说从更早的哪天起）：不是情况变了，以前空着的几段也补上
+    // 说了从更早的哪天起的，只有“不知道”和没答过的年金医保才另记一段（那天以前没说过，不推算）
+    if (blank(k, v0) && !(from && from < today && (v0 === 'unknown' || k === 'insBy'))) { h = rest.concat(mine.map((x) => (blank(k, x.v) ? Object.assign(x, { v: patch[k] }) : x))); continue; }
+    // 同一天里又改这一项：是更正，分界的日子不动
+    if ((!from || from === today) && (last ? last.on === today : cur.ledgerOn === today)) continue;
+    const at = mine.find((x) => x.to > d);
+    h = rest.concat(mine.filter((x) => x.to < d), [{ k, v: at ? at.v : v0, to: d, on: today }]);
+  }
+  h.sort((a, b) => (a.to < b.to ? -1 : a.to > b.to ? 1 : LEDGER_SET.indexOf(a.k) - LEDGER_SET.indexOf(b.k)));
+  // 和后一段一样的去掉（改过去又改回来的）
+  h = h.filter((x, i) => { const nx = h.slice(i + 1).find((y) => y.k === x.k); return x.v !== (nx ? nx.v : now(x.k)); }).slice(-LEDGER_HIST_MAX);
+  return JSON.stringify(h) === JSON.stringify(old) ? null : h;
 }
 function finishProfilePatch(patch, cur, today, opts) {
   cur = cur || {};
@@ -132,8 +146,10 @@ function finishProfilePatch(patch, cur, today, opts) {
   const byIn = Object.hasOwn(out, 'insBy') && out.insBy !== (cur.insBy || ''), insIn = Object.hasOwn(out, 'ins') && (out.ins !== !!cur.ins || !!(opts && opts.explicit) && !cur.insBy);
   if (byIn) { if (out.insBy) out.ins = out.insBy === 'company'; }
   else if (insIn) out.insBy = out.ins ? 'company' : 'self';
-  if (cur.ledgerOn) { const h = ledgerHistOf(out, cur, from, today); if (h) out.ledgerHist = h; }
+  const hist = ledgerHistOf(out, cur, from, today); if (hist) out.ledgerHist = hist;
   if (!cur.ledgerOn && ['city', 'jumin'].some((k) => Object.hasOwn(out, k) && out[k] !== '')) out.ledgerOn = today;
+  // 从零开始（三项都清空）：以前的历史和设置的日子也清掉
+  if (cur.ledgerOn && ['insBy', 'city', 'jumin'].every((k) => out[k] === '')) { out.ledgerOn = ''; out.ledgerHist = []; }
   if (Object.hasOwn(out, 'cond')) {
     if (JSON.stringify(out.cond) !== JSON.stringify(cur.cond || {})) out.condOn = Object.keys(out.cond).length ? today : '';
     else if (cur.condOn != null) out.condOn = cur.condOn;
