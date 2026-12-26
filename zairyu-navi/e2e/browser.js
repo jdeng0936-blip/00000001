@@ -83,7 +83,7 @@ async function step(name, fn) {
   await step('填情况、完成任务都存到服务器，页面和服务器算出的下一步一致', async () => {
     await p.evaluate(() => { P.status = 'work'; P.entry = '2026-11-18'; P.addr = '2026-11-20'; P.ins = true; save(); bind(); renderAll(); });
     await p.waitForTimeout(800);
-    assert.equal((await get()).profile.status, 'work', '填的情况应当已存到服务器');
+    const saved = (await get()).profile; assert.deepEqual([saved.status, saved.ins], ['work', true], '填的情况应当已存到服务器');
     await p.evaluate(() => complete('1-1', true)); await p.waitForTimeout(800);
     assert.deepEqual((await get()).done, { '1-1': true });
     plan = await json(`/api/users/${acct.id}/plan`, { headers: h });
@@ -672,6 +672,11 @@ async function step(name, fn) {
     await lx.check('#lg-ins-self'); await lx.check('#lg-why-all'); assert.equal(await lx.isVisible('#lg-from'), false); await lx.click('[data-k="lg-setup-save"]');
     await lx.waitForFunction((k) => !document.getElementById('lg-setup-card') && !!document.querySelector('[data-slot="' + k + '"] [data-k^="lg-skip-"]'), jk, { timeout: 8000 });
     const u2 = await json(`/api/users/${la.id}`, { headers: lh }); assert.deepEqual([u2.profile.insBy, u2.profile.ins, u2.profile.ledgerHist], ['self', false, []]);
+    // “我的情况”里勾“公司社保”：不悄悄按今天算，带到这里选日子；取消就什么都没改
+    await lx.evaluate(() => { const c = document.getElementById('f-ins'); c.checked = true; c.dispatchEvent(new Event('change')); });
+    await lx.waitForFunction(() => location.hash === '#ledger' && document.getElementById('lg-ins-company') && document.getElementById('lg-ins-company').checked && !document.getElementById('lg-whybox').hidden, null, { timeout: 5000 });
+    assert.equal(await lx.isChecked('#f-ins'), false); await lx.click('[data-k="lg-setup-cancel"]'); await lx.waitForSelector('[data-k="lg-setup-edit"]', { timeout: 5000 });
+    assert.equal((await json(`/api/users/${la.id}`, { headers: lh })).profile.insBy, 'self');
     // 我交了：收据写了号码，服务器拒绝，说明原样显示，输入留着
     await lx.click('[data-k="lg-paid-' + slotKey + '"]');
     assert.equal(await lx.inputValue('#lg-f-date'), isoDay(0));
@@ -729,6 +734,13 @@ async function step(name, fn) {
     await lx.selectOption('#lg-a-kind', 'health'); await lx.selectOption('#lg-a-year', isoDay(0).slice(0, 4)); await lx.selectOption('#lg-a-month', isoDay(0).slice(5, 7)); await lx.fill('#lg-a-due', isoDay(10));
     await lx.click('[data-k="lg-a-save"]');
     await lx.waitForFunction(() => { const k = document.querySelector('.lg-kind[data-kind="health"]'); return k && /你照缴款单填的/.test(k.textContent); }, null, { timeout: 5000 });
+    // 一次照通知书加 4 期住民税：后面几期也看得到（收在“以后的”里，刚加的展开）
+    for (let n = 1; n <= 4; n++) {
+      const y = +isoDay(0).slice(0, 4) + (isoDay(0).slice(5) >= '06' ? 0 : -1), due = isoDay(20 + n * 30);
+      if (!(await lx.evaluate(() => document.getElementById('lg-add').open))) await lx.click('#lg-add summary');
+      await lx.selectOption('#lg-a-kind', 'jumin'); await lx.selectOption('#lg-a-year', String(y)); await lx.selectOption('#lg-a-n', String(n)); await lx.fill('#lg-a-due', due); await lx.click('[data-k="lg-a-save"]');
+      await lx.waitForFunction((k) => { const li = document.querySelector('[data-slot="' + k + '"]'); return li && li.getBoundingClientRect().height > 0 && /你照缴款单填的/.test(li.textContent); }, 'jumin/FY' + y + '-' + n, { timeout: 5000 });
+    }
     await lc.close();
   });
 

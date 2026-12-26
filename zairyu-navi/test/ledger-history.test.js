@@ -136,6 +136,11 @@ test('第三轮检查：同一天生效的第二次改动不丢掉更早的回�
   // 从零开始：以前没答过 insBy 的也清干净；整份同步（不是 explicit）也一样
   const z = finishProfilePatch({ insBy: '', ins: false, city: '', jumin: '' }, live(['2026-12-26', { city: 'osaka-shi', jumin: 'normal' }]), '2027-04-05', { explicit: true });
   assert.deepEqual([z.insBy, z.ledgerOn, z.ledgerHist], ['', '', []]);
+  // 一直没答过的人，整份同步里三项也都是空的：不是从零开始，刚勾的“公司社保”要存下来
+  const whole = finishProfilePatch(Object.assign({}, P0, { ins: true }), P0, '2026-12-26');
+  assert.deepEqual([whole.ins, whole.insBy], [true, 'company']);
+  // 只在这一次用的两个键从不存进概况（存了的话，网页整份同步会把它们一再带回来）
+  for (const q of [live(company, ['2027-06-03', { insBy: 'self', ledgerFrom: '2027-06-01' }]), fix(p, '2027-08-11', 'insBy', '2027-06-01', null)]) assert.ok(!('ledgerFrom' in q) && !('ledgerFix' in q));
   // 搬进大阪市的那一年度，住民税还是交给原来的市：写明照那边的缴款单添加
   const k = eng(live(['2026-12-26', Object.assign({}, SELF, { city: 'other' })], ['2027-01-20', { city: 'osaka-shi', ledgerFrom: '2027-01-10' }]), '2027-01-25').ledgerView().kinds.find((x) => x.kind === 'jumin');
   assert.equal(k.manual, true); assert.match(k.hint, /2026年1月1日住的那个市/);

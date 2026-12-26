@@ -383,7 +383,10 @@ function bind(){
   var m={"f-status":"status","f-entry":"entry","f-addr":"addr","f-exp":"exp","f-ins":"ins","f-age":"age","f-lic":"lic","f-goal":"lifeGoal","p-arrive":"arrive","p-married":"married","p-work":"work","p-hsp":"hsp","p-jp":"jp"};
   Object.keys(m).forEach(function(id){var e=$(id),k=m[id],chk=e.type==="checkbox";if(chk)e.checked=!!P[k];else e.value=k==="lifeGoal"?(P.lifeGoal||(P.pr?"pr":"")):(P[k]||"");
     // 长期打算和旧的“以永驻为目标”（pr）一起改，两项保持一致（服务器也会对齐）
-    e.onchange=function(){P[k]=chk?e.checked:e.value;if(k==="lifeGoal")P.pr=e.value==="pr";if(k==="ins")P.insBy=P.ins?"company":by0==="spouse"||by0==="family"?by0:"self";save();SEL=null;renderPR();if(PL.topic==="drive")renderPlans()}});
+    e.onchange=function(){
+      // 设置过缴费记录的人改“公司社保”：要一起记从哪天起变的，不猜日期，去缴费记录那里改
+      if(k==="ins"&&P.ledgerOn){var w=e.checked?"company":"self";e.checked=!!P.ins;withLedger(function(){ZLedger.edit(w)});location.hash="#ledger";toast("从哪天起变的要一起记：请在这里选好再保存");return}
+      P[k]=chk?e.checked:e.value;if(k==="lifeGoal")P.pr=e.value==="pr";if(k==="ins")P.insBy=P.ins?"company":by0==="spouse"||by0==="family"?by0:"self";save();SEL=null;renderPR();if(PL.topic==="drive")renderPlans()}});
   // 你最看重什么（多选、有先后；控件在 start.js，和开始的问题共用）
   if(window.ZStart&&$("f-prio"))ZStart.prio($("f-prio"),"fp",save);
 }

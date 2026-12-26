@@ -38,8 +38,9 @@
     var a="";try{a=localStorage.getItem("zairyu-ins-answer")||""}catch(e){}
     return P.ins===true?"company":a==="no"&&P.ins===false?"self":"";
   }
-  var EDIT=false; // 设置过以后，点了“改这三个回答”
-  var CITY=[["osaka-shi","大阪市"],["osaka-other","大阪府的其他市町村"],["other","其他地方"]];
+  var JUST=null; // 刚添加的那一期：在收起来的一组里也展开
+  var EDIT=false,WANT=""; // WANT：从“我的情况”带过来的新回答（公司社保勾上、取消）； 设置过以后，点了“改这三个回答”
+  var CITIES=[["osaka-shi","大阪市"],["osaka-other","大阪府的其他市町村"],["other","其他地方"]];
   var INS=[["company","公司从我的工资扣（厚生年金和公司的健康保险）"],["self","自己交国民年金和国民健康保险"],["spouse","由配偶扶养：配偶加入了厚生年金，两样都不用自己交"],["family","由父母、子女等家人的公司健康保险扶养：只自己交国民年金"]];
   var JUMIN=[["special","公司从工资扣（工资单上有“住民税”一栏）"],["normal","按缴款单自己交（6月前后寄来纳税通知书）"],["unknown","不知道"]];
   // 直接改这几项（不走整份同步）：带上版本号，另一台设备刚改过的话先读回最新的
@@ -54,8 +55,8 @@
     var c=el("div","card lg-setup");c.id="lg-setup-card";var ans0={city:P.city,insBy:insAnswer()===P.insBy?P.insBy:P.ins===true?"company":"",jumin:P.jumin};
     c.appendChild(el("h3",null,P.ledgerOn?"这三个问题的回答":"先回答三个问题"));
     c.appendChild(el("small",null,"按你的回答列出每一期。国民年金的期限全国一样；国保和住民税的纳期，资料里只有大阪市的，别的地方写“待核实”，你可以照缴款单自己填。"));
-    var f1=group("住在哪个市");radios(f1,"lg-city",CITY,P.city);c.appendChild(f1);
-    var f2=group("你的年金和医保怎么交");radios(f2,"lg-ins",INS,insAnswer());c.appendChild(f2);
+    var f1=group("住在哪个市");radios(f1,"lg-city",CITIES,P.city);c.appendChild(f1);
+    var f2=group("你的年金和医保怎么交");radios(f2,"lg-ins",INS,WANT||insAnswer());c.appendChild(f2);
     var f3=group("住民税怎么交");radios(f3,"lg-jumin",JUMIN,P.jumin);c.appendChild(f3);
     // 改了以前答过的，才问是情况变了还是以前选错了；不猜日期
     var f4=group("和以前的回答不一样，是因为");f4.id="lg-whybox";radios(f4,"lg-why",[["from","情况变了（离职、入职、搬家等）：那天以前的期照原来的回答算"],["all","以前就是这样，当时选错了或不知道：以前的期也按新的回答算"]],"from");
@@ -68,9 +69,9 @@
       var b=picks();if(!b.city||!b.insBy||!b.jumin){say("lg-setup-msg","三个问题都要选（不知道住民税怎么交时选“不知道”）");return}
       if(P.ledgerOn&&b.city===P.city&&b.insBy===P.insBy&&b.jumin===P.jumin){say("lg-setup-msg","三个回答都没有改。"+((P.ledgerHist||[]).length?"要改以前某一次变化的日期，请用下面的“以前的变化”。":""));return}
       if(changed().length){b.ledgerFrom=picked("lg-why")==="all"?"all":$("lg-from").value;if(!b.ledgerFrom){say("lg-setup-msg","请选从哪天起变的");$("lg-from").focus();return}}
-      patchP(b,"lg-setup-msg",function(){EDIT=false;draw();toast("已保存，按你的回答列出了每一期");var h=$("lg-h");if(h)h.focus()});
+      patchP(b,"lg-setup-msg",function(){EDIT=false;WANT="";draw();toast("已保存，按你的回答列出了每一期");var h=$("lg-h");if(h)h.focus()});
     }));
-    if(EDIT)row.appendChild(btn("取消","ghost","lg-setup-cancel",function(){EDIT=false;draw();focusOn("lg-setup-edit")}));
+    if(EDIT)row.appendChild(btn("取消","ghost","lg-setup-cancel",function(){EDIT=false;WANT="";draw();focusOn("lg-setup-edit")}));
     c.appendChild(row);
     var m=el("p","lead");m.id="lg-setup-msg";m.setAttribute("role","status");c.appendChild(m);
     if(EDIT&&(P.ledgerHist||[]).length)c.appendChild(histList());
@@ -78,7 +79,7 @@
   }
   // 以前的变化：一条一条列出来，可以改日期或去掉
   var HNAME={insBy:"年金和医保",city:"住在哪个市",jumin:"住民税",age:"是不是20至59岁"};
-  function hval(k,v){if(k==="age")return v?"是":"不是";var r={insBy:INS,city:CITY,jumin:JUMIN}[k].filter(function(x){return x[0]===v})[0];return r?r[1].replace(/（.*|：.*/,""):"没说过"}
+  function hval(k,v){if(k==="age")return v?"是":"不是";var r={insBy:INS,city:CITIES,jumin:JUMIN}[k].filter(function(x){return x[0]===v})[0];return r?r[1].replace(/（.*|：.*/,""):"没说过"}
   function histList(){
     var d=el("div");d.id="lg-hist";d.appendChild(el("h4",null,"以前的变化"));var ul=el("ul","rem");
     P.ledgerHist.forEach(function(h){
@@ -116,7 +117,7 @@
       if(s.dueSrc==="user"||s.method||s.receipt){put(s.kind,s.period,{via:"self"},"lg-msg").catch(function(){});return}
       H.api("DELETE","/users/"+H.uid()+"/ledger/"+s.kind+"/"+encodeURIComponent(s.period)).then(function(){toast("已恢复");return reload()}).then(function(){after(s.kind)}).catch(function(e){toast(H.why(e))})}))}
     else if(s.recorded)acts.appendChild(btn("删除这一期的记录","ghost","lg-del-"+key,function(){
-      H.api("DELETE","/users/"+H.uid()+"/ledger/"+s.kind+"/"+encodeURIComponent(s.period)).then(function(){toast("已删除这一期的记录");return reload()}).catch(function(e){toast(H.why(e))})}));
+      H.api("DELETE","/users/"+H.uid()+"/ledger/"+s.kind+"/"+encodeURIComponent(s.period)).then(function(){toast("已删除这一期的记录");return reload()}).then(function(){focusOn("lg-paid-"+key)||after(s.kind)}).catch(function(e){toast(H.why(e))})}));
     if(acts.childNodes.length)li.appendChild(acts);
     if(OPEN===key+"/paid")li.appendChild(paidForm(s));
     if(OPEN===key+"/due")li.appendChild(dueForm(s));
@@ -179,7 +180,7 @@
     var row=el("div","row");row.appendChild(btn("添加","act","lg-a-save",function(){
       var k=$("lg-a-kind").value,p=k==="jumin"?"FY"+$("lg-a-year").value+"-"+$("lg-a-n").value:$("lg-a-year").value+"-"+$("lg-a-month").value,b={via:"self",fresh:true};
       if($("lg-a-due").value)b.due=$("lg-a-due").value;
-      put(k,p,b,"lg-a-msg").then(function(){OPEN=null}).catch(function(){});
+      JUST=k+"/"+p;put(k,p,b,"lg-a-msg").then(function(){focusOn("lg-paid-"+k+"/"+p)}).catch(function(){}).then(function(){JUST=null});
     }));d.appendChild(row);
     var m=el("p","lead");m.id="lg-a-msg";m.setAttribute("role","status");d.appendChild(m);
     box.appendChild(d);
@@ -238,8 +239,10 @@
       var sec=el("section","lg-kind");sec.setAttribute("data-kind",k.kind);
       sec.appendChild(el("h3",null,k.label+"："+k.viaLabel));if(k.hint)sec.appendChild(el("p","lead",k.hint));
       var ss=V.slots.filter(function(s){return s.kind===k.kind});
-      var next=ss.filter(function(s){return s.status==="due"}).slice(0,2),od=ss.filter(function(s){return s.status==="overdue"}),past=ss.filter(function(s){return s.status!=="due"&&s.status!=="overdue"}).reverse();
+      var due=ss.filter(function(s){return s.status==="due"}),next=due.slice(0,2),later=due.slice(2).filter(function(s){return s.recorded}),od=ss.filter(function(s){return s.status==="overdue"}),past=ss.filter(function(s){return s.status!=="due"&&s.status!=="overdue"}).reverse();
       var ul=el("ul","rem");next.concat(od).forEach(function(s){ul.appendChild(slotLine(s))});if(ul.childNodes.length)sec.appendChild(ul);
+      // 自己添加过、还没到的（例如住民税的后几期）：收在一起，不能让人以为没存上
+      if(later.length){var dl=el("details","lg-later");dl.open=later.some(function(s){return OPEN&&OPEN.indexOf(s.kind+"/"+s.period+"/")===0||s.kind+"/"+s.period===JUST});dl.appendChild(el("summary",null,"以后的、你填过的 "+later.length+" 期"));var ll=el("ul","rem");later.forEach(function(s){ll.appendChild(slotLine(s))});dl.appendChild(ll);sec.appendChild(dl)}
       if(past.length){var dt=el("details","lg-past");dt.open=past.some(function(s){return OPEN&&OPEN.indexOf(s.kind+"/"+s.period+"/")===0});dt.appendChild(el("summary",null,"以前的和已经处理的 "+past.length+" 期"));var pl=el("ul","rem");past.forEach(function(s){pl.appendChild(slotLine(s))});dt.appendChild(pl);sec.appendChild(dt)}
       if(!ss.length)sec.appendChild(el("p","lead","还没有要列的期。"));
       box.appendChild(sec);
@@ -257,5 +260,5 @@
     T.breaks.forEach(function(b){var li=el("li"),sp=el("span",null,b.text.replace(/^【待核实】/,""));sp.appendChild(el("span","tag info",b.node));if(!b.verified)sp.appendChild(el("span","tag","待核实"));li.appendChild(sp);ul.appendChild(li)});
     $("tl-note").textContent=T.note||"";
   }
-  window.ZLedger={init:function(h){H=h},load:load,draw:draw,drawTimeline:drawTimeline,reset:function(){V=null;OPEN=null;BF=null}};
+  window.ZLedger={init:function(h){H=h},load:load,draw:draw,drawTimeline:drawTimeline,edit:function(w){EDIT=true;WANT=w||"";if(V)draw()},reset:function(){V=null;OPEN=null;BF=null;EDIT=false;WANT=""}};
 })();

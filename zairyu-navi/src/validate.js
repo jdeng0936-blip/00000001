@@ -154,7 +154,8 @@ function finishProfilePatch(patch, cur, today, opts) {
   delete out.condOn;
   // 3. 缴费记录的设置（city、jumin）第一次填的那天记为 ledgerOn：这一天以前的期只算“还没记录”，不算“过了期限”（不拿用户没来得及记的旧账吓人）。客户端传来的不用。
   delete out.ledgerOn;
-  const from = out.ledgerFrom, fix = out.ledgerFix, reset = ['insBy', 'city', 'jumin'].every((k) => patch[k] === ''); delete out.ledgerFrom; delete out.ledgerFix; delete out.ledgerHist;
+  // reset（从零开始）：原来答过、现在三项都清空；一直没答过的人整份同步也是三项都空，不算
+  const from = out.ledgerFrom, fix = out.ledgerFix, reset = !patch.ins && ['insBy', 'city', 'jumin'].every((k) => patch[k] === '') && ['insBy', 'city', 'jumin', 'ledgerOn'].some((k) => cur[k]); delete out.ledgerFrom; delete out.ledgerFix; delete out.ledgerHist;
   const byIn = Object.hasOwn(out, 'insBy') && out.insBy !== (cur.insBy || ''), insIn = Object.hasOwn(out, 'ins') && (out.ins !== !!cur.ins || !!(opts && opts.explicit) && !cur.insBy);
   if (reset) out.ins = false;
   else if (byIn) { if (out.insBy) out.ins = out.insBy === 'company'; }
