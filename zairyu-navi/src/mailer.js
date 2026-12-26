@@ -235,8 +235,8 @@ function filingLines(x) {
 }
 // 应用链接前面的那句。“标了以后不再提醒”要对这封里的每一条都成立：年末调整、确定申告（again）标了只停这一次；住民税（带 note，说明写在那一条下面）标完成停不了
 function doneText(items) {
-  if (items.every((x) => x.note)) return '查看全部提醒';
-  return '查看全部提醒、把办完的事标成已完成（标了以后不再提醒' + (items.some((x) => x.again && !x.note) ? '；年末调整和确定申告标了只停这一次，下一次到时候还会提醒' : '') + (items.some((x) => x.note) ? '；住民税除外' : '') + '）';
+  if (items.every((x) => x.note || x.pay)) return '查看全部提醒';
+  return '查看全部提醒、把办完的事标成已完成（标了以后不再提醒' + (items.some((x) => x.again && !x.note) ? '；年末调整和确定申告标了只停这一次，下一次到时候还会提醒' : '') + (items.some((x) => x.note) ? '；每年6月的住民税除外' : '') + (items.some((x) => x.pay) ? '；缴费的另外记，见下面' : '') + '）';
 }
 // 提醒邮件。items：[{ due: 'YYYY-MM-DD', daysLeft, txt, src, dl, early }]（按日期排好；dl 为真的是期限，其余是该留意的日子；early 是离期限超过 7 天的第一封，单独一封，不能说成“快到期”）；appUrl：应用的地址；unsubUrl：这位用户的退订链接。
 // 带 filing 的（确定申告）下面多一段一般条件和“我今年不用申告”的链接（filingLines）。
@@ -259,6 +259,7 @@ function reminderMail(items, appUrl, unsubUrl) {
   });
   const text = '你在在留导航里打开了邮件提醒。' + (early ? '下面这件事离期限还有一段时间，先提醒一次，要办的人可以早点准备：' : allDl ? '下面的事快到期限了：' : '下面的事到了该留意的日子（写着“到期”的是期限，其余是该开始办或该留意的日子）：') + '\n\n' + blocks.join('\n\n') +
     '\n\n' + doneText(items) + '：\n' + appUrl + '/#reminders' +
+    (items.some((x) => x.pay) ? '\n\n缴费的：已经交了或者不用你交的，在“缴费记录”里点那一期的“我交了”或“这一期不用交”，就不再提醒那一期；已经不是自己交的，点“改这三个回答”：\n' + appUrl + '/#ledger' : '') +
     '\n\n日期是按你填的情况推算的，只供参考，不是针对你个人情况的意见；期限以官署的通知和说明为准。邮件可能晚到或收不到，请不要只靠邮件记期限。' +
     '\n\n不想再收到提醒邮件：打开下面的链接点“退订”，不用登录；也可以在应用的“账号和邮箱”里关掉。\n' + unsubUrl + SIGN;
   // 邮件客户端的“退订”按钮用这两个头（RFC 8058 的一键退订）

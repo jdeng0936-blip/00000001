@@ -9,7 +9,7 @@ const Q = require('../eval/questions.json');
 const { pageSource } = require('./web-source');
 
 const NOW = '2026-12-07T03:00:00Z';
-const SELF = { status: 'work', entry: '2020-04-01', addr: '2020-04-03', arrive: '2020-04-01', work: '2020-04-01', exp: '2027-11-20', ins: false, age: true, city: 'osaka-shi', jumin: 'normal', ledgerOn: '2026-12-01', lifeGoal: 'pr', pr: true, jp: 'n2', trips: [] };
+const SELF = { status: 'work', entry: '2020-04-01', addr: '2020-04-03', arrive: '2020-04-01', work: '2020-04-01', exp: '2027-11-20', ins: false, insBy: 'self', age: true, city: 'osaka-shi', jumin: 'normal', ledgerOn: '2026-12-01', lifeGoal: 'pr', pr: true, jp: 'n2', trips: [] };
 const eng = (profile, ledger, opts) => createEngine(Object.assign({ profile, ledger: ledger || [], now: NOW, nodes: UNV }, opts || {}));
 // 纳期等依据行 2026-12-25 已按官方全文核实。这里默认把它们改回“待核实”（UNV），两种情形都查；真实数据的情形见“真实数据”那一条
 const BASIS_KEYS = ['1-4|纳付期限和时效', '1-3|纳期（大阪市）', '1-3|交不起保险料时', '4-4|2026年度纳期限（大阪市）'];

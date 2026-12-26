@@ -4,7 +4,7 @@
    网页的内容安全策略（CSP）不允许内联的脚本、样式和 on…= 属性：脚本和样式都在单独的文件里；只做页面内操作、不提交的表单带 data-nosubmit（下面统一拦住提交）。 */
 Array.prototype.forEach.call(document.querySelectorAll("form[data-nosubmit]"),function(f){f.addEventListener("submit",function(e){e.preventDefault()})});
 // 新账号、“从零开始”用的空白概况（和服务器的空白概况一样，没有示例人物）
-var EMPTY={status:"none",entry:"",addr:"",exp:"",ins:false,age:true,lic:false,pr:false,arrive:"",work:"",married:"",hsp:"0",jp:"",pay:true,trips:[],setup:"",lifeGoal:"",goalYears:"",spouseKind:"",kids:"",parents:"",job:"",cond:{},condOn:"",city:"",jumin:"",ledgerOn:"",priorities:[]};
+var EMPTY={status:"none",entry:"",addr:"",exp:"",ins:false,age:true,lic:false,pr:false,arrive:"",work:"",married:"",hsp:"0",jp:"",pay:true,trips:[],setup:"",lifeGoal:"",goalYears:"",spouseKind:"",kids:"",parents:"",job:"",cond:{},condOn:"",city:"",jumin:"",ledgerOn:"",insBy:"",ledgerHist:[],priorities:[]};
 // 本机缓存：概况、进度、“我的资料”，以及上次和服务器对上的内容 base（多台设备同时修改时合并用，见 /merge.js）
 var KEY="zairyu-demo-v3";
 var P=clone(EMPTY), DONE={}, DOCS=[], BASE=null, SEL=null, AUTO=null, DSEL=null, SNOOZE=null;
@@ -382,7 +382,7 @@ function bind(){
   var m={"f-status":"status","f-entry":"entry","f-addr":"addr","f-exp":"exp","f-ins":"ins","f-age":"age","f-lic":"lic","f-goal":"lifeGoal","p-arrive":"arrive","p-married":"married","p-work":"work","p-hsp":"hsp","p-jp":"jp"};
   Object.keys(m).forEach(function(id){var e=$(id),k=m[id],chk=e.type==="checkbox";if(chk)e.checked=!!P[k];else e.value=k==="lifeGoal"?(P.lifeGoal||(P.pr?"pr":"")):(P[k]||"");
     // 长期打算和旧的“以永驻为目标”（pr）一起改，两项保持一致（服务器也会对齐）
-    e.onchange=function(){P[k]=chk?e.checked:e.value;if(k==="lifeGoal")P.pr=e.value==="pr";save();SEL=null;renderPR();if(PL.topic==="drive")renderPlans()}});
+    e.onchange=function(){P[k]=chk?e.checked:e.value;if(k==="lifeGoal")P.pr=e.value==="pr";if(k==="ins")P.insBy=P.ins?"company":"self";save();SEL=null;renderPR();if(PL.topic==="drive")renderPlans()}});
   // 你最看重什么（多选、有先后；控件在 start.js，和开始的问题共用）
   if(window.ZStart&&$("f-prio"))ZStart.prio($("f-prio"),"fp",save);
 }

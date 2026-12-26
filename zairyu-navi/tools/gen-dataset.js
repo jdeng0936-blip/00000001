@@ -290,7 +290,8 @@ function genBatch(ctx, from, to) {
     for (let k = 0; k < nt; k++) { const s = nowMs - Math.floor(30 + r() * 900) * DAY; trips.push([ymd(s), ymd(s + Math.floor(3 + r() * 30) * DAY)]); }
     const profile = { status, entry, addr, exp, ins: r() < 0.7, age: true, lic: r() < 0.3, pr: r() < 0.4, arrive: entry, work: status === 'work' || status === 'hsp' ? entry : '', married: '', hsp: '0', jp: pick(r, ['', 'n1', 'n2', 'n3']), pay: true, trips,
       setup: pick(r, ['', 'done', 'done', 'skipped']), lifeGoal: pick(r, ['', 'work', 'pr', 'undecided', 'return']), goalYears: '', spouseKind: '', kids: '', parents: '', job: '', cond: {}, condOn: '',
-      city: usesLedger ? pick(r, ['osaka-shi', 'osaka-other', 'other']) : '', jumin: usesLedger ? pick(r, ['normal', 'special', 'unknown']) : '', ledgerOn, priorities: [] };
+      city: usesLedger ? pick(r, ['osaka-shi', 'osaka-other', 'other']) : '', jumin: usesLedger ? pick(r, ['normal', 'special', 'unknown']) : '', ledgerOn, insBy: '', ledgerHist: [], priorities: [] };
+    if (usesLedger) profile.insBy = profile.ins ? 'company' : 'self'; // 用缴费记录的人答过怎么交
     let taxDoneAt = null; // 4-5 标完成的那一刻
     const nDone = Math.floor(r() * 11), done = {}, eng = { events: [], doneLog: [], ledger: [], examPlans: [], examResults: [] };
     for (let k = 0; k < nDone; k++) {
@@ -417,7 +418,7 @@ function genBatch(ctx, from, to) {
       if (rm() < 0.2) { const t = vat(rm, bindAt + HOUR); if (t != null) mails.push({ t, kind: 'code', purpose: 'recover', used: null }); }
       if (optInAt != null && S) {
         const u = S.row({ id, created_at: iso(created), consent_version: terms, profile: userRow[5], done: userRow[6], plan: '{}', auth: userRow[8], version: 0 });
-        const noLedger = Object.assign({}, u.profile, { city: '', jumin: '', ledgerOn: '' });
+        const noLedger = Object.assign({}, u.profile, { city: '', jumin: '', ledgerOn: '', insBy: '' });
         const evRow = ({ at, ...e }) => e;
         // 只用 s 这一刻以前记下的数据建引擎（s 是 Infinity 时用全部的；缴费记录的设置在第一次用的时候才有）。
         // 4-5 的完成日期不给引擎（给了，标之前已经发过的那几封就算不出来），另外用 until 记

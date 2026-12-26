@@ -21,9 +21,9 @@ function optionParamsDoc() {
 }
 
 const TOOL_DEFS = [
-  { name: 'update_profile', description: '记录或修改用户概况。只传用户明确说过的字段。日期用 YYYY-MM-DD。lifeGoal 是长期打算（return 几年后回国、work 长期工作、pr 永住、nat 入籍、undecided 还没想好）；spouseKind 配偶（none 单身、jp 日本人、pr 永住者、cn_jp 中国人在日本、cn_cn 中国人在中国、na 不想说）；kids 孩子在哪里；parents 想不想接父母来；job 工作；cond 是积分条件（键和取值同 get_options 的 points）；city 住在哪个市（osaka-shi 大阪市、osaka-other 大阪府其他、other 其他）和 jumin 住民税怎么交（normal 按缴款单自己交、special 公司从工资扣、unknown 不知道）是缴费记录的设置；priorities 用户说的看重什么（cost 省钱、fast 快、easy 省事、safe 稳妥可靠、family 家人、jp 日语压力小、flex 灵活可回头、other 其他），按他说的先后，只记他明确说过的。家庭只记类别，不记家人的姓名、证件和日期（结婚日期 married 除外）；这些都只记用户明确说过的。',
+  { name: 'update_profile', description: '记录或修改用户概况。只传用户明确说过的字段。日期用 YYYY-MM-DD。lifeGoal 是长期打算（return 几年后回国、work 长期工作、pr 永住、nat 入籍、undecided 还没想好）；spouseKind 配偶（none 单身、jp 日本人、pr 永住者、cn_jp 中国人在日本、cn_cn 中国人在中国、na 不想说）；kids 孩子在哪里；parents 想不想接父母来；job 工作；cond 是积分条件（键和取值同 get_options 的 points）；city 住在哪个市（osaka-shi 大阪市、osaka-other 大阪府其他、other 其他）和 jumin 住民税怎么交（normal 按缴款单自己交、special 公司从工资扣、unknown 不知道）、insBy 年金和医保怎么交（company 公司从工资扣、self 自己交、spouse 由加入厚生年金的配偶扶养、family 由其他家人的公司健康保险扶养）是缴费记录的设置，用户离职、入职、搬家这样情况变了并说了日期的，ledgerFrom 传那天（以前记错了要全部改正的传 all）；priorities 用户说的看重什么（cost 省钱、fast 快、easy 省事、safe 稳妥可靠、family 家人、jp 日语压力小、flex 灵活可回头、other 其他），按他说的先后，只记他明确说过的。家庭只记类别，不记家人的姓名、证件和日期（结婚日期 married 除外）；这些都只记用户明确说过的。',
     input_schema: { type: 'object', properties: { status: { type: 'string', enum: ['none', 'short', 'student', 'work', 'hsp', 'family', 'spouse', 'ssw', 'biz', 'pr'] }, married: { type: 'string' }, entry: { type: 'string' }, addr: { type: 'string' }, exp: { type: 'string' }, ins: { type: 'boolean' }, age: { type: 'boolean' }, lic: { type: 'boolean' }, pr: { type: 'boolean' },
-      lifeGoal: { type: 'string', enum: PROFILE_ENUMS.lifeGoal.filter(Boolean) }, goalYears: { type: 'string', enum: PROFILE_ENUMS.goalYears.filter(Boolean) }, spouseKind: { type: 'string', enum: PROFILE_ENUMS.spouseKind.filter(Boolean) }, kids: { type: 'string', enum: PROFILE_ENUMS.kids.filter(Boolean) }, parents: { type: 'string', enum: PROFILE_ENUMS.parents.filter(Boolean) }, job: { type: 'string', enum: PROFILE_ENUMS.job.filter(Boolean) }, city: { type: 'string', enum: PROFILE_ENUMS.city.filter(Boolean) }, jumin: { type: 'string', enum: PROFILE_ENUMS.jumin.filter(Boolean) },
+      lifeGoal: { type: 'string', enum: PROFILE_ENUMS.lifeGoal.filter(Boolean) }, goalYears: { type: 'string', enum: PROFILE_ENUMS.goalYears.filter(Boolean) }, spouseKind: { type: 'string', enum: PROFILE_ENUMS.spouseKind.filter(Boolean) }, kids: { type: 'string', enum: PROFILE_ENUMS.kids.filter(Boolean) }, parents: { type: 'string', enum: PROFILE_ENUMS.parents.filter(Boolean) }, job: { type: 'string', enum: PROFILE_ENUMS.job.filter(Boolean) }, city: { type: 'string', enum: PROFILE_ENUMS.city.filter(Boolean) }, jumin: { type: 'string', enum: PROFILE_ENUMS.jumin.filter(Boolean) }, insBy: { type: 'string', enum: PROFILE_ENUMS.insBy.filter(Boolean) }, ledgerFrom: { type: 'string' },
       cond: { type: 'object', properties: Object.fromEntries(Object.keys(OPTION_PARAMS.points).map((k) => [k, { type: 'string' }])) },
       priorities: { type: 'array', items: { type: 'string', enum: PRIORITY_KEYS }, maxItems: PRIORITY_KEYS.length } } } },
   { name: 'get_plan', description: '按固定规则生成用户当前的路线：每个任务的状态、期限和费用，以及下一步任务；goal 是离长期目标还差什么（gaps 每项有资料写的 data 和用户记录的 mine）和永住的几条路（paths，只有和现在身份对应的一条有 earliestText）；refs 是遇到时看的参考（失业、离婚、在留期限、交通事故、接家人、买房、养老，入籍和永住的区别），不是待办，不用标记完成；taxNote 不是 null 时，说的是这一年的确定申告为什么不再提醒（用户自己选的，不是判断过不用申告）。', input_schema: { type: 'object', properties: {} } },
@@ -127,10 +127,10 @@ const PROVIDER_TEXT_NOTE = 'providers 里每家的 name、area、langs、feeNote
 const THIRD_PARTY_TOOLS = new Set(['suggest_providers', 'create_inquiry']);
 const WRITE_TOOLS = new Set(['update_profile', 'mark_done', 'add_trip', 'add_event', 'record_payment', 'save_exam_plan', 'record_exam_result', 'save_form_values', 'save_form_drafts']);
 const PROFILE_LABELS = { status: '身份', entry: '入境日', addr: '定下住所日', exp: '在留期满日', arrive: '开始在日本连续居住的日期', work: '开始持有工作类签证（就劳资格）的日期', married: '结婚日期', ins: '公司社保', age: '20至59岁', lic: '有符合条件的中国驾照', pr: '永驻目标', pay: '税金、年金和医保都按期缴纳', hsp: '高度人才积分', jp: '日语水平', trips: '出国记录', priorities: '最看重什么',
-  setup: '开始的问题', lifeGoal: '长期打算', goalYears: '打算几年后回国', spouseKind: '配偶（类别）', kids: '孩子在哪里', parents: '想不想接父母来', job: '工作', cond: '积分条件', condOn: '积分条件填写日', city: '住在哪个市', jumin: '住民税怎么交', ledgerOn: '缴费记录的设置日' };
+  setup: '开始的问题', lifeGoal: '长期打算', goalYears: '打算几年后回国', spouseKind: '配偶（类别）', kids: '孩子在哪里', parents: '想不想接父母来', job: '工作', cond: '积分条件', condOn: '积分条件填写日', city: '住在哪个市', jumin: '住民税怎么交', ledgerOn: '缴费记录的设置日', insBy: '年金和医保怎么交', ledgerFrom: '从哪天起变的' };
 // 改概况：校验 + 统一后处理（长期打算和永驻目标对齐、积分条件的填写日），和接口用同一套（validate.finishProfilePatch）
 const jstIso = (now) => { const t = now != null ? new Date(now) : new Date(); const ms = isNaN(t.getTime()) ? Date.now() : t.getTime(); return new Date(ms + 9 * 3600 * 1000).toISOString().slice(0, 10); };
-const profilePatchOf = (input, u, ctx) => finishProfilePatch(validateProfilePatch(input), u.profile, jstIso(ctx.now));
+const profilePatchOf = (input, u, ctx) => finishProfilePatch(validateProfilePatch(input), u.profile, jstIso(ctx.now), { explicit: true });
 const hasThirdParty = (messages) => (messages || []).some((m) => m && m.role === 'assistant' && Array.isArray(m.content) && m.content.some((b) => b && b.type === 'tool_use' && THIRD_PARTY_TOOLS.has(b.name)));
 // ---- 文书准备的工具共用 ----
 const NO_FORM = '没有这份表格；文书准备里只有 list_forms 列出的几份';
@@ -372,9 +372,10 @@ async function execTool(name, input, ctx, opts) {
     try { return compare.compare(await eng(), input.kind, ['points', 'route'].includes(input.kind) ? input.params : {}, u.profile.priorities); } catch (e) { if (e.code === 'kind') throw new Error('kind 须为 ' + compare.KINDS.join('、') + ' 之一'); throw e; }
   }
   if (name === 'get_ledger') {
-    const v = (await eng()).ledgerView(), t = v.slots ? v.slots : [];
+    const e0 = await eng(), v = e0.ledgerView(), t = v.slots ? v.slots : [];
     const next = {};
-    for (const s of t) if (s.status === 'due' && !next[s.kind]) next[s.kind] = { label: s.label, period: s.periodText, due: s.dueText };
+    // 没说过怎么交的人没有“下一期”（和提醒、get_plan 同一条规则，引擎的 dueKnown）
+    if (t.length) for (const [k, s] of Object.entries(e0.ledgerNext())) next[k] = { label: s.label, period: s.periodText, due: s.dueText };
     return { applicable: v.applicable, why: v.why, setupNeeded: v.setupNeeded, overdue: (v.overdue || []).map((s) => ({ label: s.label, period: s.periodText, due: s.dueText, remedy: s.remedy })), overdueNote: '只转述 remedy 的原话（待核实的照说），不判断对在留或永住的影响，不算金额。',
       unrecorded: v.unrecorded || 0, next, coverage: v.coverage ? { dataText: v.coverage.dataText, mineText: v.coverage.mineText, exemptNote: v.coverage.exempt ? '免除期间怎么评价：待核实，见 1-4' : null } : null, note: v.note };
   }
@@ -383,8 +384,8 @@ async function execTool(name, input, ctx, opts) {
     if (!ctx.store) throw new Error('当前环境不能记录缴费');
     const x = paymentOf(input, e, ctx).input, had = await ctx.store.getLedger(u.id, x.kind, x.period);
     // 按期与否由期限算：用户照缴款单填过的期限，或按已核实的资料算出的期限；都没有时写“不知道”
-    const due = had && had.dueSrc === 'user' ? had.due : null, calc = due || e.ledgerRuleDue(x.kind, x.period).due;
-    const onTime = x.via === 'self' ? (calc ? (x.paidOn <= calc ? 'yes' : 'late') : 'unknown') : null;
+    const due = had && had.dueSrc === 'user' ? had.due : null;
+    const onTime = x.via === 'self' ? e.ledgerOnTime(x.kind, x.period, x.paidOn, due) : null;
     try { await ctx.store.upsertLedger(u.id, { kind: x.kind, period: x.period, via: x.via, due: x.via === 'self' ? due : null, dueSrc: due ? 'user' : null, paidOn: x.paidOn || null, onTime, method: x.method || (had && had.method) || null, receipt: had ? had.receipt : null }); } catch (err) { throw new Error(err.message); }
     return { recorded: e.LEDGER_DATA.kinds[x.kind][x.via] + ' ' + e.ledgerPeriodText(x.kind, x.period), paidOn: x.paidOn || null, onTime: onTime === 'yes' ? '在期限当天或之前' : onTime === 'late' ? '过了期限' : onTime === 'unknown' ? '期限待核实或没填，按期与否不知道' : null, note: '只是用户自己的记录。收据放在哪里请用户在“缴费记录”页填写。' };
   }

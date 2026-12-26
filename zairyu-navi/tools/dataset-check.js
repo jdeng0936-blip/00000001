@@ -171,7 +171,7 @@ async function check(c, o) {
       const byT = new Map(); for (const x of list) { if (!byT.has(x.created_at)) byT.set(x.created_at, []); byT.get(x.created_at).push(x); }
       for (const [T, xs] of byT) {
         const upTo = (arr) => (arr || []).filter((x) => x.created_at <= T);
-        const profile = u.profile.ledgerOn && jstYmdOf(Date.parse(T)) < u.profile.ledgerOn ? Object.assign({}, u.profile, { city: '', jumin: '', ledgerOn: '' }) : u.profile;
+        const profile = u.profile.ledgerOn && jstYmdOf(Date.parse(T)) < u.profile.ledgerOn ? Object.assign({}, u.profile, { city: '', jumin: '', ledgerOn: '', insBy: '' }) : u.profile;
         const e = createEngine({ profile, done: u.done, plan: u.plan, auth: u.auth, events: upTo(EV.get(uid)).map(({ user_id, created_at, ...x }) => x), doneLog: (DL.get(uid) || []).filter((x) => x.nodeId !== '4-5').map(({ user_id, ...x }) => x), // 4-5 的完成日期不给：给了，标之前发过的就算不出来（标了以后的在下面 yearly 里核对）
 
           ledger: upTo(LG.get(uid)).map(lrow), examPlans: upTo(EP.get(uid)).map(eprow), examResults: upTo(ER.get(uid)).map(errow), now: nowMs });

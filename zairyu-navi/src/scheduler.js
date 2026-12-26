@@ -66,6 +66,7 @@ function itemsOf(eng, ms, queued) {
     if (daysLeft > STAGES[0]) it.early = true;
     if (r.first && w.stage) it.later = all.filter((x) => x.from > today).map((x) => ymdOf(x.from));
     if (r.note) it.note = r.note;
+    if (r.tag === '缴费') it.pay = true; // 停这一条要在“缴费记录”里记，标任务完成没有用（mailer 的 doneText）
     // 每年的几件（4-5、“今年不用”管的）：排着的那封作废以后（标了完成）又取消的，这一档还能再排（store.claimReminder 的 again）
     if (r.once || r.topic) it.again = true;
     if (r.topic === 'kakutei') { it.topic = r.topic; it.filing = eng.filingInfo(); }

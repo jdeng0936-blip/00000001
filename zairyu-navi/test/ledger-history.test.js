@@ -1,0 +1,159 @@
+// 缴费记录：离职、入职、搬家、改年龄以后，以前的期照当时的回答算（profile.ledgerHist，由 validate.finishProfilePatch 写）；
+// 由家人扶养的人、年中加入国保的人、资料里还没有的年度；住民税按年度数；按期与否；“不用交”再恢复；缴费提醒的邮件。
+// 2026-12-26 审查发现的问题的回归测试：核实纳期以前这些都被“待核实”挡着。
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const createEngine = require('../src/engine');
+const { EMPTY_PROFILE } = require('../src/store');
+const { finishProfilePatch, validateProfilePatch } = require('../src/validate');
+const { itemsOf, mailableOf } = require('../src/scheduler');
+const { TEXTS } = require('../src/mailer');
+const { createApp, TERMS_VERSION: V } = require('../src/server');
+
+const P0 = Object.assign({}, EMPTY_PROFILE, { status: 'work', entry: '2020-04-01', addr: '2020-04-03', arrive: '2020-04-01', setup: 'done' });
+const SELF = { insBy: 'self', city: 'osaka-shi', jumin: 'normal' }, COMPANY = { insBy: 'company', city: 'osaka-shi', jumin: 'special' };
+// 依次在某天改概况（和 PATCH /profile 一样走校验和后处理）
+const live = (...steps) => steps.reduce((p, [on, patch]) => Object.assign({}, p, finishProfilePatch(validateProfilePatch(patch), p, on, { explicit: true })), P0);
+const eng = (profile, now, ledger) => createEngine({ profile, now: now + 'T03:00:00Z', ledger: ledger || [], done: { '1-1': true, '1-3': true } });
+const st = (e) => Object.fromEntries(e.ledgerView().slots.map((s) => [s.kind + ' ' + s.period, s.status + (s.inferred ? '*' : '')]));
+const over = (e) => e.ledgerView().overdue.map((s) => s.kind + ' ' + s.period);
+const pays = (e) => e.reminders().filter((r) => r.tag === '缴费').map((r) => r.date + ' ' + r.mail.replace(/^缴费期限：|。.*$/g, ''));
+
+test('离职改成自己交：公司扣过的月份仍是公司代扣，不变成“过了期限”；离职那个月起按自己交列，国保头两个月和住民税剩下的期不套统一的日期', () => {
+  const p = live(['2026-12-26', COMPANY], ['2027-06-11', SELF]);
+  assert.deepEqual(p.ledgerHist.map((h) => [h.to, h.insBy, h.jumin]), [['2027-06-11', 'company', 'special']]);
+  const e = eng(p, '2027-07-05'), s = st(e);
+  assert.deepEqual(over(e), []);
+  assert.equal(s['pension 2027-05'], 'company*'); assert.equal(s['pension 2027-06'], 'due');
+  assert.ok(!('health 2027-04' in s) || s['health 2027-04'] === 'company*');
+  const h = e.ledgerView().slots.find((x) => x.kind === 'health' && x.period === '2027-07');
+  assert.equal(h.due, null); assert.match(h.dueText, /年度中途加入的，收到通知书后/);
+  assert.equal(e.ledgerView().slots.find((x) => x.kind === 'health' && x.period === '2027-08').due, '2027-08-31');
+  assert.match(e.prCoverage().pension.text, /视为公司代扣/);
+});
+
+test('入职改成公司扣：以前自己没交的期还在，过了期限的照样提示，上个月的年金照样提醒；从入职那个月起才推定公司代扣', () => {
+  const p = live(['2026-12-26', SELF], ['2027-04-06', COMPANY]), e = eng(p, '2027-04-10'), s = st(e);
+  assert.deepEqual(over(e).filter((x) => /^pension/.test(x)), ['pension 2026-11', 'pension 2026-12', 'pension 2027-01', 'pension 2027-02']);
+  assert.ok(over(e).includes('health 2027-03') && over(e).includes('jumin FY2026-4'));
+  assert.equal(s['pension 2027-04'], 'company*');
+  assert.deepEqual(pays(e), ['2027-04-30 年金（2027年3月份）']);
+  assert.ok(e.reminders().some((r) => r.tag === '缴费逾期' && /^年金/.test(r.txt)));
+});
+
+test('搬家：搬进大阪市以前的国保不按大阪市的纳期算逾期；搬出去以后，1月1日还住在大阪市的那一年度住民税照样提醒', () => {
+  const into = eng(live(['2026-12-26', Object.assign({}, SELF, { city: 'other' })], ['2027-09-11', { city: 'osaka-shi' }]), '2027-09-20');
+  assert.deepEqual(over(into).filter((x) => !/^pension/.test(x)), []);
+  const out = eng(live(['2026-12-26', SELF], ['2027-01-11', { city: 'other' }]), '2027-01-20');
+  assert.ok(pays(out).includes('2027-02-01 住民税（2026年度第4期）'));
+  assert.ok(!pays(out).some((x) => /医疗保险/.test(x)), '国保从搬走那个月起不按大阪市的');
+});
+
+test('满20岁才开始自己交年金：以前的月份不算；满60岁以后，以前没记的月份还算“还没记录”，不变成记录齐全', () => {
+  const e = eng(live(['2026-12-26', Object.assign({ age: false }, SELF)], ['2027-09-11', { age: true }]), '2027-11-10');
+  assert.deepEqual(over(e).filter((x) => /^pension/.test(x)), ['pension 2027-09'], '满20岁那个月起自己交，过了期限的照常提示');
+  assert.equal(st(e)['pension 2027-08'], undefined); assert.equal(st(e)['pension 2027-10'], 'due');
+  const old = eng(live(['2026-12-26', SELF], ['2027-06-11', { age: false }]), '2027-06-20', [{ kind: 'pension', period: '2027-04', via: 'self', paidOn: '2027-05-20', onTime: 'yes' }]).prCoverage();
+  assert.ok(old.pension.unrecorded > 20); assert.equal(old.pension.ok, false); assert.equal(old.ok, false);
+});
+
+test('改回答的几种情形：同一天再改算更正；补上没答过的不算变化；从以前某天起、全部按新的算；从哪天起不能晚于今天；网页整份带回来的历史不用', () => {
+  assert.deepEqual(live(['2026-12-26', COMPANY], ['2026-12-26', SELF]).ledgerHist, []);
+  assert.deepEqual(live(['2026-12-26', { city: 'osaka-shi' }], ['2027-02-01', { insBy: 'self', jumin: 'unknown' }], ['2027-03-01', { jumin: 'normal' }]).ledgerHist, []);
+  assert.deepEqual(live(['2026-12-26', COMPANY], ['2027-07-05', Object.assign({ ledgerFrom: '2027-06-30' }, SELF)]).ledgerHist.map((h) => h.to), ['2027-06-30']);
+  assert.deepEqual(live(['2026-12-26', COMPANY], ['2027-06-01', SELF], ['2027-07-05', Object.assign({ ledgerFrom: 'all' }, COMPANY)]).ledgerHist, []);
+  // 改到比上一次变化更早的一天：后面的那段被盖掉，前面的留着
+  const p = live(['2026-12-26', COMPANY], ['2027-06-01', SELF], ['2027-08-01', { city: 'other', ledgerFrom: '2027-03-01' }]);
+  assert.deepEqual(p.ledgerHist.map((h) => [h.to, h.insBy, h.city]), [['2027-03-01', 'company', 'osaka-shi']]);
+  assert.throws(() => live(['2026-12-26', COMPANY], ['2027-01-01', Object.assign({ ledgerFrom: '2027-01-02' }, SELF)]), /不晚于今天/);
+  assert.throws(() => validateProfilePatch({ ledgerFrom: '昨天' }), /ledgerFrom/);
+  const cur = live(['2026-12-26', COMPANY]);
+  const put = finishProfilePatch(validateProfilePatch(Object.assign({}, cur, { ledgerHist: [{ to: '2020-01-01' }] })), cur, '2027-01-05');
+  assert.ok(!('ledgerHist' in put) && !('ledgerFrom' in put));
+  // 整份同步带着默认的 ins=false 不算答过；从“是”改成“否”才算
+  assert.equal(finishProfilePatch({ ins: false }, P0, '2026-12-26').insBy, undefined);
+  assert.equal(finishProfilePatch({ ins: false }, P0, '2026-12-26', { explicit: true }).insBy, 'self');
+  assert.equal(finishProfilePatch({ ins: false, insBy: 'company' }, cur, '2027-01-05').insBy, 'self');
+  assert.equal(finishProfilePatch({ insBy: 'spouse' }, cur, '2027-01-05').ins, false);
+});
+
+test('由配偶扶养：年金、国保都不列、不提醒、不逾期，1-3、1-4 不适用；由其他家人扶养：只有年金自己交；两种都不会显示“记录齐全”', () => {
+  const S = Object.assign({}, SELF, { jumin: 'unknown' });
+  const sp = eng(live(['2026-12-26', Object.assign({}, S, { insBy: 'spouse' })]), '2027-03-10'), fa = eng(live(['2026-12-26', Object.assign({}, S, { insBy: 'family' })]), '2027-03-10');
+  assert.deepEqual(sp.ledgerView().slots, []); assert.deepEqual(pays(sp), []); assert.ok(!sp.reminders().some((r) => /国民年金|国民健康保险/.test(r.txt)));
+  assert.deepEqual(['1-3', '1-4'].map((id) => sp.compute()[id].state), ['na', 'na']);
+  assert.match(sp.ledgerView().kinds[0].hint, /由配偶的公司保险扶养/);
+  assert.deepEqual(pays(fa), ['2027-03-31 年金（2027年2月份）']); assert.equal(fa.compute()['1-3'].state, 'na'); assert.notEqual(fa.compute()['1-4'].state, 'na');
+  for (const e of [sp, fa]) assert.equal(e.prCoverage().ok, false);
+});
+
+test('刚来日本：来日那个月和下个月的国保不套统一的日期，不会几天后就“过了期限”', () => {
+  const p = Object.assign({}, live(['2027-01-28', SELF]), { entry: '2027-01-25', arrive: '2027-01-25', addr: '2027-01-26' });
+  assert.deepEqual(over(eng(p, '2027-02-20')).filter((x) => /^health/.test(x)), []);
+  assert.ok(!pays(eng(p, '2027-01-28')).some((x) => /医疗保险（2027年1月/.test(x)));
+  assert.ok(pays(eng(p, '2027-03-05')).includes('2027-03-31 医疗保险（2027年3月的那一期）'));
+});
+
+test('2027年度的住民税纳期资料里还没有：6月起写明请照纳税通知书添加，以前的期还在；到时候要补 data/ledger.json', () => {
+  const k = (now) => eng(live(['2026-12-26', SELF]), now).ledgerView().kinds.find((x) => x.kind === 'jumin');
+  assert.equal(k('2027-05-20').hint, '');
+  assert.match(k('2027-06-05').hint, /2027年度的纳期资料里还没有.*添加一期/); assert.equal(k('2027-06-05').manual, true);
+});
+
+test('住民税按年度数：有一期过了期限的不写“按期”；还有没到期的写“还没到期”；只填了将来期限的不算“不记得”；没有要交的年度时，可以记成不是对象', () => {
+  const pay = (n, on) => ({ kind: 'jumin', period: 'FY2026-' + n, via: 'self', paidOn: on, onTime: 'yes' }), three = [pay(1, '2026-06-20'), pay(2, '2026-08-20'), pay(3, '2026-10-30')];
+  const c = (L, now) => { const p = Object.assign(live(['2026-12-26', SELF]), { hsp: '80' }); return eng(p, now, L).prCoverage().jumin; };
+  assert.deepEqual([c(three, '2027-03-10').unrecorded, c(three, '2027-03-10').onTime, c(three, '2027-03-10').ok], [1, 0, false]);
+  assert.deepEqual([c(three, '2027-01-10').notDue, c([], '2027-03-10').unrecorded], [1, 1]);
+  assert.equal(c(three.concat(pay(4, '2027-01-30')), '2027-03-10').onTime, 1);
+  assert.equal(c([{ kind: 'jumin', period: 'FY2027-1', via: 'self', due: '2027-06-30', dueSrc: 'user' }], '2027-06-10').notDue, 1);
+  const late = Object.assign(live(['2026-12-26', COMPANY]), { hsp: '80', arrive: '2026-02-10' });
+  assert.match(eng(late, '2027-03-10').prCoverage().jumin.text, /来日以后还没有要交的年度/);
+  assert.equal(eng(late, '2027-03-10', [{ kind: 'jumin', period: 'FY2026', via: 'none' }]).prCoverage().jumin.none, 1);
+});
+
+test('按期与否：12月的国保、只写“6月末”的住民税也能判断；一次交清整个年度的和第1期比；月底以后交的不下结论', () => {
+  const e = eng(live(['2026-12-26', SELF]), '2027-01-20'), f = (...a) => e.ledgerOnTime(...a);
+  assert.deepEqual([f('health', '2026-12', '2026-12-25'), f('health', '2026-12', '2027-01-04'), f('health', '2026-12', '2027-01-05')], ['yes', 'yes', 'late']);
+  assert.deepEqual([f('jumin', 'FY2026-1', '2026-06-10'), f('jumin', 'FY2026-1', '2026-07-01'), f('jumin', 'FY2026', '2026-06-10')], ['yes', 'unknown', 'yes']);
+  assert.equal(f('health', '2026-11', '2026-12-10', '2026-12-28'), 'yes', '照缴款单填的期限优先');
+  assert.ok(pays(eng(live(['2026-12-26', SELF]), '2026-12-28')).includes('2027-01-04 医疗保险（2026年12月的那一期）'), '12月那一期也提醒');
+});
+
+test('每一种提醒最早到期的一期：照缴款单改过日期以后，先后不按月份', () => {
+  const p = live(['2026-12-26', SELF]), L = [{ kind: 'health', period: '2027-01', via: 'self', due: '2027-03-31', dueSrc: 'user' }];
+  assert.ok(pays(eng(p, '2027-02-22', L)).includes('2027-03-01 医疗保险（2027年2月的那一期）'));
+  assert.match(eng(p, '2027-02-22', L).ledgerBrief().nextDue.text, /./);
+});
+
+test('缴费的提醒邮件：写明在“缴费记录”里点“我交了”或“这一期不用交”，不说标成已完成就不再提醒；混着别的事时两句分开', () => {
+  const now = '2027-01-25T03:00:00Z', e = createEngine({ profile: live(['2026-12-26', SELF]), now, done: { '1-1': true } });
+  const it = itemsOf(e, Date.parse(now)); assert.ok(it.length && it.every((x) => x.pay));
+  const only = TEXTS.reminder(it, 'https://a.example', 'https://a.example/u').text;
+  assert.doesNotMatch(only, /标成已完成/); assert.match(only, /“我交了”或“这一期不用交”/); assert.match(only, /https:\/\/a\.example\/#ledger/);
+  const mixed = TEXTS.reminder(it.concat([{ due: '2027-02-01', daysLeft: 7, txt: '别的事', src: null, dl: true }]), 'https://a.example', 'https://a.example/u').text;
+  assert.match(mixed, /标了以后不再提醒；缴费的另外记，见下面/);
+  assert.ok(!mailableOf(e).some((x) => /技|在留资格/.test(x.txt) && x.tag === '缴费'));
+});
+
+test('服务器：PATCH 记下历史；误点“不用交”再恢复，期限、方式、收据还在；记缴纳日时可以一起改期限', async () => {
+  const app = createApp({ now: '2026-12-26T03:00:00Z' });
+  await new Promise((ok) => app.server.listen(0, '127.0.0.1', ok));
+  const base = 'http://127.0.0.1:' + app.server.address().port;
+  const call = async (method, p, body, token) => { const r = await fetch(base + p, { method, headers: Object.assign(body ? { 'content-type': 'application/json' } : {}, token ? { authorization: 'Bearer ' + token } : {}), body: body ? JSON.stringify(body) : undefined }); return { status: r.status, body: await r.json().catch(() => null) }; };
+  try {
+    const u = (await call('POST', '/api/users', { accept: V })).body, path = '/api/users/' + u.id;
+    const a = await call('PATCH', path + '/profile', Object.assign({ status: 'work', entry: '2020-04-01', arrive: '2020-04-01', addr: '2020-04-03' }, COMPANY), u.token);
+    assert.equal(a.status, 200); assert.equal(a.body.ins, true); assert.equal(a.body.ledgerOn, '2026-12-26');
+    const b = await call('PATCH', path + '/profile', Object.assign({ ledgerFrom: '2026-10-15' }, SELF), u.token);
+    assert.equal(b.status, 200); assert.deepEqual(b.body.ledgerHist.map((h) => h.to), ['2026-10-15']); assert.ok(!('ledgerFrom' in b.body));
+    assert.equal((await call('PATCH', path + '/profile', { ledgerFrom: '2027-01-01', city: 'other' }, u.token)).status, 422);
+    const L = path + '/ledger/health/2027-01', get = async () => (await call('GET', path + '/ledger', null, u.token)).body.slots.find((s) => s.kind === 'health' && s.period === '2027-01');
+    await call('PUT', L, { via: 'self', due: '2027-02-10', method: 'conbini', receipt: '蓝色文件夹' }, u.token);
+    await call('PUT', L, { via: 'none' }, u.token); assert.equal((await get()).status, 'none');
+    await call('PUT', L, { via: 'self' }, u.token);
+    const s = await get(); assert.deepEqual([s.status, s.due, s.dueSrc, s.method, s.receipt], ['due', '2027-02-10', 'user', 'conbini', '蓝色文件夹']);
+    const x = await call('PUT', path + '/ledger/health/2026-11', { via: 'self', paidOn: '2026-12-10', due: '2026-12-15' }, u.token);
+    assert.equal(x.body.item.onTime, 'yes');
+  } finally { app.server.close(); await app.store.close(); }
+});

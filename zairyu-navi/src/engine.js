@@ -32,7 +32,7 @@ var DEF={status:"work",entry:"2026-11-18",addr:"2026-11-20",exp:"2027-11-20",ins
   // “开始的四个问题”：新加的键不放示例值
   setup:"",lifeGoal:"",goalYears:"",spouseKind:"",kids:"",parents:"",job:"",cond:{},condOn:"",
   // 缴费记录的设置（住在哪个市、住民税怎么交、第一次设置的日子）：新加的键不放示例值
-  city:"",jumin:"",ledgerOn:"",
+  city:"",jumin:"",ledgerOn:"",insBy:"",ledgerHist:[],
   // 你最看重什么（多选、有先后）：只用来排列比较的顺序（src/compare.js），不放示例值
   priorities:[]};
 // 长期打算。旧数据只有“以永驻为目标”（pr）的，按永住算
@@ -81,8 +81,8 @@ function compute(){
     // 有法定期限、但还没填日期算不出来的，写清楚期限怎么算，不让页面显示成“没有固定期限”
     if(id==="1-1")set(id,"todo",D(P.addr)?"":"定下住所后14天内；填上定下住所的日期后显示具体哪天",addDays(D(P.addr),14));
     else if(id==="1-2")need(reg,"先完成住民登记");
-    else if(id==="1-3")P.ins?set(id,"na","已在公司加入社保"):(reg?set(id,"todo",D(P.addr)?"":"定下住所后14天内；填上定下住所的日期后显示具体哪天",addDays(D(P.addr),14)):set(id,"locked","先完成住民登记"));
-    else if(id==="1-4")(!P.age||P.ins)?set(id,"na",P.ins?"已加入厚生年金":"不在20至59岁"):reg?set(id,"todo","尽快办，期限以区役所的说明为准"):set(id,"locked","先完成住民登记");
+    else if(id==="1-3")P.ins||P.insBy==="spouse"||P.insBy==="family"?set(id,"na",P.ins?"已在公司加入社保":"你选了由家人的公司健康保险扶养，不用自己加入国保"):(reg?set(id,"todo",D(P.addr)?"":"定下住所后14天内；填上定下住所的日期后显示具体哪天",addDays(D(P.addr),14)):set(id,"locked","先完成住民登记"));
+    else if(id==="1-4")(!P.age||P.ins||P.insBy==="spouse")?set(id,"na",P.ins?"已加入厚生年金":P.insBy==="spouse"?"你选了由加入厚生年金的配偶扶养，保险料不用自己交":"不在20至59岁"):reg?set(id,"todo","尽快办，期限以区役所的说明为准"):set(id,"locked","先完成住民登记");
     else if(id==="2-1")set(id,"todo");
     else if(id==="2-2")need(reg,"先完成住民登记");
     else if(id==="2-3")need(!!DONE["2-2"],"先办电话卡");
@@ -183,7 +183,7 @@ function reminders(){
   if(P.entry)add(addMonths(D(P.entry),6),"入境满6个月：去银行办理账户的居住者变更","银行");
   // 缴费记录：每一种下一期有日期的期限（依据已核实，或用户照缴款单填的）；过了期限的只在页面上提示。年金有了带日期的一期，就不再放每月的泛泛提醒
   var lr=ledgerReminders(add);
-  if(!lr.pensionDated&&(R["1-4"].state==="todo"||R["1-4"].state==="done"))add(ymd(Y,M+1,1),"国民年金：本月保险料缴纳","每月");
+  if(!lr.pensionDated&&P.insBy!=="spouse"&&(R["1-4"].state==="todo"||R["1-4"].state==="done"))add(ymd(Y,M+1,1),"国民年金：本月保险料缴纳","每月");
   var june=ymd(Y,5,1);if(june<t)june=ymd(Y+1,5,1);
   // 住民税不看 4-4 有没有标完成：6月说的总是下一个年度的缴款单
   if(!P.ins)add(june,YEARLY.jumin.txt,"每年",null,YEARLY.jumin.x);
@@ -852,78 +852,123 @@ function shiftedDue(raw,note){var d=nextOpen(raw);return {due:d,text:"期限："
 function ledgerKindOk(kind){return Object.prototype.hasOwnProperty.call(LG.kinds,kind)}
 function periodOk(kind,period){return ledgerKindOk(kind)&&typeof period==="string"&&PERIOD_RE[kind].test(period)}
 // 国保自己交的按“缴款单上那一期的期限所在的月”记（YYYY-MM），其余按月份或年度
-function periodText(kind,period){var m=/^(\d{4})-(\d{2})$/.exec(period);if(m)return kind==="health"&&ledgerVia("health")==="self"?(+m[1])+"年"+(+m[2])+"月的那一期":(+m[1])+"年"+(+m[2])+"月份";
+function periodText(kind,period){var m=/^(\d{4})-(\d{2})$/.exec(period);if(m)return kind==="health"&&ledgerVia("health",period)==="self"?(+m[1])+"年"+(+m[2])+"月的那一期":(+m[1])+"年"+(+m[2])+"月份";
   var f=/^FY(\d{4})(?:-(\d+))?$/.exec(period);return f?f[1]+"年度"+(f[2]?"第"+f[2]+"期":"（全年）"):period}
-// 现在的设置下，这一种是自己交（self）、公司扣（company）还是不是对象（null）
-function ledgerVia(kind){
-  if(kind==="pension")return P.ins?"company":P.age?"self":null;
-  if(kind==="health")return P.ins?"company":"self";
-  return P.jumin==="special"?"company":P.jumin==="normal"?"self":null;
+// ---- 以前是怎么交的 ----
+// ledgerHist（服务器写，validate.finishProfilePatch）：[{ to, ins, insBy, age, city, jumin }]，按 to 排好；一条是“to 那天以前”的回答，最后一条之后是现在的 P。
+// 离职、入职、搬家以后，以前的期照当时的回答算：公司扣过的不会变成“过了期限”，自己没交的也不会变成“公司代扣”。
+var HIST=(Array.isArray(P.ledgerHist)?P.ledgerHist:[]).filter(function(h){return h&&isDate(h.to)});
+function setAt(d){for(var i=0;i<HIST.length;i++)if(d<D(HIST[i].to))return HIST[i];return P}
+function depOf(S){return S.insBy==="spouse"||S.insBy==="family"?S.insBy:""}
+// 某一期用哪时候的回答：年金、医保看那个月的月底；住民税怎么交看那一期所在的月底，按哪个市看那一年的1月1日（1月1日住在哪里就交给哪里）
+function setOf(kind,period){
+  if(!period)return P;
+  if(/^\d{4}-\d{2}$/.test(period))return setAt(monthEnd(period));
+  var f=/^FY(\d{4})(?:-(\d+))?$/.exec(period);if(!f)return P;
+  var it=f[2]?fyRaw(+f[1],+f[2]):null,end=ymd(+f[1]+1,4,31),d=it?monthEnd(fyMonth(+f[1],it)):end<today()?end:today();
+  return Object.assign({},setAt(d),{city:setAt(ymd(+f[1],0,1)).city});
 }
-function whenOk(w){return Object.keys(w).every(function(k){return k==="city"||k==="jumin"?P[k]===w[k]:!!P[k]===w[k]})}
-function ruleOf(kind){var v=ledgerVia(kind);return v?LG.rules.filter(function(r){return r.kind===kind&&r.via===v&&whenOk(r.when)})[0]||null:null}
+// 住民税资料里的一期（只有大阪市的）；fyMonth：那一期在哪个月（YYYY-MM）
+function fyRaw(y,n){var r=LG.rules.filter(function(x){return x.kind==="jumin"&&x.fy})[0],l=r&&r.fy[String(y)];return l&&l.filter(function(x){return x.n===n})[0]||null}
+function fyMonth(y,it){if(it.date)return it.date.slice(0,7);var mm=/^(\d{1,2})月/.exec(it.text||""),mo=mm?+mm[1]:5;return (mo>=6?y:y+1)+"-"+(mo<10?"0":"")+mo}
+// 这一种是自己交（self）、公司扣（company）还是不是对象（null）；带 period 的按那一期当时的回答
+function ledgerVia(kind,period){
+  var S=setOf(kind,period);
+  if(kind==="pension")return S.ins?"company":S.insBy==="spouse"?null:S.age?"self":null;
+  if(kind==="health")return S.ins?"company":depOf(S)?null:"self";
+  return S.jumin==="special"?"company":S.jumin==="normal"?"self":null;
+}
+function whenOk(w,S){return Object.keys(w).every(function(k){return k==="city"||k==="jumin"?S[k]===w[k]:!!S[k]===w[k]})}
+function ruleOf(kind,period){var v=ledgerVia(kind,period),S=setOf(kind,period);return v?LG.rules.filter(function(r){return r.kind===kind&&r.via===v&&whenOk(r.when,S)})[0]||null:null}
+// 这一期所在的那一段“自己交”是从哪天开始的：改成自己交、搬进这个市的那天；一直是自己交的用来日的日子（没填就是 null，看成很久以前）
+function selfSince(kind,period){
+  var S=setOf(kind,period),same=function(x){return kind==="jumin"?x.jumin===S.jumin:!x.ins&&!depOf(x)&&x.city===S.city};
+  var d=kind==="jumin"?monthEnd(periodMonth(period)):monthEnd(period),i=0;while(i<HIST.length&&d>=D(HIST[i].to))i++;
+  while(i>0&&same(HIST[i-1]))i--;
+  return i>0?D(HIST[i-1].to):kind==="jumin"?null:ledgerStart();
+}
 // 依据行（上线规则处理后的）；已核实的才能算日期
 function basisOf(rule){return rule&&rule.basis?rowOf(rule.basis.node,rule.basis.row):null}
 function ruleVerified(rule){var b=basisOf(rule);return !!(b&&b.verified)}
 function basisSrc(rule){var n=rule&&rule.basis?nodeOf(rule.basis.node):null;if(!n)return null;var s=(rule.basis.url&&n.src.filter(function(x){return x[1]===rule.basis.url})[0])||n.src[0];return s?{law:"资料 "+n.id+"“"+rule.basis.row+"”",title:s[0],url:s[1]}:null}
 // 这一期按资料算出的期限：{ due: 日期或 null, text }。只有依据行已核实才给日期
 function ruleDue(kind,period){
-  var rule=ruleOf(kind);if(!rule)return {due:null,text:""};
+  var rule=ruleOf(kind,period);if(!rule)return {due:null,text:""};
   if(rule.via==="company")return {due:null,text:"公司从工资扣，期限由公司办理"};
-  var ok=ruleVerified(rule),pend="待核实：以纳付书或纳税通知书上的日期为准";
+  var ok=ruleVerified(rule),pend="待核实：以纳付书或纳税通知书上的日期为准",m=/^(\d{4})-(\d{2})$/.exec(period),since;
   if(!ok||!rule.due&&!rule.fy)return {due:null,text:pend};
-  if(rule.cadence==="monthly"&&/^\d{4}-\d{2}$/.test(period))return shiftedDue(monthEnd(ym(addMonths(ymD(period),1))),rule.due.shiftNote);
-  if(rule.cadence==="installments"&&/^\d{4}-\d{2}$/.test(period)){var mo=+period.slice(5);if(rule.months.indexOf(mo)<0)return {due:null,text:pend};var ex=rule.due.exceptions&&rule.due.exceptions[String(mo)];if(ex)return {due:null,text:"期限："+ex};return shiftedDue(monthEnd(period),rule.due.shiftNote)}
-  if(rule.cadence==="fiscal"&&rule.fy){var f=/^FY(\d{4})-(\d+)$/.exec(period),list=f&&rule.fy[f[1]],it=list&&list.filter(function(x){return x.n===+f[2]})[0];
-    if(it&&it.date)return {due:D(it.date),text:"期限："+fmt(D(it.date))};if(it&&it.text)return {due:null,text:"期限："+it.text+"（只写月末，具体日期以纳税通知书为准）"}}
+  if(rule.cadence==="monthly"&&m)return shiftedDue(monthEnd(ym(addMonths(ymD(period),1))),rule.due.shiftNote);
+  if(rule.cadence==="installments"&&m){
+    if(rule.months.indexOf(+m[2])<0)return {due:null,text:pend};
+    // 年中加入国保的（来日、离职、搬进这个市）：收到通知书后才交，头两个月不套统一的纳期（1-3“纳期（大阪市）”）
+    since=selfSince(kind,period);
+    if(since&&period>=ym(since)&&period<=ym(addMonths(ymD(ym(since)),1)))return {due:null,text:"期限：年度中途加入的，收到通知书后照缴款单上的日期交"};
+    var ex=rule.due.exceptions&&rule.due.exceptions[String(+m[2])];
+    if(ex){var d=nextOpen(ymd(+m[1]+1,0,1));return {due:d,text:"期限："+fmt(d)+"（"+ex+"）"}}
+    return shiftedDue(monthEnd(period),rule.due.shiftNote)}
+  if(rule.cadence==="fiscal"&&rule.fy){var f=/^FY(\d{4})-(\d+)$/.exec(period),it=f&&fyRaw(+f[1],+f[2]);
+    if(it){since=selfSince(kind,period);if(since&&since>ymd(+f[1],5,1))return {due:null,text:"期限：年度中途改成自己交的，以收到的缴款单或通知书为准"}}
+    if(it&&it.date)return {due:D(it.date),text:"期限："+fmt(D(it.date))};if(it&&it.text)return {due:null,text:"期限："+it.text+"（只写月末，具体日期以纳税通知书为准）",latest:monthEnd(fyMonth(+f[1],it))}
+    // 一次交清整个年度的：和第1期的期限比
+    if(/^FY\d{4}$/.test(period)&&fyRaw(+period.slice(2),1)){var r1=ruleDue(kind,period+"-1");return {due:null,text:pend,latest:r1.due||r1.latest||null}}}
   return {due:null,text:pend};
 }
-// 这一种按资料会生成哪些期（from、to 是日期）。分期的依据行没核实时不生成（返回 null：用户照缴款单自己添加）
+// 按期与否：和照缴款单填的期限比，没填的和按资料算的比；资料只写“6月末”的，月底以前交的算按期，之后的不下结论
+function onTimeOf(kind,period,paidOn,userDue){
+  var r=ruleDue(kind,period),due=isDate(userDue)?userDue:r.due?iso(r.due):null;
+  if(due)return paidOn<=due?"yes":"late";
+  return r.latest&&paidOn<=iso(r.latest)?"yes":"unknown";
+}
+// 这一种按资料会生成哪些期（from、to 是日期），每一期按当时的回答。list.manual：其中有要用户照缴款单自己添加的（别的城市、资料里还没有那一年度的纳期、依据行没核实）
 function ledgerPeriods(kind,from,to){
-  var L=ledgerPeriodsAll(kind,from,to);
-  return kind==="jumin"&&L?L.filter(function(p){return juminYear(+p.slice(2,6))}):L;
+  var out=[],m,y,r,p,t=today();out.manual=false;
+  if(kind!=="jumin"){
+    for(m=ymD(ym(from));m<=to;m=addMonths(m,1)){p=ym(m);r=ruleOf(kind,p);if(!r)continue;
+      if(r.cadence==="monthly")out.push(p);
+      else if(r.cadence==="installments"&&ruleVerified(r)){if(r.months.indexOf(m.getUTCMonth()+1)>=0)out.push(p)}
+      else out.manual=true}
+    return out}
+  for(y=fyOf(from);y<=fyOf(to);y++){
+    if(!juminYear(y))continue;
+    r=ruleOf(kind,"FY"+y);
+    var any=false,n;for(n=1;n<=12;n++)if(fyRaw(y,n)){p="FY"+y+"-"+n;var ri=ruleOf(kind,p);if(ri&&ri.via==="self"&&ri.fy&&ruleVerified(ri)){out.push(p);any=true}}
+    if(r&&r.via==="company")out.push("FY"+y);
+    // 资料里还没有这一年度的纳期：现在的年度要说一声，以前的年度不列
+    else if(r&&!any&&(!r.fy||!ruleVerified(r)||y===fyOf(t)))out.manual=true}
+  return out;
 }
 // 某年度的住民税由那一年1月1日在日本有住所的人交（4-4）：来日日期在那以后的，那一年度没有，不列也不提醒
 function juminYear(y){var st=ledgerStart();return !st||st<=ymd(y,0,1)}
-function ledgerPeriodsAll(kind,from,to){
-  var rule=ruleOf(kind);if(!rule)return [];
-  var out=[],m,y;
-  if(rule.cadence==="monthly"){for(m=ymD(ym(from));m<=to;m=addMonths(m,1))out.push(ym(m));return out}
-  if(rule.cadence==="installments"){if(!ruleVerified(rule))return null;for(m=ymD(ym(from));m<=to;m=addMonths(m,1))if(rule.months.indexOf(m.getUTCMonth()+1)>=0)out.push(ym(m));return out}
-  if(rule.cadence==="fiscal"&&rule.via==="company"){for(y=fyOf(from);y<=fyOf(to);y++)out.push("FY"+y);return out}
-  if(rule.cadence==="fiscal"&&rule.fy){if(!ruleVerified(rule))return null;Object.keys(rule.fy).forEach(function(k){if(+k>=fyOf(from)&&+k<=fyOf(to))rule.fy[k].forEach(function(x){out.push("FY"+k+"-"+x.n)})});return out}
-  return null;
-}
 // 这一期大概落在哪个月（判断“还没到”用）：月份的就是那个月；住民税的分期在依据已核实时按那一期自己的月份
 // （资料上的日期，或“6月末”这样只写了月份的），其余年度的取年度的最后一个月
-function fyItem(period){var f=/^FY(\d{4})-(\d+)$/.exec(period),rule=f?ruleOf("jumin"):null;if(!rule||rule.via!=="self"||!rule.fy||!ruleVerified(rule))return null;return (rule.fy[f[1]]||[]).filter(function(x){return x.n===+f[2]})[0]||null}
-function periodMonth(period){var m=/^(\d{4})-(\d{2})$/.exec(period);if(m)return period;var f=/^FY(\d{4})/.exec(period);if(!f)return period;
-  var it=fyItem(period);if(it&&it.date)return it.date.slice(0,7);var mm=it&&it.text&&/^(\d{1,2})月/.exec(it.text);
-  if(mm){var mo=+mm[1];return (mo>=6?+f[1]:+f[1]+1)+"-"+(mo<10?"0":"")+mo}
+function periodMonth(period){var m=/^(\d{4})-(\d{2})$/.exec(period);if(m)return period;var f=/^FY(\d{4})(?:-(\d+))?$/.exec(period);if(!f)return period;
+  var it=f[2]?fyRaw(+f[1],+f[2]):null,r=LG.rules.filter(function(x){return x.kind==="jumin"&&x.fy})[0];
+  if(it&&setAt(ymd(+f[1],0,1)).city==="osaka-shi"&&ruleVerified(r))return fyMonth(+f[1],it);
   return (+f[1]+1)+"-05"}
 // 补记以前的（POST /ledger/backfill）会写哪几期。from、to 是 YYYY-MM（服务器已校验 to 不晚于这个月）。
 // 住民税自己交、依据已核实、那一年度有分期的：按分期补记，还没到期的期不补；没有分期资料的年度按全年补记，自己交的只补已经结束的年度
 // （不把还没到期的期记成“按期交了”）。国保自己交、依据已核实的分期（大阪市）：只补有那一期的月份（4月、5月没有）。最多返回 61 期（服务器按 60 拦）
 function backfillPeriods(kind,from,to,via){
-  var t=today(),now=ym(t),rule=ruleOf(kind),out=[],i=0,d;
+  var t=today(),now=ym(t),out=[],i=0,d;
   if(kind==="jumin"){
-    var fy=function(s){return +s.slice(5)>=6?+s.slice(0,4):+s.slice(0,4)-1},inst=via==="self"&&rule&&rule.via==="self"&&rule.fy&&ruleVerified(rule);
+    var fy=function(s){return +s.slice(5)>=6?+s.slice(0,4):+s.slice(0,4)-1},jr=LG.rules.filter(function(x){return x.kind==="jumin"&&x.fy})[0],inst=function(y){return via==="self"&&ledgerVia("jumin","FY"+y)!=="company"&&setAt(ymd(y,0,1)).city==="osaka-shi"&&ruleVerified(jr)?jr.fy[String(y)]:null};
     for(var y=fy(from);y<=fy(to)&&out.length<=60;y++){
-      var list=inst?rule.fy[String(y)]:null;
+      var list=inst(y);
       if(list){list.forEach(function(x){var p="FY"+y+"-"+x.n,pm=periodMonth(p);if(pm<from||pm>to)return;if(x.date?D(x.date)>t:pm>=now)return;out.push(p)});continue}
       if(via==="self"&&(y+1)+"-06">now)continue;
       out.push("FY"+y);
     }
     return out;
   }
-  var only=kind==="health"&&rule&&rule.cadence==="installments"&&ruleVerified(rule)?rule.months:null;
-  for(d=ymD(from);ym(d)<=to&&out.length<=60&&i<1200;d=addMonths(d,1),i++)if(!only||only.indexOf(d.getUTCMonth()+1)>=0)out.push(ym(d));
+  for(d=ymD(from);ym(d)<=to&&out.length<=60&&i<1200;d=addMonths(d,1),i++)if(hasPeriod(kind,ym(d)))out.push(ym(d));
   return out;
 }
+// 国保按已核实的分期（大阪市）交的：4月、5月没有那一期
+function hasPeriod(kind,p){var r=kind==="health"?ruleOf(kind,p):null;return !r||r.cadence!=="installments"||!ruleVerified(r)||r.months.indexOf(+p.slice(5))>=0}
 function inRange(period,from,to){var f=/^FY(\d{4})/.exec(period);return f?+f[1]>=fyOf(from)&&+f[1]<=fyOf(to):period>=ym(from)&&period<=ym(to)}
 function itemOf(kind,period){return LEDGER.filter(function(x){return x.kind===kind&&x.period===period})[0]||null}
 function slotOf(kind,period,inferOk){
-  var t=today(),it=itemOf(kind,period),rule=ruleOf(kind),rd=ruleDue(kind,period),whole=null;
+  var t=today(),it=itemOf(kind,period),rule=ruleOf(kind,period),rd=ruleDue(kind,period),whole=null;
   // 住民税的一期没有单独的记录、但记了整个年度（FY2026）的：这一期按整个年度的记录算（不再显示成“过了期限”）
   if(!it&&kind==="jumin"&&/^FY\d{4}-\d+$/.test(period)){whole=itemOf(kind,period.replace(/-\d+$/,""));it=whole}
   var via=it?it.via:(rule?rule.via:"self");
@@ -939,12 +984,12 @@ function slotOf(kind,period,inferOk){
   else if(!it&&rule&&rule.via==="company"){
     // 推定的公司代扣：只从设置缴费记录那天所在的期起算（之前的期是“还没记录”）
     if(inferOk!==false&&ledgerOn&&periodMonth(period)>=ym(ledgerOn)){s.status="company";s.inferred=true;s.inferNote=INFER_CHECK[kind]}else s.status=future?"due":"unrecorded"}
-  else if(due)s.status=due>=t?"due":(dueSrc==="user"||(ledgerOn&&due>=ledgerOn))?"overdue":"unrecorded";
+  else if(due)s.status=due>=t?"due":(dueSrc==="user"||(ledgerOn&&due>=ledgerOn&&answered(kind)))?"overdue":"unrecorded";
   else s.status=future?"due":"unrecorded";
   return s;
 }
-function remedyOf(kind){
-  var rule=ruleOf(kind),rm=rule&&rule.remedy?rowOf(rule.remedy.node,rule.remedy.row):null;
+function remedyOf(kind,period){
+  var rule=ruleOf(kind,period),rm=rule&&rule.remedy?rowOf(rule.remedy.node,rule.remedy.row):null;
   return rm?{node:rm.node,text:tagged(rm),verified:rm.verified}:{node:null,text:NO_REMEDY,verified:false};
 }
 // 住在日本、拿着在留卡的人才有这些缴费
@@ -952,20 +997,20 @@ function ledgerStart(){return D(P.arrive)||D(P.addr)||D(P.entry)}
 function ledgerView(fromIso,toIso){
   var t=today(),card=P.status!=="none"&&P.status!=="short",out={applicable:card,setupNeeded:[],kinds:[],slots:[],overdue:[],coverage:null,note:"只记缴纳的日期、方式和收据放在哪里，不记金额；不能上传图片，不写账号和卡号。按期与否对在留或永住的影响属于个别判断，请咨询行政书士。"};
   if(!card){out.why="拿到在留卡、在日本定下住所以后才有这些缴费。";return out}
-  if(P.city==="")out.setupNeeded.push("city");if(P.jumin==="")out.setupNeeded.push("jumin");if(!isDate(P.ledgerOn))out.setupNeeded.push("ins");
+  if(P.city==="")out.setupNeeded.push("city");if(P.jumin==="")out.setupNeeded.push("jumin");if(!isDate(P.ledgerOn)||!answered("pension"))out.setupNeeded.push("ins");
   var st=ledgerStart();
   ["pension","health","jumin"].forEach(function(kind){
     var rule=ruleOf(kind),via=ledgerVia(kind),win=kind==="jumin"?ymd(fyOf(addYears(t,-5)),5,1):addMonths(ymD(ym(t)),-24);
     var from=D(fromIso)||win,to=D(toIso)||addMonths(t,12);if(st&&st>from)from=st;
-    var ps=via?ledgerPeriods(kind,from,to):[],manual=ps===null;ps=ps||[];
+    var ps=ledgerPeriods(kind,from,to),manual=ps.manual&&!!via&&rule&&(!rule.due&&!rule.fy||!ruleVerified(rule)),noFy=kind==="jumin"&&rule&&rule.fy&&ruleVerified(rule)&&!fyRaw(fyOf(t),1)&&juminYear(fyOf(t));
     LEDGER.forEach(function(x){if(x.kind===kind&&ps.indexOf(x.period)<0&&inRange(x.period,from,to))ps.push(x.period)});
     ps.sort();
     var k=LG.kinds[kind];
-    out.kinds.push({kind:kind,label:k.label,via:via,viaLabel:via?k[via]:"不是对象或还不知道怎么交",manual:manual&&!!via,verified:ruleVerified(rule),
-      hint:!via?(kind==="jumin"?"住民税怎么交还没选，或选了“不知道”：看工资单上有没有扣住民税，或问公司；6月前后有没有寄来纳税通知书。":"不在20至59岁、也没有加入公司的社保：一般不用交国民年金，个别情况请向年金事务所确认。"):manual?"分几期、每期的期限要看你收到的缴款单（资料里的纳期还没核实）：请用“添加一期”照缴款单填。":""});
+    out.kinds.push({kind:kind,label:k.label,via:via,viaLabel:via?k[via]:"不是对象或还不知道怎么交",manual:!!(manual||noFy),verified:ruleVerified(rule),
+      hint:!via?(kind==="jumin"?"住民税怎么交还没选，或选了“不知道”：看工资单上有没有扣住民税，或问公司；6月前后有没有寄来纳税通知书。":depOf(P)&&(kind==="health"||P.insBy==="spouse")?"你选了由"+(P.insBy==="spouse"?"配偶":"家人")+"的公司保险扶养：这一样不用自己交。不再被扶养的时候，请点“改这三个回答”。":"不在20至59岁、也没有加入公司的社保：一般不用交国民年金，个别情况请向年金事务所确认。"):manual?"分几期、每期的期限要看你收到的缴款单（"+(ruleVerified(rule)?"资料里只有大阪市的纳期":"资料里的纳期还没核实")+"）：请用“添加一期”照缴款单填。":noFy?fyOf(t)+"年度的纳期资料里还没有：收到纳税通知书后，请用“添加一期”照上面写的填。":""});
     ps.forEach(function(p){out.slots.push(slotOf(kind,p))});
   });
-  out.overdue=out.slots.filter(function(s){return s.status==="overdue"}).map(function(s){return Object.assign({},s,{remedy:remedyOf(s.kind)})});
+  out.overdue=out.slots.filter(function(s){return s.status==="overdue"}).map(function(s){return Object.assign({},s,{remedy:remedyOf(s.kind,s.period)})});
   out.unrecorded=out.slots.filter(function(s){return s.status==="unrecorded"}).length;
   out.coverage=prCoverage();
   return out;
@@ -980,16 +1025,22 @@ function prCoverage(){
       periods:0,recorded:0,onTime:0,late:0,unknownTime:0,company:0,companyInferred:0,exempt:0,none:0,unrecorded:0,notDue:0,backfilled:0,manual:false};
     var ps=[];
     if(w.months){var from=addMonths(ymD(ym(t)),-w.months);if(st&&st>from)from=ymD(ym(st));var to=addMonths(ymD(ym(t)),-1);
-      var gen=c.via?ledgerPeriods(kind,from,to):[];if(gen===null){c.manual=true;gen=[]}ps=gen||[];
+      ps=ledgerPeriods(kind,from,to);c.manual=ps.manual;
       // 国保按已核实的分期（大阪市）交的：没有那一期的月份（4月、5月）的记录不算进来，不让没有的期增加分母
-      var rl=ruleOf(kind),only=kind==="health"&&rl&&rl.cadence==="installments"&&ruleVerified(rl)?rl.months:null;
-      LEDGER.forEach(function(x){if(x.kind===kind&&ps.indexOf(x.period)<0&&/^\d{4}-\d{2}$/.test(x.period)&&x.period>=ym(from)&&x.period<=ym(to)&&(!only||only.indexOf(+x.period.slice(5))>=0))ps.push(x.period)})}
-    else{var y0=fyOf(t)-w.years+1;if(st)y0=Math.max(y0,fyOf(st));for(var y=y0;y<=fyOf(t);y++)if(juminYear(y))ps.push("FY"+y)}
+      LEDGER.forEach(function(x){if(x.kind===kind&&ps.indexOf(x.period)<0&&/^\d{4}-\d{2}$/.test(x.period)&&x.period>=ym(from)&&x.period<=ym(to)&&hasPeriod(kind,x.period))ps.push(x.period)})}
+    else{var y0=fyOf(t)-w.years+1;if(st)y0=Math.max(y0,fyOf(st));for(var y=y0;y<=fyOf(t);y++)if(juminYear(y)||LEDGER.some(function(x){return x.kind==="jumin"&&x.period.indexOf("FY"+y)===0}))ps.push("FY"+y)}
     ps.forEach(function(p){
       c.periods++;
       if(/^FY\d{4}$/.test(p)&&kind==="jumin"){
         // 住民税按年度数：这一年度你记的各期合起来看
         var its=LEDGER.filter(function(x){return x.kind==="jumin"&&(x.period===p||x.period.indexOf(p+"-")===0)});
+        // 资料里有这一年度的分期、又没有按整个年度记的：先看每一期，有一期过了期限或没记的就不是“按期”，还有没到期的就是“还没到期”
+        if(!its.some(function(x){return x.period===p})){
+          var parts=[];for(var n=1;n<=12;n++){var pn=p+"-"+n,rn=fyRaw(+p.slice(2),n)?ruleOf(kind,pn):null;if(rn&&rn.via==="self"&&rn.fy&&ruleVerified(rn))parts.push(slotOf(kind,pn).status)}
+          if(parts.some(function(x){return x==="overdue"||x==="unrecorded"})){if(its.length)c.recorded++;c.unrecorded++;return}
+          if(parts.some(function(x){return x==="due"})){c.notDue++;return}
+        }
+        if(its.length&&its.every(function(x){return x.via==="self"&&!x.paidOn&&!x.onTime&&isDate(x.due)&&D(x.due)>=t})){c.notDue++;return}
         if(!its.length){var s0=slotOf(kind,p);if(s0.inferred){c.companyInferred++;return}if(fyOf(t)===+p.slice(2)&&s0.status!=="unrecorded"){c.notDue++;return}c.unrecorded++;return}
         c.recorded++;if(its.some(function(x){return x.backfill}))c.backfilled++;
         if(its.some(function(x){return x.via==="exempt"}))c.exempt++;
@@ -1014,11 +1065,13 @@ function prCoverage(){
     res[kind]=c;
   });
   var all=[res.pension,res.health,res.jumin];
-  res.ok=all.every(function(c){return c.ok||c.via===null&&!c.recorded});
+  // 不在20至59岁、窗口里也没有要自己交的月份：年金这一样不用看。由家人扶养的、住民税还不知道怎么交的不算，要有自己的记录
+  var skip=function(c){return c.kind==="pension"&&c.via===null&&!P.insBy&&!c.recorded&&!c.periods};
+  res.ok=all.every(function(c){return c.ok||skip(c)});
   res.ok=res.ok&&all.some(function(c){return c.ok});
   res.any=all.some(function(c){return c.recorded>0});
   // 其余都齐、只是有按设置推定的期：页面上写“按设置推定”（warn），不写“记录齐全”
-  res.inferred=!res.ok&&all.some(function(c){return c.companyInferred>0})&&all.every(function(c){return c.clean&&(c.recorded>0||c.companyInferred>0)||c.via===null&&!c.recorded});
+  res.inferred=!res.ok&&all.some(function(c){return c.companyInferred>0})&&all.every(function(c){return c.clean&&(c.recorded>0||c.companyInferred>0)||skip(c)});
   res.exempt=all.some(function(c){return c.exempt>0});
   var dv=all.every(function(c){return c.windowVerified});
   res.dataText=dv?"资料写的：近"+pw.jumin+"年住民税、近"+pw.pension+"年年金和医保的缴纳资料（5-2，按你的身份）":"资料写的：见 5-2（这一行待核实）";
@@ -1029,7 +1082,7 @@ function prCoverage(){
 // 推定的公司代扣，实际缴纳去哪里确认：年金看ねんきん定期便或年金记录；医保和住民税不在年金记录里（住民税的缴纳证明见 5-2 的课税和纳税证明）
 var INFER_CHECK={pension:"实际缴纳以ねんきん定期便或年金记录为准",health:"实际缴纳请看工资单或问公司、所加入的健康保险",jumin:"实际缴纳请看工资单，或以课税证明和纳税证明为准（见 5-2）"};
 function coverageText(c){
-  if(c.via===null&&!c.recorded)return c.label+"：按你的设置不是对象或还不知道怎么交";
+  if(c.via===null&&!c.recorded&&!c.unrecorded&&!c.companyInferred)return c.label+"：按你的设置不是对象或还不知道怎么交";
   var parts=[];
   [["onTime","按期"],["late","过了期限"],["unknownTime","不记得是否按期"],["company","公司代扣"],["exempt","免除或猶予"],["none","不是对象"]].forEach(function(x){if(c[x[0]])parts.push(x[1]+" "+c[x[0]])});
   var unit=c.kind==="jumin"?"个年度":c.manual?"期":"个月";
@@ -1037,22 +1090,26 @@ function coverageText(c){
   if(c.unrecorded)s+="，还没记录 "+c.unrecorded+unit;
   if(c.companyInferred)s+="，按你的设置视为公司代扣 "+c.companyInferred+unit+"（"+INFER_CHECK[c.kind]+"）";
   if(c.notDue)s+="，还没到期 "+c.notDue+unit;
+  if(c.kind==="jumin"&&!c.periods)s+="（来日以后还没有要交的年度）";
   return s;
 }
 // 国保和住民税：年中加入的、上一年没有收入的，统一的纳期不一定适用，提醒里写明以缴款单为准
 function slip(kind,t){return kind==="pension"?"":t}
 // 没设置过缴费记录的人（没说过怎么交，“没有社保”只是默认值，公司代扣的人也会落到这里）：按资料推算的日期不拿来提醒，也不当成“下一期”；他自己照缴款单填的算
-function dueKnown(s){return !!D(P.ledgerOn)||s.dueSrc==="user"}
+function answered(kind){return kind==="jumin"?!!P.jumin:!!P.insBy||P.ins===true}
+function dueKnown(s){return !!D(P.ledgerOn)&&answered(s.kind)||s.dueSrc==="user"}
+// 每一种的下一期：有日期的里面最早的一期（用户照缴款单改过日期的，先后可能和月份不一样）
+function nextOf(v,kind){var t=today();return v.slots.filter(function(s){return s.kind===kind&&s.status==="due"&&s.due&&D(s.due)>=t&&dueKnown(s)}).sort(function(a,b){return a.due<b.due?-1:a.due>b.due?1:0})[0]||null}
 // 缴费的提醒：每一种只提醒下一期有日期的（依据已核实的，或你照缴款单填的）；过了期限的（设置缴费记录之后才过的，或你自己填的期限）只在页面上提示
 function ledgerReminders(add){
   var v=ledgerView(),t=today(),out={pensionDated:false};
   if(!v.applicable)return out;
   ["pension","health","jumin"].forEach(function(kind){
-    var nx=v.slots.filter(function(s){return s.kind===kind&&s.status==="due"&&s.due&&D(s.due)>=t&&dueKnown(s)})[0];
+    var nx=nextOf(v,kind);
     // 依据只在期限是按已核实的资料算出来的（dueSrc rule）时才带；你照缴款单填的期限不挂官方页面（那一页可能不是你所在的市，依据行也可能没核实）
-    if(nx){add(D(nx.due),nx.label+"："+nx.periodText+"的缴纳期限"+(nx.dueSrc==="user"?"（你照缴款单填的）":slip(kind,"（按统一的纳期算，缴款单上的日期不同时以缴款单为准；没有收到缴款单的，请问区役所）")),"缴费",nx.dueSrc==="rule"?basisSrc(ruleOf(kind)):null,{dl:1,mail:"缴费期限："+LG.kinds[kind].label+"（"+nx.periodText+"）"+(nx.dueSrc==="user"?"":slip(kind,"。以缴款单上的日期为准；没有收到缴款单的，请问区役所"))});if(kind==="pension")out.pensionDated=true}
+    if(nx){add(D(nx.due),nx.label+"："+nx.periodText+"的缴纳期限"+(nx.dueSrc==="user"?"（你照缴款单填的）":slip(kind,"（按统一的纳期算，缴款单上的日期不同时以缴款单为准；用口座振替的在期限当天扣款，请留意账户余额；两样都没有的请问区役所）")),"缴费",nx.dueSrc==="rule"?basisSrc(ruleOf(kind,nx.period)):null,{dl:1,mail:"缴费期限："+LG.kinds[kind].label+"（"+nx.periodText+"）"+(nx.dueSrc==="user"?"":slip(kind,"。以缴款单上的日期为准；用口座振替的在期限当天扣款，请留意账户余额；两样都没有的请问区役所"))});if(kind==="pension")out.pensionDated=true}
     var od=v.overdue.filter(function(s){return s.kind===kind});
-    if(od.length){var rm=remedyOf(kind);add(t,LG.kinds[kind].label+"：有 "+od.length+" 期过了期限还没记录缴纳（"+od.map(function(s){return s.periodText}).slice(0,3).join("、")+(od.length>3?"等":"")+"）。资料写的："+rm.text+(rm.node?"（"+rm.node+"）":"")+"。已经交了的，请在“缴费记录”里记下日期；不用你交的（免除、没有这一期的缴款单等），点“这一期不用交”","缴费逾期",null)}
+    if(od.length){var rm=remedyOf(kind,od[0].period);add(t,LG.kinds[kind].label+"：有 "+od.length+" 期过了期限还没记录缴纳（"+od.map(function(s){return s.periodText}).slice(0,3).join("、")+(od.length>3?"等":"")+"）。资料写的："+rm.text+(rm.node?"（"+rm.node+"）":"")+"。已经交了的，请在“缴费记录”里记下日期；不用你交的（免除、没有这一期的缴款单等），点“这一期不用交”","缴费逾期",null)}
   });
   return out;
 }
@@ -1080,7 +1137,7 @@ function prTimeline(){
   return {earliest:e?iso(e):null,earliestText:e?"最早（按年数条件算，在留 "+pc.needY+" 年等）："+fmt(e)+(pc.note?"。"+pc.note:""):"",why:e?"":pc.why,milestones:ms,breaks:br,
     note:"时间线只用你记录的日期和资料写的条件排，不是能否获批的判断；个别判断请咨询行政书士。"};
 }
-function ledgerBrief(){var v=ledgerView(),t=today(),nx=v.slots.filter(function(s){return s.status==="due"&&s.due&&D(s.due)>=t&&dueKnown(s)}).sort(function(a,b){return a.due<b.due?-1:1})[0];return {applicable:v.applicable,setupNeeded:v.setupNeeded,overdue:v.overdue.length,unrecorded:v.unrecorded||0,nextDue:nx?{date:fmt(D(nx.due)),text:nx.label+"："+nx.periodText}:null}}
+function ledgerBrief(){var v=ledgerView(),t=today(),nx=["pension","health","jumin"].map(function(k){return nextOf(v,k)}).filter(Boolean).sort(function(a,b){return a.due<b.due?-1:1})[0];return {applicable:v.applicable,setupNeeded:v.setupNeeded,overdue:v.overdue.length,unrecorded:v.unrecorded||0,nextDue:nx?{date:fmt(D(nx.due)),text:nx.label+"："+nx.periodText}:null}}
 function plan(){ var R = compute(), nq = nextQuest(R), pg = progress(R), g = goalOf(); return { profile: profileText(), next: nq ? { id: nq.id, title: nq.t } : null, level: pg.level, done: pg.done, total: pg.total, tasks: planData(),
   // 遇到时看的参考（第 6 关、5-5）：不是待办，用户问到失业、离婚、在留期限、交通事故等时可以指过去
   refs: refData(),
@@ -1093,7 +1150,7 @@ function plan(){ var R = compute(), nq = nextQuest(R), pg = progress(R), g = goa
   // 这一次的确定申告提醒被用户关掉、或 4-5 标了完成时的说明（没有就是 null）
   taxNote: taxNote() } }
 return { EVRULES: EVRULES, NODES: NODES, DEF: DEF, STAGES: STAGES, CATS: CATS, REGULATED: REGULATED, LINKS: LINKS, JOBS: JOBS, CITY: CITY, PLT: PLT, OPTION_PARAMS: OPTION_PARAMS, STATUS_NAME: STATUS_NAME, SYS: SYS, SYS_FORMS: SYS_FORMS, RATE: RATE, RATE_ON: RATE_ON, OPTION_DATA: OPT,
-  goalOf: function(p){ return goalOf(p); }, GOAL_LABEL: GOAL_LABEL, GOAL_NODES: GOAL_NODES_ALL, COMMON_BASE: COMMON_BASE, DISCLAIMER: DISCLAIMER, roadmap: roadmap, goalGaps: goalGaps, pathsPR: pathsPR, keepClean: keepClean, yearSummary: yearSummary, ledgerView: ledgerView, prCoverage: prCoverage, prTimeline: prTimeline, ledgerRuleDue: function(kind, period){ var r = ruleDue(kind, period); return { due: r.due ? iso(r.due) : null, text: r.text }; }, ledgerPeriodOk: periodOk, ledgerBackfillPeriods: backfillPeriods, ledgerPeriodText: periodText, LEDGER_DATA: LG, ledgerBrief: ledgerBrief, reviewOf: function(n){ return reviewOf(typeof n === 'string' ? nodeOf(n) : n); }, reviewerOf: reviewerOf, rowsHash: rowsHash, condNow: condNow, optionValue: optionValue,
+  goalOf: function(p){ return goalOf(p); }, GOAL_LABEL: GOAL_LABEL, GOAL_NODES: GOAL_NODES_ALL, COMMON_BASE: COMMON_BASE, DISCLAIMER: DISCLAIMER, roadmap: roadmap, goalGaps: goalGaps, pathsPR: pathsPR, keepClean: keepClean, yearSummary: yearSummary, ledgerView: ledgerView, prCoverage: prCoverage, prTimeline: prTimeline, ledgerRuleDue: function(kind, period){ var r = ruleDue(kind, period); return { due: r.due ? iso(r.due) : null, text: r.text }; }, ledgerOnTime: onTimeOf, ledgerNext: function(){ var v = ledgerView(), o = {}; ["pension", "health", "jumin"].forEach(function(k){ var s = v.slots && nextOf(v, k); if (!s && v.slots && answered(k) && D(P.ledgerOn)) s = v.slots.filter(function(x){ return x.kind === k && x.status === "due"; })[0]; if (s) o[k] = s; }); return o; }, ledgerPeriodOk: periodOk, ledgerBackfillPeriods: backfillPeriods, ledgerPeriodText: periodText, LEDGER_DATA: LG, ledgerBrief: ledgerBrief, reviewOf: function(n){ return reviewOf(typeof n === 'string' ? nodeOf(n) : n); }, reviewerOf: reviewerOf, rowsHash: rowsHash, condNow: condNow, optionValue: optionValue,
   // 多方案比较（src/compare.js）用：节点和行的查找、待核实的标记、各打算的任务、积分的档位说明
   rowOf: rowOf, nodeOf: nodeOf, tagged: tagged, hideRow: hideRow,
   // 日语考试：资料（上线规则处理过的）、结果对各目标的影响（自测）、“日语考试”页的数据

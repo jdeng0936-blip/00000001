@@ -70,7 +70,7 @@
       if(jp){P.jp=jp;c.pJp=jp==="n1"||jp==="n2"?jp:"none"}
       var sorted={};Object.keys(c).sort().forEach(function(k){sorted[k]=c[k]});P.cond=sorted;
       P.job=picked("st-job");
-      var ins=picked("st-ins");if(ins==="yes")P.ins=true;else if(ins==="no")P.ins=false;
+      var ins=picked("st-ins");if(ins==="yes"){P.ins=true;P.insBy="company"}else if(ins==="no"){P.ins=false;if(P.insBy!=="spouse"&&P.insBy!=="family")P.insBy="self"}
       // 缴费记录的“年金和医保是公司从工资扣吗”按这里的回答预先选好（答“不清楚”的不选）
       try{if(ins==="yes"||ins==="no")localStorage.setItem("zairyu-ins-answer",ins);else if(ins)localStorage.removeItem("zairyu-ins-answer")}catch(e){}
       if(age){var a=+age;P.age=a>=20&&a<=59}

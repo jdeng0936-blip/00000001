@@ -9,6 +9,8 @@ const EMPTY_PROFILE = { status: 'none', entry: '', addr: '', exp: '', ins: false
   setup: '', lifeGoal: '', goalYears: '', spouseKind: '', kids: '', parents: '', job: '', cond: {}, condOn: '',
   // 缴费记录的设置：住在哪个市、住民税怎么交、第一次设置的日子（服务器记）
   city: '', jumin: '', ledgerOn: '',
+  // 年金和医保怎么交（明确答过的才有值）；以前是怎么交的（服务器写，见 validate.finishProfilePatch）
+  insBy: '', ledgerHist: [],
   // 你最看重什么（多选、有先后，见 validate.PRIORITY_KEYS）：只用来排列比较的顺序
   priorities: [] };
 

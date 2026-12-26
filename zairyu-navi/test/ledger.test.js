@@ -10,7 +10,7 @@ const PERSONAS = require('./fixtures/personas.json');
 
 const NOW = '2026-12-07T03:00:00Z';
 // 自己交国民年金和国保、按缴款单交住民税的大阪市民（12 月 1 日设置了缴费记录）
-const SELF = { status: 'work', entry: '2020-04-01', addr: '2020-04-03', arrive: '2020-04-01', work: '2020-04-01', exp: '2027-11-20', ins: false, age: true, city: 'osaka-shi', jumin: 'normal', ledgerOn: '2026-12-01', lifeGoal: 'pr', pr: true, jp: 'n2', trips: [] };
+const SELF = { status: 'work', entry: '2020-04-01', addr: '2020-04-03', arrive: '2020-04-01', work: '2020-04-01', exp: '2027-11-20', ins: false, insBy: 'self', age: true, city: 'osaka-shi', jumin: 'normal', ledgerOn: '2026-12-01', lifeGoal: 'pr', pr: true, jp: 'n2', trips: [] };
 const eng = (profile, ledger, opts) => createEngine(Object.assign({ profile, ledger: ledger || [], now: NOW, nodes: UNV }, opts || {}));
 // 纳期等依据行 2026-12-25 已按官方全文核实。这里默认把它们改回“待核实”（UNV），两种情形都查；真实数据的情形见“真实数据”那一条
 const BASIS_KEYS = ['1-4|纳付期限和时效', '1-3|纳期（大阪市）', '1-3|交不起保险料时', '4-4|2026年度纳期限（大阪市）'];
@@ -42,13 +42,13 @@ test('住民税（大阪市、自己交）：依据行待核实时不生成分�
   for (const n of [1, 2]) { assert.equal(j(n).due, null); assert.match(j(n).dueText, /月末（只写月末/); }
 });
 
-test('国保（大阪市、自己交）：核实前不生成分期；核实后6月到翌年3月每月一期，12月那一期不给日期（以纳付书为准）', () => {
+test('国保（大阪市、自己交）：核实前不生成分期；核实后6月到翌年3月每月一期，12月那一期是翌年第一个营业日（1月4日）', () => {
   assert.equal(eng(SELF).ledgerView().slots.filter((s) => s.kind === 'health').length, 0);
   const v = eng(SELF, [], { nodes: verified('1-3|纳期（大阪市）') }).ledgerView();
   const hs = v.slots.filter((s) => s.kind === 'health').map((s) => +s.period.slice(5));
   assert.ok(hs.length && hs.every((m) => [6, 7, 8, 9, 10, 11, 12, 1, 2, 3].includes(m)), '没有4月、5月');
   assert.equal(slot(v, 'health', '2026-11').due, '2026-11-30');
-  assert.equal(slot(v, 'health', '2026-12').due, null); assert.match(slot(v, 'health', '2026-12').dueText, /翌年第一个营业日/);
+  assert.equal(slot(v, 'health', '2026-12').due, '2027-01-04'); assert.match(slot(v, 'health', '2026-12').dueText, /翌年第一个营业日/);
 });
 
 test('大阪市以外：国保和住民税不生成期限（用户照缴款单添加）；年金不看市，照样列出', () => {
@@ -98,8 +98,8 @@ test('刚来日本的人：来日在那一年1月1日以后的，那一年度没
   assert.equal(late.ledgerView().slots.filter((s) => /^FY2026/.test(s.period)).length, 0); assert.equal(jumin(late).length, 0);
   assert.equal(late.prCoverage().jumin.periods, 0, '永驻要看的年度里也不算这一年');
   assert.equal(ok.ledgerView().slots.filter((s) => /^FY2026/.test(s.period)).length, 4); assert.equal(jumin(ok).length, 1);
-  assert.match(jumin(ok)[0].mail, /^缴费期限：住民税（2026年度第4期）。以缴款单上的日期为准；没有收到缴款单的，请问区役所$/);
-  assert.match(jumin(ok)[0].txt, /没有收到缴款单的，请问区役所/);
+  assert.match(jumin(ok)[0].mail, /^缴费期限：住民税（2026年度第4期）。以缴款单上的日期为准；用口座振替的在期限当天扣款，请留意账户余额；两样都没有的请问区役所$/);
+  assert.match(jumin(ok)[0].txt, /口座振替.*请问区役所/);
   for (const via of ['none', 'exempt']) assert.equal(jumin(at('2026-01-01', [{ kind: 'jumin', period: 'FY2026-4', via }])).length, 0, via);
   // 自己记过的年度照样列出（以前住过日本、又回来的人）
   assert.ok(at('2026-05-01', [{ kind: 'jumin', period: 'FY2026-4', via: 'self', due: '2027-02-01', dueSrc: 'user' }]).ledgerView().slots.some((x) => x.period === 'FY2026-4'));
@@ -111,7 +111,10 @@ test('没设置过缴费记录的人（没答社保，默认是“没有”）�
   const pay = (e) => mailableOf(e).filter((x) => x.tag === '缴费');
   assert.deepEqual(pay(at({})), []); assert.ok(at({}).reminders().some((x) => x.tag === '每月'), '页面上还留着每月的一句');
   assert.equal(pay(at({}, [{ kind: 'pension', period: '2026-12', via: 'self', due: '2027-01-31', dueSrc: 'user' }])).length, 1);
-  assert.equal(pay(at({ city: 'osaka-shi', ledgerOn: '2026-12-01' })).length, 2);
+  assert.deepEqual(pay(at({ city: 'osaka-shi', ledgerOn: '2026-12-01' })), [], '只说了住在哪个市、没答过怎么交：照样不提醒');
+  assert.deepEqual(at({ city: 'osaka-shi', ledgerOn: '2026-12-01' }).ledgerView().setupNeeded, ['jumin', 'ins']);
+  assert.deepEqual(Object.keys(at({ city: 'osaka-shi', ledgerOn: '2026-12-01' }).ledgerNext()), [], '助手的 next 也没有');
+  assert.equal(pay(at({ city: 'osaka-shi', ledgerOn: '2026-12-01', insBy: 'self' })).length, 2);
   assert.deepEqual(pay(at({ ins: true, city: 'osaka-shi', jumin: 'special', ledgerOn: '2026-12-01' })), []);
 });
 

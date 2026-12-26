@@ -14,7 +14,9 @@ const ENUMS = {
   job: ['', 'none', 'company', 'own', 'cn'],
   // 缴费记录的设置：住在哪个市（只有大阪市的纳期写在资料里）、住民税怎么交（normal 按缴款单自己交、special 公司从工资扣）
   city: ['', 'osaka-shi', 'osaka-other', 'other'],
-  jumin: ['', 'normal', 'special', 'unknown']
+  jumin: ['', 'normal', 'special', 'unknown'],
+  // 年金和医保怎么交（用户明确答过的才有值，'' 是没答）：company 公司从工资扣、self 自己交、spouse 由加入厚生年金的配偶扶养（两样都不用自己交）、family 由其他家人的公司健康保险扶养（只自己交国民年金）。ins 跟着它走
+  insBy: ['', 'company', 'self', 'spouse', 'family']
 };
 // 你最看重什么（多选、有先后）：只用来排列几种做法的比较（src/compare.js 的 sortView），不是推荐。只收这几个键，没有自由文字，不用过敏感号码的检查
 const PRIORITY_KEYS = ['cost', 'fast', 'easy', 'safe', 'family', 'jp', 'flex', 'other'];
@@ -53,6 +55,9 @@ function validateProfilePatch(body) {
     else if (k === 'hsp') { if (!['0', '70', '80'].includes(String(v))) throw new HttpError(422, 'hsp 须为 0、70、80'); out.hsp = String(v); }
     else if (k === 'jp') { if (!['', 'low', 'n3', 'n2', 'n1'].includes(v)) throw new HttpError(422, 'jp 须为 low、n3、n2、n1'); out.jp = v; }
     else if (Object.hasOwn(ENUMS, k)) { if (!ENUMS[k].includes(v)) throw new HttpError(422, k + ' 须为 ' + ENUMS[k].filter(Boolean).join('、') + ' 之一或空'); out[k] = v; }
+    // 缴费记录的设置从哪天起变了：'all' 是以前选错了、全部按新的算；不传就是今天。只在 PATCH /profile 里用，不存
+    else if (k === 'ledgerFrom') { if (v !== 'all' && !isDate(v)) throw new HttpError(422, 'ledgerFrom 须为 all 或 YYYY-MM-DD'); out.ledgerFrom = v; }
+    else if (k === 'ledgerHist') continue; // 服务器自己记的（finishProfilePatch），网页整份带回来的不用
     else if (k === 'cond') out.cond = validateCond(v);
     else if (Object.hasOwn(ARRAY_ENUMS, k)) out[k] = validateArrayEnum(k, v);
     else if (k === 'trips') {
@@ -89,7 +94,30 @@ function validateCond(v) {
 // 1. 长期打算（lifeGoal）和旧的“以永驻为目标”（pr）两边对齐：哪一项和库里的不同就以哪一项为准，另一项跟着改
 //    （lifeGoal 为 pr ⇔ pr 为 true）。旧的网页只改 pr，新的网页两项都发；两台设备合并后两项不一致时，也在这里重新对齐。
 // 2. 积分条件（cond）变了，condOn 记为今天（年龄按它往后加满几年，见引擎）；客户端传来的 condOn 不用。
-function finishProfilePatch(patch, cur, today) {
+// 4. 年金和医保怎么交（insBy）和旧的“公司社保”（ins）两边对齐。opts.explicit：这次传来的 ins 是用户明确说的（PATCH、助手），不是网页整份同步带着的默认值，没变也算答过。
+// 5. 设置过缴费记录以后，怎么交、哪个市、是不是 20 至 59 岁变了：旧的回答连同“到哪天为止”记进 ledgerHist，以前的期照旧的回答算（引擎的 setOf）。
+const LEDGER_SET = ['ins', 'insBy', 'age', 'city', 'jumin'], LEDGER_HIST_MAX = 24;
+function ledgerHistOf(out, cur, from, today) {
+  const now = Object.fromEntries(LEDGER_SET.map((k) => [k, cur[k]])), hist = (Array.isArray(cur.ledgerHist) ? cur.ledgerHist : []).map((h) => Object.assign({}, h));
+  if (from != null && from !== 'all' && from > today) throw new HttpError(422, '从哪天起变的须不晚于今天');
+  if (from === 'all') return hist.length ? [] : null;
+  const noIns = !cur.insBy && !cur.ins, blank = { ins: noIns, insBy: noIns, age: false, city: !cur.city, jumin: !cur.jumin || cur.jumin === 'unknown' };
+  const diff = LEDGER_SET.filter((k) => Object.hasOwn(out, k) && out[k] !== (cur[k] == null ? '' : cur[k]));
+  if (!diff.length) return null;
+  // 原来没答过的（或“不知道”）现在答了：是补上回答，不是情况变了，以前的几段里空着的也补上
+  for (const h of hist) { if (!h.insBy && !h.ins) for (const k of ['ins', 'insBy']) if (diff.includes(k)) h[k] = out[k]; if (diff.includes('city') && !h.city) h.city = out.city; if (diff.includes('jumin') && (!h.jumin || h.jumin === 'unknown')) h.jumin = out.jumin; }
+  const changed = diff.filter((k) => !blank[k]);
+  // 同一天里第二次改的算更正（刚设置、刚改过就发现选错了）
+  const last = hist.length ? hist[hist.length - 1].to : cur.ledgerOn, d = from || today;
+  if (!changed.length || !from && last === today) return JSON.stringify(hist) === JSON.stringify(cur.ledgerHist || []) ? null : hist;
+  const at = hist.find((h) => h.to > d) || now, old = Object.fromEntries(LEDGER_SET.map((k) => [k, at[k]]));
+  // 这次一起补上的回答，以前那一段也用它
+  if (!old.insBy && !old.ins && blank.insBy) for (const k of ['ins', 'insBy']) if (diff.includes(k)) old[k] = out[k];
+  if (!old.city && diff.includes('city')) old.city = out.city;
+  if ((!old.jumin || old.jumin === 'unknown') && diff.includes('jumin')) old.jumin = out.jumin;
+  return hist.filter((h) => h.to < d).concat([Object.assign({ to: d }, old)]).slice(-LEDGER_HIST_MAX);
+}
+function finishProfilePatch(patch, cur, today, opts) {
   cur = cur || {};
   const out = Object.assign({}, patch);
   const goalIn = Object.hasOwn(out, 'lifeGoal') && out.lifeGoal !== (cur.lifeGoal || '');
@@ -100,6 +128,11 @@ function finishProfilePatch(patch, cur, today) {
   delete out.condOn;
   // 3. 缴费记录的设置（city、jumin）第一次填的那天记为 ledgerOn：这一天以前的期只算“还没记录”，不算“过了期限”（不拿用户没来得及记的旧账吓人）。客户端传来的不用。
   delete out.ledgerOn;
+  const from = out.ledgerFrom; delete out.ledgerFrom; delete out.ledgerHist;
+  const byIn = Object.hasOwn(out, 'insBy') && out.insBy !== (cur.insBy || ''), insIn = Object.hasOwn(out, 'ins') && (out.ins !== !!cur.ins || !!(opts && opts.explicit) && !cur.insBy);
+  if (byIn) { if (out.insBy) out.ins = out.insBy === 'company'; }
+  else if (insIn) out.insBy = out.ins ? 'company' : 'self';
+  if (cur.ledgerOn) { const h = ledgerHistOf(out, cur, from, today); if (h) out.ledgerHist = h; }
   if (!cur.ledgerOn && ['city', 'jumin'].some((k) => Object.hasOwn(out, k) && out[k] !== '')) out.ledgerOn = today;
   if (Object.hasOwn(out, 'cond')) {
     if (JSON.stringify(out.cond) !== JSON.stringify(cur.cond || {})) out.condOn = Object.keys(out.cond).length ? today : '';

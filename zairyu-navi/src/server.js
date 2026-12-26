@@ -387,11 +387,12 @@ function createApp(opts) {
     }
     if (b.onTime != null && (b.paidOn != null || !ON_TIME.includes(b.onTime))) throw new HttpError(422, b.paidOn != null ? '有缴纳日时，按期与否由服务器按期限算，不用填 onTime' : 'onTime 须为 yes、late、unknown');
     const had = await store.getLedger(u.id, kind, period);
-    // 没传 due 时，留着以前照缴款单填的期限
-    const due = Object.hasOwn(b, 'due') ? (b.due || null) : (had && had.dueSrc === 'user' ? had.due : null);
-    const calcDue = due || e.ledgerRuleDue(kind, period).due;
-    const onTime = !self ? null : b.paidOn ? (calcDue ? (b.paidOn <= calcDue ? 'yes' : 'late') : 'unknown') : (b.onTime || null);
-    return { kind, period, via: b.via, due: self ? due : null, dueSrc: self && due ? 'user' : null, paidOn: self ? (b.paidOn || null) : null, onTime, method: b.method || null, receipt: b.receipt ? b.receipt.trim() : null };
+    // 没传 due 时，留着以前照缴款单填的期限。标成“不用交”（none、exempt）和从那里改回来时，方式和收据没传的也留着：点错了能回到原来的样子
+    const due = Object.hasOwn(b, 'due') ? (b.due || null) : (had && had.dueSrc === 'user' ? had.due : null), off = (v) => v === 'none' || v === 'exempt';
+    const keep = had && (off(b.via) || off(had.via)), kept = (k) => (Object.hasOwn(b, k) ? b[k] : keep ? had[k] : null);
+    const onTime = !self ? null : b.paidOn ? e.ledgerOnTime(kind, period, b.paidOn, due) : (b.onTime || null), hold = due && (self || off(b.via));
+    const receipt = kept('receipt');
+    return { kind, period, via: b.via, due: hold ? due : null, dueSrc: hold ? 'user' : null, paidOn: self ? (b.paidOn || null) : null, onTime, method: kept('method') || null, receipt: receipt ? receipt.trim() : null };
   };
   // 补记以前的：先 preview 看会写哪几期（不写库），再带 confirm 写。一次最多 60 期；已经记过的期跳过（overwrite 为 true 时覆盖）
   const BACKFILL_KEYS = new Set(['kind', 'from', 'to', 'via', 'onTime', 'preview', 'confirm', 'overwrite']);
@@ -1277,7 +1278,7 @@ function createApp(opts) {
       if (sub === 'profile' && m === 'PATCH') {
         // 只改传了的字段。body 里可以带 version（同上）；新的版本号在响应头 x-state-version 里
         const b = Object.assign({}, body || {}), expected = versionOf(b); delete b.version;
-        const patch = finishProfilePatch(validateProfilePatch(b), u.profile, jstTodayIso());
+        const patch = finishProfilePatch(validateProfilePatch(b), u.profile, jstTodayIso(), { explicit: true });
         if (expected != null && expected !== u.version) return await conflict(u);
         Object.assign(u.profile, patch);
         const v = await store.saveUser(u, 'profile.update', { keys: Object.keys(b) }, expected);
