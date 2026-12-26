@@ -1041,12 +1041,14 @@ function coverageText(c){
 }
 // 国保和住民税：年中加入的、上一年没有收入的，统一的纳期不一定适用，提醒里写明以缴款单为准
 function slip(kind,t){return kind==="pension"?"":t}
+// 没设置过缴费记录的人（没说过怎么交，“没有社保”只是默认值，公司代扣的人也会落到这里）：按资料推算的日期不拿来提醒，也不当成“下一期”；他自己照缴款单填的算
+function dueKnown(s){return !!D(P.ledgerOn)||s.dueSrc==="user"}
 // 缴费的提醒：每一种只提醒下一期有日期的（依据已核实的，或你照缴款单填的）；过了期限的（设置缴费记录之后才过的，或你自己填的期限）只在页面上提示
 function ledgerReminders(add){
   var v=ledgerView(),t=today(),out={pensionDated:false};
   if(!v.applicable)return out;
   ["pension","health","jumin"].forEach(function(kind){
-    var nx=v.slots.filter(function(s){return s.kind===kind&&s.status==="due"&&s.due&&D(s.due)>=t})[0];
+    var nx=v.slots.filter(function(s){return s.kind===kind&&s.status==="due"&&s.due&&D(s.due)>=t&&dueKnown(s)})[0];
     // 依据只在期限是按已核实的资料算出来的（dueSrc rule）时才带；你照缴款单填的期限不挂官方页面（那一页可能不是你所在的市，依据行也可能没核实）
     if(nx){add(D(nx.due),nx.label+"："+nx.periodText+"的缴纳期限"+(nx.dueSrc==="user"?"（你照缴款单填的）":slip(kind,"（按统一的纳期算，缴款单上的日期不同时以缴款单为准；没有收到缴款单的，请问区役所）")),"缴费",nx.dueSrc==="rule"?basisSrc(ruleOf(kind)):null,{dl:1,mail:"缴费期限："+LG.kinds[kind].label+"（"+nx.periodText+"）"+(nx.dueSrc==="user"?"":slip(kind,"。以缴款单上的日期为准；没有收到缴款单的，请问区役所"))});if(kind==="pension")out.pensionDated=true}
     var od=v.overdue.filter(function(s){return s.kind===kind});
@@ -1078,7 +1080,7 @@ function prTimeline(){
   return {earliest:e?iso(e):null,earliestText:e?"最早（按年数条件算，在留 "+pc.needY+" 年等）："+fmt(e)+(pc.note?"。"+pc.note:""):"",why:e?"":pc.why,milestones:ms,breaks:br,
     note:"时间线只用你记录的日期和资料写的条件排，不是能否获批的判断；个别判断请咨询行政书士。"};
 }
-function ledgerBrief(){var v=ledgerView(),t=today(),nx=v.slots.filter(function(s){return s.status==="due"&&s.due&&D(s.due)>=t}).sort(function(a,b){return a.due<b.due?-1:1})[0];return {applicable:v.applicable,setupNeeded:v.setupNeeded,overdue:v.overdue.length,unrecorded:v.unrecorded||0,nextDue:nx?{date:fmt(D(nx.due)),text:nx.label+"："+nx.periodText}:null}}
+function ledgerBrief(){var v=ledgerView(),t=today(),nx=v.slots.filter(function(s){return s.status==="due"&&s.due&&D(s.due)>=t&&dueKnown(s)}).sort(function(a,b){return a.due<b.due?-1:1})[0];return {applicable:v.applicable,setupNeeded:v.setupNeeded,overdue:v.overdue.length,unrecorded:v.unrecorded||0,nextDue:nx?{date:fmt(D(nx.due)),text:nx.label+"："+nx.periodText}:null}}
 function plan(){ var R = compute(), nq = nextQuest(R), pg = progress(R), g = goalOf(); return { profile: profileText(), next: nq ? { id: nq.id, title: nq.t } : null, level: pg.level, done: pg.done, total: pg.total, tasks: planData(),
   // 遇到时看的参考（第 6 关、5-5）：不是待办，用户问到失业、离婚、在留期限、交通事故等时可以指过去
   refs: refData(),

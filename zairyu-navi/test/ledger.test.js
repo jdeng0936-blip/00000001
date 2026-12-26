@@ -105,6 +105,16 @@ test('刚来日本的人：来日在那一年1月1日以后的，那一年度没
   assert.ok(at('2026-05-01', [{ kind: 'jumin', period: 'FY2026-4', via: 'self', due: '2027-02-01', dueSrc: 'user' }]).ledgerView().slots.some((x) => x.period === 'FY2026-4'));
 });
 
+test('没设置过缴费记录的人（没答社保，默认是“没有”）：不按资料推算的日期提醒缴费，邮件里也没有；自己照缴款单填的照样提醒；设置以后才提醒', () => {
+  const { mailableOf } = require('../src/scheduler'), { EMPTY_PROFILE } = require('../src/store');
+  const at = (p, L) => createEngine({ profile: Object.assign({}, EMPTY_PROFILE, { status: 'work', entry: '2026-06-01', addr: '2026-06-02', setup: 'done' }, p), ledger: L || [], nodes: RAW, now: NOW, done: { '1-1': true } });
+  const pay = (e) => mailableOf(e).filter((x) => x.tag === '缴费');
+  assert.deepEqual(pay(at({})), []); assert.ok(at({}).reminders().some((x) => x.tag === '每月'), '页面上还留着每月的一句');
+  assert.equal(pay(at({}, [{ kind: 'pension', period: '2026-12', via: 'self', due: '2027-01-31', dueSrc: 'user' }])).length, 1);
+  assert.equal(pay(at({ city: 'osaka-shi', ledgerOn: '2026-12-01' })).length, 2);
+  assert.deepEqual(pay(at({ ins: true, city: 'osaka-shi', jumin: 'special', ledgerOn: '2026-12-01' })), []);
+});
+
 test('待核实的纳期不会从缴费记录、时间线、提醒、补救说明里漏出来（期数、月份、日期）', () => {
   const hidden = [];
   for (const n of UNV) for (const r of n.rows) if (!r[2] && r[3] && LG.rules.some((x) => x.basis && x.basis.node === n.id && x.basis.row === r[0])) hidden.push(r[1]);
